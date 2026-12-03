@@ -12,9 +12,9 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 use ts_rs::TS;
 
-/// The newest sound kept, s: a run listens up to 20 s (`mixtape_recognize::LISTEN_SECONDS`) and
+/// The newest sound kept, s: a run listens up to 30 s (`mixtape_recognize::LISTEN_SECONDS`) and
 /// looks at the last 12 s each time.
-const MAX_SECONDS: usize = 20;
+const MAX_SECONDS: usize = 30;
 /// With no sound for this long the level reads as zero: loopback delivers nothing in silence.
 const LEVEL_FRESH_MS: u64 = 300;
 

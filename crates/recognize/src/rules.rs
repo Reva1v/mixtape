@@ -4,9 +4,11 @@
 use crate::{RecognizedSong, SIGNATURE_SAMPLES};
 
 /// When Shazam is asked, s after the recording started; the first answer worth showing ends it.
-pub const ATTEMPTS: [u64; 5] = [4, 8, 12, 16, 20];
-/// How long a run listens at most, s; the recording keeps this much.
-pub const LISTEN_SECONDS: u32 = 20;
+/// Every 4 s at first, when most songs are named; then every 5 s, to spare Shazam's limit.
+pub const ATTEMPTS: [u64; 7] = [4, 8, 12, 16, 20, 25, 30];
+/// How long a run listens at most, s (owner, 2026-12-03: longer, above all on the phone);
+/// the recording keeps this much.
+pub const LISTEN_SECONDS: u32 = 30;
 /// Below this RMS (−60 dBFS of 16 bits) a window is silence and no request goes out.
 const SILENCE_RMS: f64 = 32768.0 / 1000.0;
 
@@ -156,10 +158,11 @@ mod tests {
     }
 
     #[test]
-    fn schedule_asks_five_times_within_the_listening_time() {
-        assert_eq!(ATTEMPTS.len(), 5);
-        assert!(ATTEMPTS.windows(2).all(|w| w[1] - w[0] == 4));
+    fn schedule_asks_within_the_listening_time() {
+        assert_eq!(ATTEMPTS[0], 4, "the first try as soon as 4 s are there");
+        assert!(ATTEMPTS.windows(2).all(|w| (4..=5).contains(&(w[1] - w[0]))));
         assert_eq!(*ATTEMPTS.last().unwrap(), u64::from(LISTEN_SECONDS));
+        assert!(ATTEMPTS.len() <= 7, "a run stays well under Shazam's ~20-request limit");
     }
 
     #[test]
