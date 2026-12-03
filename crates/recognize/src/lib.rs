@@ -6,6 +6,12 @@
 //! (https://github.com/marin-m/SongRec, `src/core/fingerprinting`), © Marin Moulinier and
 //! contributors, GPL-3.0-or-later, through the phone version (mixtape-android, specs 011).
 
+mod pick;
+mod rules;
+
+pub use pick::{Candidate, pick_track};
+pub use rules::{ATTEMPTS, Answers, LISTEN_SECONDS, is_derivative, is_silent, window};
+
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use realfft::RealFftPlanner;
@@ -93,7 +99,9 @@ impl Signature {
     }
 
     pub fn encode(&self) -> Vec<u8> {
-        let mut out: Vec<u8> = Vec::with_capacity(HEADER + 8 + self.bands.iter().map(|b| b.len() * 5 + 16).sum::<usize>());
+        let mut out: Vec<u8> = Vec::with_capacity(
+            HEADER + 8 + self.bands.iter().map(|b| b.len() * 5 + 16).sum::<usize>(),
+        );
         let put = |out: &mut Vec<u8>, v: u32| out.extend_from_slice(&v.to_le_bytes());
         put(&mut out, MAGIC1);
         put(&mut out, 0); // CRC-32 of everything after the first 8 bytes, written last
@@ -105,7 +113,10 @@ impl Signature {
         put(&mut out, rate_id(self.sample_rate).unwrap_or(3) << 27);
         put(&mut out, 0);
         put(&mut out, 0);
-        put(&mut out, self.samples + (self.sample_rate as f32 * 0.24) as u32);
+        put(
+            &mut out,
+            self.samples + (self.sample_rate as f32 * 0.24) as u32,
+        );
         put(&mut out, (15 << 19) + 0x40000);
         put(&mut out, 0x4000_0000);
         put(&mut out, 0); // size minus the header again
@@ -144,7 +155,9 @@ impl Signature {
     #[cfg(test)]
     pub fn decode(data: &[u8]) -> Result<Self, String> {
         let u32_at = |i: usize| -> Result<u32, String> {
-            data.get(i..i + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).ok_or_else(|| "truncated".to_string())
+            data.get(i..i + 4)
+                .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                .ok_or_else(|| "truncated".to_string())
         };
         if data.len() < HEADER + 8 {
             return Err("too short".into());
@@ -152,7 +165,9 @@ impl Signature {
         if u32_at(0)? != MAGIC1 || u32_at(12)? != MAGIC2 {
             return Err("bad magic".into());
         }
-        if u32_at(8)? as usize != data.len() - HEADER || u32_at(HEADER + 4)? as usize != data.len() - HEADER {
+        if u32_at(8)? as usize != data.len() - HEADER
+            || u32_at(HEADER + 4)? as usize != data.len() - HEADER
+        {
             return Err("bad size".into());
         }
         if u32_at(4)? != crc32fast::hash(&data[8..]) {
@@ -184,12 +199,20 @@ impl Signature {
                 }
                 pass += step as u32;
                 let b = body.get(i..i + 4).ok_or("truncated peak")?;
-                peaks.push(Peak { pass, magnitude: u16::from_le_bytes([b[0], b[1]]), bin: u16::from_le_bytes([b[2], b[3]]) });
+                peaks.push(Peak {
+                    pass,
+                    magnitude: u16::from_le_bytes([b[0], b[1]]),
+                    bin: u16::from_le_bytes([b[2], b[3]]),
+                });
                 i += 4;
             }
             at += size + (4 - size % 4) % 4;
         }
-        Ok(Self { sample_rate, samples, bands })
+        Ok(Self {
+            sample_rate,
+            samples,
+            bands,
+        })
     }
 
     pub fn uri(&self) -> String {
@@ -228,7 +251,11 @@ impl Generator {
     fn new(samples: u32) -> Self {
         let fft = RealFftPlanner::<f32>::new().plan_fft_forward(FFT);
         // numpy.hanning(2050)[1:-1], as SongRec's table.
-        let window = (0..FFT).map(|i| (0.5 - 0.5 * (2.0 * std::f64::consts::PI * (i + 1) as f64 / 2049.0).cos()) as f32).collect();
+        let window = (0..FFT)
+            .map(|i| {
+                (0.5 - 0.5 * (2.0 * std::f64::consts::PI * (i + 1) as f64 / 2049.0).cos()) as f32
+            })
+            .collect();
         Self {
             ring: vec![0; FFT],
             ring_at: 0,
@@ -241,7 +268,11 @@ impl Generator {
             spread: vec![[0.0; BINS]; 256],
             spread_at: 0,
             spread_done: 0,
-            signature: Signature { sample_rate: RATE, samples, bands: Default::default() },
+            signature: Signature {
+                sample_rate: RATE,
+                samples,
+                bands: Default::default(),
+            },
         }
     }
 
@@ -261,7 +292,9 @@ impl Generator {
         for (i, w) in self.window.iter().enumerate() {
             self.input[i] = self.ring[(i + self.ring_at) & (FFT - 1)] as f32 * w;
         }
-        self.fft.process(&mut self.input, &mut self.output).expect("fft sizes are fixed");
+        self.fft
+            .process(&mut self.input, &mut self.output)
+            .expect("fft sizes are fixed");
         let out = &mut self.ffts[self.ffts_at as usize];
         for (o, c) in out.iter_mut().zip(&self.output) {
             *o = ((c.re * c.re + c.im * c.im) / (1 << 17) as f32).max(1e-10);
@@ -304,7 +337,9 @@ impl Generator {
                 continue;
             }
             // …and in time.
-            for off in [-53i32, -45, 165, 172, 179, 186, 193, 200, 214, 221, 228, 235, 242, 249] {
+            for off in [
+                -53i32, -45, 165, 172, 179, 186, 193, 200, 214, 221, 228, 235, 242, 249,
+            ] {
                 let other = &self.spread[((self.spread_at as i32 + off) & 255) as usize];
                 around = around.max(other[bin - 1]);
             }
@@ -329,7 +364,11 @@ impl Generator {
                 3500..=5500 => 3,
                 _ => continue,
             };
-            self.signature.bands[band].push(Peak { pass, magnitude: m as u16, bin: corrected });
+            self.signature.bands[band].push(Peak {
+                pass,
+                magnitude: m as u16,
+                bin: corrected,
+            });
         }
     }
 }
@@ -365,6 +404,11 @@ pub struct RecognizedSong {
     pub album: Option<String>,
     #[ts(optional)]
     pub cover_url: Option<String>,
+    /// How many recordings in Shazam's catalogue fit the sound. A true match fits several
+    /// (releases, compilations); a single one is often a stray hit on noise (specs 006).
+    #[serde(skip)]
+    #[ts(skip)]
+    pub matches: u32,
 }
 
 #[derive(Debug)]
@@ -407,8 +451,14 @@ fn request_url() -> String {
 }
 
 /// Asks Shazam; `None` when it knows no match.
-pub async fn shazam(http: &reqwest::Client, sig: &Signature) -> Result<Option<RecognizedSong>, ShazamError> {
-    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+pub async fn shazam(
+    http: &reqwest::Client,
+    sig: &Signature,
+) -> Result<Option<RecognizedSong>, ShazamError> {
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
     let ua = USER_AGENTS[(now as usize / 7) % USER_AGENTS.len()];
     let resp = http
         .post(request_url())
@@ -424,25 +474,36 @@ pub async fn shazam(http: &reqwest::Client, sig: &Signature) -> Result<Option<Re
     if status.as_u16() == 429 {
         return Err(ShazamError::Limited);
     }
-    let bytes = resp.bytes().await.map_err(|e| ShazamError::Network(e.to_string()))?;
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| ShazamError::Network(e.to_string()))?;
     if !status.is_success() {
         return Err(ShazamError::Other(format!("shazam: HTTP {status}")));
     }
-    let v: Value = serde_json::from_slice(&bytes).map_err(|e| ShazamError::Other(format!("shazam: {e}")))?;
+    let v: Value =
+        serde_json::from_slice(&bytes).map_err(|e| ShazamError::Other(format!("shazam: {e}")))?;
     Ok(parse(&v))
 }
 
 /// The song in Shazam's answer; `None` when `matches` is empty.
 pub fn parse(v: &Value) -> Option<RecognizedSong> {
-    if v.get("matches")?.as_array()?.is_empty() {
+    let matches = v.get("matches")?.as_array()?.len();
+    if matches == 0 {
         return None;
     }
     let track = v.get("track")?;
-    let text = |v: Option<&Value>| v.and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    let text = |v: Option<&Value>| {
+        v.and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
     let title = text(track.get("title"))?;
     let artist = text(track.get("subtitle")).unwrap_or_default();
     let images = track.get("images");
-    let cover_url = text(images.and_then(|i| i.get("coverarthq"))).or_else(|| text(images.and_then(|i| i.get("coverart"))));
+    let cover_url = text(images.and_then(|i| i.get("coverarthq")))
+        .or_else(|| text(images.and_then(|i| i.get("coverart"))));
     let album = track
         .get("sections")
         .and_then(Value::as_array)
@@ -453,7 +514,13 @@ pub fn parse(v: &Value) -> Option<RecognizedSong> {
         .flatten()
         .find(|m| m.get("title").and_then(Value::as_str) == Some("Album"))
         .and_then(|m| text(m.get("text")));
-    Some(RecognizedSong { title, artist, album, cover_url })
+    Some(RecognizedSong {
+        title,
+        artist,
+        album,
+        cover_url,
+        matches: matches as u32,
+    })
 }
 
 #[cfg(test)]
@@ -470,7 +537,8 @@ mod tests {
                 let k = (t * 2.0) as usize;
                 let a = notes[k % notes.len()];
                 let b = notes[(k + 3) % notes.len()];
-                let s = (2.0 * std::f32::consts::PI * a * t).sin() + 0.6 * (2.0 * std::f32::consts::PI * b * t).sin();
+                let s = (2.0 * std::f32::consts::PI * a * t).sin()
+                    + 0.6 * (2.0 * std::f32::consts::PI * b * t).sin();
                 (s * 9000.0) as i16
             })
             .collect()
@@ -489,7 +557,8 @@ mod tests {
                     return 0;
                 }
                 let env = 0.5 - 0.5 * (2.0 * std::f32::consts::PI * k as f32 / beep as f32).cos();
-                ((2.0 * std::f32::consts::PI * hz * i as f32 / RATE as f32).sin() * env * 12000.0) as i16
+                ((2.0 * std::f32::consts::PI * hz * i as f32 / RATE as f32).sin() * env * 12000.0)
+                    as i16
             })
             .collect()
     }
@@ -504,11 +573,22 @@ mod tests {
         // Loud peaks are the beeps themselves, one per beep, on 1 kHz (520–1450 Hz band);
         // the rest are faint ones at the noise floor.
         let hz = |p: &Peak| p.bin as f32 * (RATE as f32 / 2.0 / 1024.0 / 64.0);
-        let loud: Vec<&Peak> = sig.bands.iter().flatten().filter(|p| p.magnitude > 20_000).collect();
+        let loud: Vec<&Peak> = sig
+            .bands
+            .iter()
+            .flatten()
+            .filter(|p| p.magnitude > 20_000)
+            .collect();
         assert_eq!(loud.len(), 12, "one per beep");
-        assert!(loud.iter().all(|p| (hz(p) - 1000.0).abs() < 5.0 && sig.bands[1].contains(p)));
+        assert!(
+            loud.iter()
+                .all(|p| (hz(p) - 1000.0).abs() < 5.0 && sig.bands[1].contains(p))
+        );
         // A beep each 500 ms = 62.5 steps of 8 ms.
-        assert!(loud.windows(2).all(|w| (62..=63).contains(&(w[1].pass - w[0].pass))));
+        assert!(
+            loud.windows(2)
+                .all(|w| (62..=63).contains(&(w[1].pass - w[0].pass)))
+        );
     }
 
     #[test]
@@ -527,7 +607,10 @@ mod tests {
         let bytes = sig.encode();
         assert_eq!(&bytes[0..4], &MAGIC1.to_le_bytes());
         assert_eq!(bytes.len() % 4, 0);
-        assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), crc32fast::hash(&bytes[8..]));
+        assert_eq!(
+            u32::from_le_bytes(bytes[4..8].try_into().unwrap()),
+            crc32fast::hash(&bytes[8..])
+        );
         assert_eq!(Signature::decode(&bytes).unwrap(), sig);
         let uri = sig.uri();
         assert!(uri.starts_with(URI_PREFIX));
@@ -540,9 +623,24 @@ mod tests {
             sample_rate: RATE,
             samples: 16_000,
             bands: [
-                vec![Peak { pass: 3, magnitude: 7000, bin: 1200 }, Peak { pass: 700, magnitude: 6500, bin: 1300 }],
+                vec![
+                    Peak {
+                        pass: 3,
+                        magnitude: 7000,
+                        bin: 1200,
+                    },
+                    Peak {
+                        pass: 700,
+                        magnitude: 6500,
+                        bin: 1300,
+                    },
+                ],
                 vec![],
-                vec![Peak { pass: 0, magnitude: 1, bin: 2 }],
+                vec![Peak {
+                    pass: 0,
+                    magnitude: 1,
+                    bin: 2,
+                }],
                 vec![],
             ],
         };
@@ -566,7 +664,12 @@ mod tests {
         let sig = Signature::from_pcm(&sine(700.0, 4.0));
         let body = request_body(&sig, 1_700_000_000_123);
         assert_eq!(body["signature"]["samplems"], 12_000);
-        assert!(body["signature"]["uri"].as_str().unwrap().starts_with(URI_PREFIX));
+        assert!(
+            body["signature"]["uri"]
+                .as_str()
+                .unwrap()
+                .starts_with(URI_PREFIX)
+        );
         assert_eq!(body["timezone"], "Europe/Paris");
         let url = request_url();
         assert!(url.starts_with("https://amp.shazam.com/discovery/v5/en/US/android/-/tag/"));
@@ -615,7 +718,10 @@ mod tests {
                 title: "Blinding Lights".into(),
                 artist: "The Weeknd".into(),
                 album: Some("After Hours".into()),
-                cover_url: Some("https://is1-ssl.mzstatic.com/image/thumb/cover/400x400cc_hq.jpg".into()),
+                cover_url: Some(
+                    "https://is1-ssl.mzstatic.com/image/thumb/cover/400x400cc_hq.jpg".into()
+                ),
+                matches: 1,
             }
         );
     }
@@ -627,7 +733,16 @@ mod tests {
         assert_eq!(parse(&serde_json::json!({"matches": [{"id": "1"}]})), None);
         // No album section, only the plain cover.
         let v = serde_json::json!({"matches": [{}], "track": {"title": "X", "subtitle": "Y", "images": {"coverart": "c"}}});
-        assert_eq!(parse(&v), Some(RecognizedSong { title: "X".into(), artist: "Y".into(), album: None, cover_url: Some("c".into()) }));
+        assert_eq!(
+            parse(&v),
+            Some(RecognizedSong {
+                title: "X".into(),
+                artist: "Y".into(),
+                album: None,
+                cover_url: Some("c".into()),
+                matches: 1,
+            })
+        );
     }
 
     /// The real endpoint with a synthetic signal: Shazam answers and the answer parses
@@ -640,9 +755,17 @@ mod tests {
         let pcm = match std::env::var("MIXTAPE_RECOGNIZE_PCM") {
             Ok(path) => {
                 let bytes = std::fs::read(path).unwrap();
-                let all: Vec<i16> = bytes.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
+                let all: Vec<i16> = bytes
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|b| i16::from_le_bytes(*b))
+                    .collect();
                 // `MIXTAPE_RECOGNIZE_SECS` (default 12) from the middle, like the 4 s and 8 s tries.
-                let secs: usize = std::env::var("MIXTAPE_RECOGNIZE_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(12);
+                let secs: usize = std::env::var("MIXTAPE_RECOGNIZE_SECS")
+                    .ok()
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(12);
                 let half = secs * RATE as usize / 2;
                 let mid = all.len() / 2;
                 all[mid.saturating_sub(half)..(mid + half).min(all.len())].to_vec()

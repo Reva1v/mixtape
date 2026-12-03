@@ -12,8 +12,9 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 use ts_rs::TS;
 
-/// The most kept, s: recognition looks at the last 12 s of a 12 s recording.
-const MAX_SECONDS: usize = 14;
+/// The newest sound kept, s: a run listens up to 20 s (`mixtape_recognize::LISTEN_SECONDS`) and
+/// looks at the last 12 s each time.
+const MAX_SECONDS: usize = 20;
 /// With no sound for this long the level reads as zero: loopback delivers nothing in silence.
 const LEVEL_FRESH_MS: u64 = 300;
 
@@ -63,6 +64,16 @@ where
         let sum: f32 = frame.iter().map(|&s| f32::from_sample_(s)).sum();
         let v = sum / frame.len() as f32;
         out.push((v.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16);
+    }
+}
+
+/// Appends `block`, letting the oldest sound go once there is twice `max`: the buffer then
+/// shrinks back to the newest `max`, so the stream callback rarely moves memory.
+fn keep_newest(samples: &mut Vec<i16>, block: &[i16], max: usize) {
+    samples.extend_from_slice(block);
+    if samples.len() > 2 * max {
+        let extra = samples.len() - max;
+        samples.drain(..extra);
     }
 }
 
@@ -133,13 +144,15 @@ impl Capture {
         self.rate
     }
 
-    /// Everything recorded so far.
+    /// The newest `MAX_SECONDS` s recorded.
     pub fn samples(&self) -> Vec<i16> {
-        self.shared
+        let samples = self
+            .shared
             .samples
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+            .unwrap_or_else(|e| e.into_inner());
+        let max = self.rate as usize * MAX_SECONDS;
+        samples[samples.len().saturating_sub(max)..].to_vec()
     }
 
     /// How loud it is right now, 0..1.
@@ -227,8 +240,7 @@ where
                     .level_at
                     .store(begun.elapsed().as_millis() as u64, Ordering::Relaxed);
                 let mut samples = shared.samples.lock().unwrap_or_else(|e| e.into_inner());
-                let room = max.saturating_sub(samples.len());
-                samples.extend_from_slice(&block[..block.len().min(room)]);
+                keep_newest(&mut samples, &block, max);
             },
             |e| tracing::warn!(error = %e, "recording stream failed"),
             None,
@@ -275,6 +287,23 @@ mod tests {
         let mut out = Vec::new();
         to_mono(&[i16::MAX, i16::MAX], 2, &mut out, usize::MAX);
         assert!(out[0] > 32_700);
+    }
+
+    #[test]
+    fn the_newest_sound_is_kept() {
+        let mut kept = Vec::new();
+        for i in 0..50i16 {
+            keep_newest(&mut kept, &[i; 4], 40);
+            assert!(kept.len() <= 80, "never more than twice the limit");
+        }
+        assert!(kept.len() >= 40);
+        assert_eq!(*kept.last().unwrap(), 49, "the newest block is there");
+        let tail = &kept[kept.len() - 40..];
+        assert_eq!(tail[0], 40, "the last 40 samples are blocks 40..49");
+        // Under the limit nothing goes.
+        let mut short = Vec::new();
+        keep_newest(&mut short, &[1, 2, 3], 40);
+        assert_eq!(short, [1, 2, 3]);
     }
 
     #[test]
