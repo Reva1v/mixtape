@@ -203,7 +203,7 @@
 
     {#if phase === "listening"}
       <div class="flex flex-col items-center" in:pop>
-        <div class="listen relative flex size-64 items-center justify-center" style:--lvl={energy}>
+        <div class="listen relative flex size-56 items-center justify-center" style:--lvl={energy}>
           <span class="ring"></span>
           <span class="ring" style="animation-delay: 0.6s"></span>
           <span class="ring" style="animation-delay: 1.2s"></span>
@@ -228,40 +228,45 @@
         </p>
         <button
           type="button"
-          class="mt-5 mb-2 h-9 rounded-full bg-fill-2 px-5 text-[13px] font-semibold hover:bg-fill-3"
+          class="mt-4 mb-1 h-9 rounded-full bg-fill-2 px-5 text-[13px] font-semibold hover:bg-fill-3"
           onclick={onclose}>{t.recognize.cancel}</button
         >
       </div>
     {:else if phase === "found" && song}
       {@const s = song}
-      <div class="relative flex flex-col items-center overflow-hidden pt-1 pb-2" in:pop={{ y: 10 }}>
+      <!-- Reaches the dialog's sides and bottom, so the glow covers the whole sheet. -->
+      <div
+        class="relative -mx-6 -mb-6 flex flex-col items-center overflow-hidden px-6 pt-1 pb-5"
+        in:pop={{ y: 10 }}
+      >
         {#if glow}<div
             aria-hidden="true"
             class="glow"
             style:background-image="url({glow})"
           ></div>{/if}
         {#if track?.coverKey}
-          <Cover coverKey={track.coverKey} size={220} rounded="lg" class="relative size-[220px]" />
+          <Cover coverKey={track.coverKey} size={300} rounded="lg" class="art relative" />
         {:else if s.coverUrl}
-          <img src={s.coverUrl} alt="" class="relative size-[220px] rounded-xl object-cover" />
+          <img src={s.coverUrl} alt="" class="art relative rounded-xl object-cover" />
         {:else}
-          <Cover size={220} rounded="lg" class="relative size-[220px]" />
+          <Cover size={300} rounded="lg" class="art relative" />
         {/if}
         <p
-          class="relative mt-5 w-full truncate text-center text-[22px] font-extrabold tracking-tight"
+          class="relative mt-3 line-clamp-2 w-full px-4 text-center text-[17px] leading-tight font-bold tracking-tight break-words"
+          title={s.title}
         >
           {s.title}
         </p>
-        <p class="relative mt-0.5 w-full truncate text-center text-[14.5px] text-ink-2">
+        <p class="relative mt-1 w-full truncate px-4 text-center text-[13.5px] text-ink-2">
           {s.artist}
         </p>
         {#if s.album}<p
-            class="relative mt-0.5 w-full truncate text-center text-[12.5px] text-ink-3"
+            class="relative mt-0.5 w-full truncate px-4 text-center text-[12px] text-ink-3"
           >
             {s.album}
           </p>{/if}
 
-        <div class="relative mt-6 flex w-full flex-col gap-2">
+        <div class="relative mt-4 flex w-full flex-col gap-1.5">
           {#if track}
             {@const tr = track}
             <button
@@ -271,7 +276,7 @@
             >
               <IconPlay class="size-4" />{t.recognize.play}
             </button>
-            <div class="grid grid-cols-2 gap-2">
+            <div class="grid grid-cols-2 gap-1.5">
               <button
                 type="button"
                 class="action bg-fill-2 hover:bg-fill-3 disabled:opacity-40"
@@ -299,7 +304,7 @@
               <IconSearch class="size-4" />{t.recognize.searchYouTube}
             </button>
           {/if}
-          <button type="button" class="action text-ink-2 hover:text-ink" onclick={listen}>
+          <button type="button" class="action again text-ink-2 hover:text-ink" onclick={listen}>
             <IconAgain class="size-4" />{t.recognize.again}
           </button>
         </div>
@@ -332,10 +337,17 @@
 </Modal>
 
 <style>
+  /* Wins over Cover's inline size. The cover shrinks with the window: everything below it fits without scrolling in a short
+     panel (Droplet Island's), and it never grows past 150px. */
+  :global(.art) {
+    width: clamp(72px, calc(85vh - 345px), 150px) !important;
+    height: clamp(72px, calc(85vh - 345px), 150px) !important;
+  }
   .glow {
     position: absolute;
-    inset: -10% -20% auto;
-    height: 70%;
+    inset: -20%;
+    /* Fades in under the title instead of starting with a hard edge. */
+    mask-image: linear-gradient(to bottom, transparent 15%, black 40%);
     background-size: cover;
     background-position: center;
     filter: blur(50px) saturate(1.4);
@@ -388,7 +400,7 @@
   }
   .action {
     display: flex;
-    height: 40px;
+    height: 38px;
     align-items: center;
     justify-content: center;
     gap: 7px;
@@ -396,5 +408,8 @@
     font-size: 13.5px;
     font-weight: 600;
     transition: background-color 120ms;
+  }
+  .again {
+    height: 30px;
   }
 </style>
