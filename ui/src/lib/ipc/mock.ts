@@ -30,9 +30,7 @@ import { layout } from "$lib/stores/layout.svelte";
 import { added, removed, type RecentItem } from "$lib/stores/recentList";
 
 const params = new URLSearchParams(location.search);
-const lang = (
-  ["en", "uk", "ru"].includes(params.get("lang") ?? "") ? params.get("lang") : "en"
-) as Lang;
+const lang = (["en", "uk", "ru"].includes(params.get("lang") ?? "") ? params.get("lang") : "en") as Lang;
 const scene = params.get("scene");
 
 // ---- Covers: abstract art drawn from each album's palette ----
@@ -106,8 +104,7 @@ function drawCover(key: string, size: number): string {
       g.arc(cx, cy, r, 0, Math.PI * 2);
       g.fill();
       g.globalCompositeOperation = "destination-out";
-      for (let i = 0; i < 5; i++)
-        g.fillRect(0, cy + r * (0.1 + i * 0.2), s, r * (0.03 + i * 0.025));
+      for (let i = 0; i < 5; i++) g.fillRect(0, cy + r * (0.1 + i * 0.2), s, r * (0.03 + i * 0.025));
       break;
     }
     case 1: {
@@ -231,8 +228,7 @@ function track(al: number, n: number): Track {
     liked: (al + n) % 3 === 0,
   };
 }
-const albumTracks = (al: number) =>
-  Array.from({ length: albums[al].albumType === "single" ? 1 : 10 }, (_, n) => track(al, n));
+const albumTracks = (al: number) => Array.from({ length: albums[al].albumType === "single" ? 1 : 10 }, (_, n) => track(al, n));
 const allTracks = albums.flatMap((_, i) => albumTracks(i));
 
 const NOW = track(0, 0);
@@ -243,20 +239,8 @@ NOW.state = "downloaded";
 
 const SHELVES: Record<Lang, string[]> = {
   en: ["Quick picks", "Mixed for you", "Listen again", "Albums for you", "Artists and playlists"],
-  uk: [
-    "Швидкий вибір",
-    "Мікси для вас",
-    "Слухати знову",
-    "Альбоми для вас",
-    "Виконавці та плейлисти",
-  ],
-  ru: [
-    "Быстрый выбор",
-    "Миксы для вас",
-    "Послушать ещё раз",
-    "Альбомы для вас",
-    "Исполнители и плейлисты",
-  ],
+  uk: ["Швидкий вибір", "Мікси для вас", "Слухати знову", "Альбоми для вас", "Виконавці та плейлисти"],
+  ru: ["Быстрый выбор", "Миксы для вас", "Послушать ещё раз", "Альбомы для вас", "Исполнители и плейлисты"],
 };
 const MIXES: Record<Lang, string> = { en: "My Mix", uk: "Мій мікс", ru: "Мой микс" };
 const AND_MORE: Record<Lang, string> = { en: "and more", uk: "та інші", ru: "и не только" };
@@ -272,13 +256,7 @@ const homePage: HomePage = {
 const range = (from: number, n: number) => Array.from({ length: n }, (_, i) => from + i);
 const [quick, mixed, again, forYou, more] = SHELVES[lang];
 const homeShelves: HomeShelf[] = [
-  {
-    title: quick,
-    items: range(0, 16).map((n) => ({
-      kind: "track",
-      track: track(n % 10, (n * 3 + (n >= 10 ? 1 : 0)) % 10),
-    })),
-  },
+  { title: quick, items: range(0, 16).map((n) => ({ kind: "track", track: track(n % 10, (n * 3 + (n >= 10 ? 1 : 0)) % 10) })) },
   {
     title: mixed,
     items: range(1, 6).map((n) => ({
@@ -289,39 +267,16 @@ const homeShelves: HomeShelf[] = [
       coverKey: `demo-mix-${n}`,
     })),
   },
-  {
-    title: again,
-    items: range(0, 8).map((n) => ({ kind: "track", track: track((n + 3) % 10, n) })),
-  },
+  { title: again, items: range(0, 8).map((n) => ({ kind: "track", track: track((n + 3) % 10, n) })) },
   {
     title: forYou,
-    items: albums
-      .slice(2, 10)
-      .map((a) => ({
-        kind: "album",
-        id: a.id,
-        title: a.title,
-        artists: a.artists,
-        year: a.year,
-        coverKey: a.coverKey,
-      })),
+    items: albums.slice(2, 10).map((a) => ({ kind: "album", id: a.id, title: a.title, artists: a.artists, year: a.year, coverKey: a.coverKey })),
   },
   {
     title: more,
     items: [
-      ...range(0, 3).map((n) => ({
-        kind: "artist" as const,
-        id: artist(n).id,
-        name: artist(n).name,
-        coverKey: `demo-artist-${n}`,
-      })),
-      ...range(1, 4).map((n) => ({
-        kind: "playlist" as const,
-        id: `VLPLdemo${n}`,
-        title: SONGS[n + 4],
-        subtitle: "YouTube Music",
-        coverKey: `demo-pl-${n}`,
-      })),
+      ...range(0, 3).map((n) => ({ kind: "artist" as const, id: artist(n).id, name: artist(n).name, coverKey: `demo-artist-${n}` })),
+      ...range(1, 4).map((n) => ({ kind: "playlist" as const, id: `VLPLdemo${n}`, title: SONGS[n + 4], subtitle: "YouTube Music", coverKey: `demo-pl-${n}` })),
     ],
   },
 ];
@@ -347,12 +302,7 @@ const queue: QueueView = {
   })),
   current: 0,
   context: { kind: "mix", id: NOW.id },
-  chips: (lang === "en"
-    ? ["All", "Familiar", "Discover", "Popular"]
-    : lang === "uk"
-      ? ["Усе", "Знайоме", "Нове", "Популярне"]
-      : ["Все", "Знакомое", "Новое", "Популярное"]
-  ).map((title, i) => ({
+  chips: (lang === "en" ? ["All", "Familiar", "Discover", "Popular"] : lang === "uk" ? ["Усе", "Знайоме", "Нове", "Популярне"] : ["Все", "Знакомое", "Новое", "Популярное"]).map((title, i) => ({
     id: `chip${i}`,
     title,
     selected: i === 0,
@@ -388,11 +338,7 @@ const lyrics: Lyrics = {
 // ---- Sync and downloads (Downloads screen) ----
 
 let account: AccountStatus = { connected: params.get("mock") !== "off" };
-const named = (): AccountStatus => ({
-  connected: true,
-  name: "Demo User",
-  lastSyncAt: Date.now() - 3_600_000,
-});
+const named = (): AccountStatus => ({ connected: true, name: "Demo User", lastSyncAt: Date.now() - 3_600_000 });
 if (account.connected) account = named();
 
 const preview: SyncPreview = {
@@ -402,42 +348,16 @@ const preview: SyncPreview = {
   playlists: [
     { id: "PL1", title: "Morning Run", origin: "ytm", trackCount: 48 },
     { id: "PL2", title: "Late Night Drive", origin: "ytm", trackCount: 112 },
-    {
-      id: "PL3",
-      title: "A playlist with a very long name to check how the row truncates it",
-      origin: "ytm",
-      trackCount: 7,
-    },
+    { id: "PL3", title: "A playlist with a very long name to check how the row truncates it", origin: "ytm", trackCount: 7 },
   ],
 };
 
 let failed: FailedJob[] = [
-  {
-    id: 1,
-    trackId: "aaaaaaaaaaa",
-    title: SONGS[3],
-    artists: ARTISTS[1],
-    error: "Not available in your country",
-    attempts: 3,
-  },
-  {
-    id: 2,
-    trackId: "bbbbbbbbbbb",
-    title: SONGS[8],
-    artists: `${ARTISTS[2]}, ${ARTISTS[5]}`,
-    error: "Blocked by the copyright owner",
-    attempts: 3,
-  },
+  { id: 1, trackId: "aaaaaaaaaaa", title: SONGS[3], artists: ARTISTS[1], error: "Not available in your country", attempts: 3 },
+  { id: 2, trackId: "bbbbbbbbbbb", title: SONGS[8], artists: `${ARTISTS[2]}, ${ARTISTS[5]}`, error: "Blocked by the copyright owner", attempts: 3 },
 ];
 
-const progress: DownloadsProgress = {
-  running: true,
-  paused: false,
-  done: 57,
-  total: 140,
-  failed: failed.length,
-  bytesPerSec: 0,
-};
+const progress: DownloadsProgress = { running: true, paused: false, done: 57, total: 140, failed: failed.length, bytesPerSec: 0 };
 let channel: Channel<DownloadsProgress> | null = null;
 let bytes = 0;
 
@@ -447,12 +367,7 @@ let syncTicks = 0;
 setInterval(() => {
   if (syncTicks > 0) {
     syncTicks--;
-    progress.sync =
-      syncTicks > 20
-        ? { label: "Reading likes", done: 0, total: 0 }
-        : syncTicks > 0
-          ? { label: "Downloading covers", done: 20 - syncTicks, total: 20 }
-          : undefined;
+    progress.sync = syncTicks > 20 ? { label: "Reading likes", done: 0, total: 0 } : syncTicks > 0 ? { label: "Downloading covers", done: 20 - syncTicks, total: 20 } : undefined;
     channel?.onmessage({ ...progress, failed: failed.length });
   }
   if (!progress.running || progress.paused) return;
@@ -463,12 +378,7 @@ setInterval(() => {
     progress.done = Math.min(progress.total, progress.done + 1);
   }
   progress.bytesPerSec = 1_250_000 + Math.random() * 300_000;
-  progress.current = {
-    trackId: "ddddddddddd",
-    title: SONGS[progress.done % SONGS.length],
-    bytesDone: bytes,
-    bytesTotal: total,
-  };
+  progress.current = { trackId: "ddddddddddd", title: SONGS[progress.done % SONGS.length], bytesDone: bytes, bytesTotal: total };
   channel?.onmessage({ ...progress, failed: failed.length });
 }, 250);
 
@@ -487,28 +397,13 @@ function demoStats(period: string, device?: string): ListeningStats {
   const s = one ? demoStatsFor(period, one.share) : all;
   // The split is over all devices whatever the filter, like the core's.
   const byDevice = all.plays
-    ? DEVICES.map(({ share, ...d }) => ({
-        ...d,
-        listenedMs: Math.round(all.listenedMs * share),
-        plays: Math.round(all.plays * share),
-      }))
+    ? DEVICES.map(({ share, ...d }) => ({ ...d, listenedMs: Math.round(all.listenedMs * share), plays: Math.round(all.plays * share) }))
     : [];
   return { ...s, byDevice };
 }
 
 function demoStatsFor(period: string, share: number): ListeningStats {
-  const empty: ListeningStats = {
-    listenedMs: 0,
-    plays: 0,
-    tracks: 0,
-    artists: 0,
-    topTracks: [],
-    topArtists: [],
-    topAlbums: [],
-    byHour: Array(24).fill(0),
-    byWeekday: Array(7).fill(0),
-    byDevice: [],
-  };
+  const empty: ListeningStats = { listenedMs: 0, plays: 0, tracks: 0, artists: 0, topTracks: [], topArtists: [], topAlbums: [], byHour: Array(24).fill(0), byWeekday: Array(7).fill(0), byDevice: [] };
   if (params.get("stats") === "empty") return empty;
   const scale = ({ week: 1, month: 4.3, year: 38, all: 52 }[period] ?? 1) * share;
   const n = (x: number) => Math.round(x * scale);
@@ -529,18 +424,8 @@ function demoStatsFor(period: string, share: number): ListeningStats {
     tracks: n(118),
     artists: Math.min(ARTISTS.length * 4, n(31)),
     topTracks,
-    topArtists: [0, 4, 2, 7, 1, 8, 3, 5].map((a, i) => ({
-      id: artist(a).id,
-      name: ARTISTS[a],
-      imageKey: `demo-artist-${a}`,
-      plays: n(40 - i * 4),
-      listenedMs: n((40 - i * 4) * 3.5 * MIN),
-    })),
-    topAlbums: [0, 4, 2, 7, 1, 8, 3].map((al, i) => ({
-      album: albums[al],
-      plays: n(34 - i * 4),
-      listenedMs: n((34 - i * 4) * 3.5 * MIN),
-    })),
+    topArtists: [0, 4, 2, 7, 1, 8, 3, 5].map((a, i) => ({ id: artist(a).id, name: ARTISTS[a], imageKey: `demo-artist-${a}`, plays: n(40 - i * 4), listenedMs: n((40 - i * 4) * 3.5 * MIN) })),
+    topAlbums: [0, 4, 2, 7, 1, 8, 3].map((al, i) => ({ album: albums[al], plays: n(34 - i * 4), listenedMs: n((34 - i * 4) * 3.5 * MIN) })),
     byHour: hourShape.map((x) => (x * listenedMs) / 141),
     byWeekday: dayShape.map((x) => (x * listenedMs) / 70),
     topDay: { dayMs: new Date(2026, 9, 10).getTime(), plays: 31, listenedMs: 196 * MIN },
@@ -555,14 +440,7 @@ let recent: RecentItem[] = [];
 
 let peer: PeerStatus =
   params.get("peer") === "paired"
-    ? {
-        paired: true,
-        peerName: "Pixel 8",
-        pairedAt: Date.now() - 86_400_000 * 3,
-        lastExchange: Date.now() - 1_800_000,
-        listening: true,
-        firewall: "ok",
-      }
+    ? { paired: true, peerName: "Pixel 8", pairedAt: Date.now() - 86_400_000 * 3, lastExchange: Date.now() - 1_800_000, listening: true, firewall: "ok" }
     : { paired: false, listening: false, firewall: "unknown" };
 
 /** A QR-looking grid (not a readable code: the mock has no encoder). */
@@ -570,8 +448,7 @@ function demoQr(): string {
   const n = 33;
   const r = rng(hash("pair"));
   let d = "";
-  for (let y = 0; y < n; y++)
-    for (let x = 0; x < n; x++) if (r() > 0.55) d += `M${x + 4} ${y + 4}h1v1h-1z`;
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (r() > 0.55) d += `M${x + 4} ${y + 4}h1v1h-1z`;
   const w = n + 8;
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${w}" shape-rendering="crispEdges"><rect width="${w}" height="${w}" fill="#ffffff"/><path fill="#000000" d="${d}"/></svg>`;
 }
@@ -590,13 +467,7 @@ function view(kind: ViewKind): unknown[] {
     case "albums":
       return albums;
     case "artists":
-      return ARTISTS.map((name, i) => ({
-        id: artist(i).id,
-        name,
-        imageKey: `demo-artist-${i}`,
-        inLibrary: true,
-        palette: [],
-      }));
+      return ARTISTS.map((name, i) => ({ id: artist(i).id, name, imageKey: `demo-artist-${i}`, inLibrary: true, palette: [] }));
     case "liked":
       return allTracks.filter((t) => t.liked);
     case "playlists":
@@ -615,20 +486,7 @@ mockIPC(
       case "app_ready":
         return null;
       case "prefs_get":
-        return {
-          smoothBackground: true,
-          crossfade: false,
-          crossfadeSec: 6,
-          mixFullscreen: false,
-          autoUpdate: true,
-          ytdlpAutoUpdate: true,
-          iconStyle: "outline",
-          language: lang,
-          closeToTray: true,
-          discordPresence: true,
-          normalizeVolume: true,
-          smartTransitions: false,
-        };
+        return { smoothBackground: true, crossfade: false, crossfadeSec: 6, mixFullscreen: false, autoUpdate: true, ytdlpAutoUpdate: true, iconStyle: "outline", language: lang, closeToTray: true, discordPresence: true, normalizeVolume: true, smartTransitions: false };
       case "prefs_set":
         return null;
       case "ytdlp_status":
@@ -650,11 +508,7 @@ mockIPC(
           setTimeout(() => {
             const t = track(1, 2);
             const title = "Beyond the Clouds, Only Me Downwind Tonight";
-            r({
-              status: "found",
-              song: { title, artist: "Neon Harbor", album: `${title} - Single` },
-              track: { ...t, title },
-            });
+            r({ status: "found", song: { title, artist: "Neon Harbor", album: `${title} - Single` }, track: { ...t, title } });
           }, 3000),
         );
       case "recognize_cancel":
@@ -666,8 +520,7 @@ mockIPC(
       case "account_connect_webview":
         return new Promise((r) => setTimeout(() => r((account = named())), 1200));
       case "account_connect_cookies":
-        if (!String(a.cookiesTxt).includes("youtube"))
-          throw { kind: "auth", message: "No youtube.com cookies in the text" };
+        if (!String(a.cookiesTxt).includes("youtube")) throw { kind: "auth", message: "No youtube.com cookies in the text" };
         return (account = named());
       case "account_disconnect":
         account = { connected: false };
@@ -729,32 +582,16 @@ mockIPC(
       }
       case "library_rows": {
         const rows = views.get(a.viewId as number) ?? [];
-        const kind =
-          rows === albums
-            ? "albums"
-            : (rows[0] as { imageKey?: string })?.imageKey
-              ? "artists"
-              : "tracks";
-        return {
-          kind,
-          items: rows.slice(a.offset as number, (a.offset as number) + (a.limit as number)),
-        };
+        const kind = rows === albums ? "albums" : (rows[0] as { imageKey?: string })?.imageKey ? "artists" : "tracks";
+        return { kind, items: rows.slice(a.offset as number, (a.offset as number) + (a.limit as number)) };
       }
       case "library_search": {
         const q = String(a.query).toLowerCase();
         const hit = (s: string) => s.toLowerCase().includes(q);
         return {
-          tracks: allTracks
-            .filter((t) => hit(t.title) || t.artists.some((x) => hit(x.name)))
-            .slice(0, a.limit as number),
+          tracks: allTracks.filter((t) => hit(t.title) || t.artists.some((x) => hit(x.name))).slice(0, a.limit as number),
           albums: albums.filter((x) => hit(x.title) || x.artists.some((y) => hit(y.name))),
-          artists: ARTISTS.map((name, i) => ({
-            id: artist(i).id,
-            name,
-            imageKey: `demo-artist-${i}`,
-            inLibrary: true,
-            palette: [],
-          })).filter((x) => hit(x.name)),
+          artists: ARTISTS.map((name, i) => ({ id: artist(i).id, name, imageKey: `demo-artist-${i}`, inLibrary: true, palette: [] })).filter((x) => hit(x.name)),
           playlists: [],
         };
       }
@@ -774,41 +611,20 @@ mockIPC(
       case "recent_clear":
         return (recent = []);
       case "recent_import":
-        return (recent = (a.items as RecentItem[]).reduceRight(
-          (list, item) => added(list, item),
-          recent,
-        ));
+        return (recent = (a.items as RecentItem[]).reduceRight((list, item) => added(list, item), recent));
       case "peer_pair_start": {
-        setPeer({
-          listening: true,
-          firewall: params.get("peer") === "firewall" ? "missing" : "ok",
-        });
-        const start: PairStart = {
-          uri: "mixtape://pair?v=1",
-          svg: demoQr(),
-          expiresAt: Date.now() + 300_000,
-        };
+        setPeer({ listening: true, firewall: params.get("peer") === "firewall" ? "missing" : "ok" });
+        const start: PairStart = { uri: "mixtape://pair?v=1", svg: demoQr(), expiresAt: Date.now() + 300_000 };
         return start;
       }
       case "peer_pair_cancel":
         return setPeer({ listening: peer.paired });
       case "peer_unpair":
-        return setPeer({
-          paired: false,
-          peerName: undefined,
-          pairedAt: undefined,
-          lastExchange: undefined,
-          listening: false,
-        });
+        return setPeer({ paired: false, peerName: undefined, pairedAt: undefined, lastExchange: undefined, listening: false });
       case "peer_firewall_add":
         return setPeer({ firewall: "ok" });
       case "integrations_status":
-        return {
-          lastfmAvailable: true,
-          lastfmUser: account.connected ? "demo" : undefined,
-          lastfmPending: false,
-          discordAvailable: true,
-        };
+        return { lastfmAvailable: true, lastfmUser: account.connected ? "demo" : undefined, lastfmPending: false, discordAvailable: true };
       case "link_parse": {
         // Just enough of the real parser to try the search card: watch / browse / channel / list URLs.
         const text = String(a.text);
@@ -838,12 +654,7 @@ mockIPC(
       case "extension_open_folder":
         return null;
       case "storage_get":
-        return {
-          cacheBytes: 1_830_000_000,
-          cacheLimit: 5 * 1024 ** 3,
-          autosavePlays: 3,
-          dataDir: "C:\\Users\\demo\\AppData\\Local\\Mixtape",
-        };
+        return { cacheBytes: 1_830_000_000, cacheLimit: 5 * 1024 ** 3, autosavePlays: 3, dataDir: "C:\\Users\\demo\\AppData\\Local\\Mixtape" };
     }
     throw { kind: "internal", message: `mock: no command ${cmd}` };
   },
