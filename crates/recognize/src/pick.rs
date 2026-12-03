@@ -35,7 +35,7 @@ const VERSION: [&str; 16] = [
 ];
 
 /// The title without bracketed parts, «feat.» parts and punctuation, as padded words.
-fn core_title(title: &str) -> String {
+pub(crate) fn core_title(title: &str) -> String {
     let mut plain = String::with_capacity(title.len());
     let mut depth = 0u32;
     for c in title.chars() {

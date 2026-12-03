@@ -1,6 +1,7 @@
 //! How a run listens (specs 006), the same on the PC and the phone: when Shazam is asked, which
 //! windows are not worth a request, and which answer is shown.
 
+use crate::pick::core_title;
 use crate::{RecognizedSong, SIGNATURE_SAMPLES};
 
 /// When Shazam is asked, s after the recording started; the first answer worth showing ends it.
@@ -115,7 +116,12 @@ pub struct Answers {
 impl Answers {
     /// Takes Shazam's answer; `Some` is the song to show now.
     pub fn hear(&mut self, song: RecognizedSong) -> Option<RecognizedSong> {
-        if !is_weak(&song) {
+        // A strong answer naming a song heard before by another artist (a cover beating the
+        // original's weak hit) waits too: the next attempt settles it.
+        let disputed = self.weak.iter().any(|w| {
+            !is_derivative(w) && !same(w, &song) && core_title(&w.title) == core_title(&song.title)
+        });
+        if !is_weak(&song) && !disputed {
             return Some(song);
         }
         if !is_derivative(&song) && self.weak.iter().any(|w| same(w, &song)) {
@@ -267,6 +273,25 @@ mod tests {
         let mut z = Answers::default();
         assert_eq!(z.hear(other), None);
         assert_eq!(z.hear(RecognizedSong { matches: 1, key: Some("1".into()), ..song("Gruppa krovi", "Kino") }), None, "other song, other key");
+    }
+
+    #[test]
+    fn a_cover_after_the_originals_weak_hit_waits() {
+        let adele = RecognizedSong { matches: 1, ..song("Rolling in the Deep", "Adele") };
+        let cover = song("Rolling in the Deep", "T-Gunn");
+        let mut a = Answers::default();
+        assert_eq!(a.hear(adele.clone()), None);
+        assert_eq!(a.hear(cover.clone()), None, "disputed: wait");
+        assert_eq!(a.hear(adele.clone()).unwrap().artist, "Adele", "the original twice");
+        // If nothing settles it, the original's hit, heard first, is shown.
+        let mut b = Answers::default();
+        assert_eq!(b.hear(adele), None);
+        assert_eq!(b.hear(cover), None);
+        assert_eq!(b.last().unwrap().artist, "Adele");
+        // A derivative heard first does not dispute the original.
+        let mut c = Answers::default();
+        assert_eq!(c.hear(song("Get Lucky (Boosted)", "OTC")), None);
+        assert_eq!(c.hear(song("Get Lucky", "Daft Punk")).unwrap().artist, "Daft Punk");
     }
 
     #[test]
