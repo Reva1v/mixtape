@@ -98,12 +98,11 @@ pub fn is_weak(song: &RecognizedSong) -> bool {
     song.matches == 1 || song.skew > SKEW_LIMIT || is_derivative(song)
 }
 
-/// The same song by the same artist, as Shazam spells it.
+/// The same song: one Shazam track, or the same title by the same artist (another release of it
+/// has another key).
 fn same(a: &RecognizedSong, b: &RecognizedSong) -> bool {
-    match (&a.key, &b.key) {
-        (Some(x), Some(y)) => x == y,
-        _ => words(&a.title) == words(&b.title) && words(&a.artist) == words(&b.artist),
-    }
+    (a.key.is_some() && a.key == b.key)
+        || (words(&a.title) == words(&b.title) && words(&a.artist) == words(&b.artist))
 }
 
 /// What a run has heard so far. A weak answer does not end the run: a later attempt may name
@@ -258,12 +257,16 @@ mod tests {
         let a = RecognizedSong { matches: 1, key: Some("1".into()), ..song("Gruppa krovi", "Kino") };
         let b = RecognizedSong { matches: 1, key: Some("1".into()), ..song("Группа крови", "Кино") };
         let c = RecognizedSong { matches: 1, key: Some("2".into()), ..song("Gruppa krovi", "Kino") };
+        let other = RecognizedSong { matches: 1, key: Some("3".into()), ..song("Kukushka", "Kino") };
         let mut x = Answers::default();
         assert_eq!(x.hear(a.clone()), None);
         assert!(x.hear(b).is_some(), "one key, two spellings");
         let mut y = Answers::default();
         assert_eq!(y.hear(a), None);
-        assert_eq!(y.hear(c), None, "same words, other track");
+        assert!(y.hear(c).is_some(), "another release of the same song");
+        let mut z = Answers::default();
+        assert_eq!(z.hear(other), None);
+        assert_eq!(z.hear(RecognizedSong { matches: 1, key: Some("1".into()), ..song("Gruppa krovi", "Kino") }), None, "other song, other key");
     }
 
     #[test]
