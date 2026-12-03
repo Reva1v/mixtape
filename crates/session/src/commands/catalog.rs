@@ -381,15 +381,14 @@ pub async fn fill_artist(st: &Session, id: &ArtistId) -> bool {
         .is_ok()
 }
 
-/// The first of the song's tracks whose title fits, else the top result; for a song named by
-/// Shazam, whose spelling differs a little.
+/// The song Shazam named among YouTube Music's tracks: same title by the same artist, never a
+/// cover or remix it did not name (`mixtape_recognize::pick_track`); `None` when none is it.
 pub(crate) async fn first_track(
     st: &Arc<Session>,
-    query: &str,
-    title: &str,
+    song: &mixtape_recognize::RecognizedSong,
 ) -> CmdResult<Option<Track>> {
     let yt = st.yt.clone();
-    let query = query.trim().to_owned();
+    let query = format!("{} {}", song.artist, song.title).trim().to_owned();
     let stored = st
         .search
         .lookup(cover_sink(st), move || async move {
@@ -398,16 +397,20 @@ pub(crate) async fn first_track(
         .await
         .map_err(|e| search_error(st, e))?;
     let tracks = page_of(st, stored).await?.0.tracks;
-    let want = title.to_lowercase();
-    let pick = tracks
+    let names: Vec<Vec<&str>> = tracks
         .iter()
-        .take(5)
-        .position(|t| {
-            let have = t.title.to_lowercase();
-            have.contains(&want) || want.contains(&have)
+        .map(|t| t.artists.iter().map(|a| a.name.as_str()).collect())
+        .collect();
+    let candidates: Vec<mixtape_recognize::Candidate> = tracks
+        .iter()
+        .zip(&names)
+        .map(|(t, artists)| mixtape_recognize::Candidate {
+            title: &t.title,
+            artists,
         })
-        .unwrap_or(0);
-    Ok(tracks.into_iter().nth(pick))
+        .collect();
+    let pick = mixtape_recognize::pick_track(song, &candidates);
+    Ok(pick.and_then(|i| tracks.into_iter().nth(i)))
 }
 
 /// A list on screen is read again after this long.

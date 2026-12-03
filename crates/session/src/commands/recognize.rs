@@ -7,7 +7,8 @@ use crate::state::Session;
 use mixtape_audio::capture::{Capture, CaptureError, CaptureSource};
 use mixtape_core::{AppError, ErrorKind, Track};
 use mixtape_recognize::{
-    MIN_SAMPLES, RATE, RecognizedSong, SIGNATURE_SAMPLES, ShazamError, Signature, shazam, to_16k,
+    ATTEMPTS, Answers, MIN_SAMPLES, RecognizedSong, SIGNATURE_SAMPLES, ShazamError, Signature,
+    is_silent, shazam, to_16k, window,
 };
 use serde::Serialize;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,8 +19,6 @@ use ts_rs::TS;
 
 type St<'a> = State<'a, Arc<Session>>;
 
-/// When Shazam is asked, s after the recording started; the first match ends it.
-const ATTEMPTS: [u64; 3] = [4, 8, 12];
 /// How often a run looks whether it was cancelled.
 const TICK: Duration = Duration::from_millis(100);
 
@@ -108,8 +107,8 @@ impl Recognition {
     }
 }
 
-/// Listens and names the song: Shazam is asked at 4, 8 and 12 s of sound, the first match ends
-/// the recording. Resolves `cancelled` once `recognize_cancel` or a new start ran.
+/// Listens and names the song: Shazam is asked every 4 s up to 20 s about the newest 12 s, the
+/// first answer worth showing ends the recording (specs 006). Resolves `cancelled` once `recognize_cancel` or a new start ran.
 #[tauri::command]
 pub async fn recognize_start(state: St<'_>, source: CaptureSource) -> CmdResult<RecognizeResult> {
     let st = state.inner().clone();
@@ -132,9 +131,9 @@ pub async fn recognize_start(state: St<'_>, source: CaptureSource) -> CmdResult<
 async fn listen(st: &Arc<Session>, run: u64, capture: &Arc<Capture>) -> CmdResult<RecognizeResult> {
     let begun = Instant::now();
     let cancelled = || Ok(RecognizeResult::of(RecognizeStatus::Cancelled));
-    for (n, at) in ATTEMPTS.iter().enumerate() {
-        let last = n + 1 == ATTEMPTS.len();
-        let due = begun + Duration::from_secs(*at);
+    let mut answers = Answers::default();
+    for at in ATTEMPTS {
+        let due = begun + Duration::from_secs(at);
         while Instant::now() < due {
             if !st.recognition.current(run) {
                 return cancelled();
@@ -144,49 +143,70 @@ async fn listen(st: &Arc<Session>, run: u64, capture: &Arc<Capture>) -> CmdResul
         let rate = capture.rate();
         let source = capture.clone();
         let signature = blocking(move || {
-            let pcm = to_16k(&source.samples(), rate);
-            if pcm.len() < MIN_SAMPLES {
+            let raw = source.samples();
+            // Only the newest 12 s are looked at; a little more so the resampler has them all.
+            let keep =
+                (SIGNATURE_SAMPLES as u64 * u64::from(rate) / 16_000) as usize + rate as usize / 10;
+            let pcm = to_16k(&raw[raw.len().saturating_sub(keep)..], rate);
+            let pcm = window(&pcm);
+            // Loopback delivers nothing while the computer is silent, a microphone delivers quiet.
+            if pcm.len() < MIN_SAMPLES || is_silent(pcm) {
                 return Ok(None);
             }
-            Ok(Some(Signature::from_pcm(
-                &pcm[pcm.len().saturating_sub(SIGNATURE_SAMPLES)..],
-            )))
+            Ok(Some(Signature::from_pcm(pcm)))
         })
         .await?;
         if !st.recognition.current(run) {
             return cancelled();
         }
-        // Loopback delivers nothing while the computer is silent.
-        let Some(signature) = signature else { continue };
-        tracing::debug!(
-            seconds = signature.samples / RATE,
-            "recognize: asking Shazam"
-        );
+        let Some(signature) = signature else {
+            tracing::debug!(at, "recognize: silence, Shazam not asked");
+            continue;
+        };
+        tracing::debug!(at, "recognize: asking Shazam");
         match shazam(st.yt.http(), &signature).await {
             Ok(Some(song)) => {
                 if !st.recognition.current(run) {
                     return cancelled();
                 }
-                // Found: the device goes at once, the search below may take a while.
-                st.recognition.release(run);
-                let track = find_track(st, &song).await;
-                return Ok(RecognizeResult {
-                    status: RecognizeStatus::Found,
-                    song: Some(song),
-                    track,
+                match answers.hear(song) {
+                    Some(song) => return Ok(found(st, run, song).await),
+                    None => tracing::debug!(at, "recognize: a derivative version, listening on"),
+                }
+            }
+            Ok(None) => {}
+            // A weak answer already heard beats a message: it is shown instead.
+            Err(ShazamError::Limited) => {
+                return Ok(match answers.last() {
+                    Some(song) => found(st, run, song).await,
+                    None => RecognizeResult::of(RecognizeStatus::Limited),
                 });
             }
-            Ok(None) if last => {}
-            Ok(None) => continue,
-            Err(ShazamError::Limited) => return Ok(RecognizeResult::of(RecognizeStatus::Limited)),
             Err(ShazamError::Network(e)) => {
                 tracing::warn!(error = %e, "recognize: Shazam unreachable");
-                return Ok(RecognizeResult::of(RecognizeStatus::Offline));
+                return Ok(match answers.last() {
+                    Some(song) => found(st, run, song).await,
+                    None => RecognizeResult::of(RecognizeStatus::Offline),
+                });
             }
             Err(ShazamError::Other(e)) => return Err(AppError::new(ErrorKind::Internal, e)),
         }
     }
-    Ok(RecognizeResult::of(RecognizeStatus::NotFound))
+    Ok(match answers.last() {
+        Some(song) => found(st, run, song).await,
+        None => RecognizeResult::of(RecognizeStatus::NotFound),
+    })
+}
+
+/// The device goes at once, the YouTube Music search below may take a while.
+async fn found(st: &Arc<Session>, run: u64, song: RecognizedSong) -> RecognizeResult {
+    st.recognition.release(run);
+    let track = find_track(st, &song).await;
+    RecognizeResult {
+        status: RecognizeStatus::Found,
+        song: Some(song),
+        track,
+    }
 }
 
 /// The song on YouTube Music; without an account Shazam's answer is what there is.
@@ -194,8 +214,7 @@ async fn find_track(st: &Arc<Session>, song: &RecognizedSong) -> Option<Track> {
     if !crate::account::usable(st) {
         return None;
     }
-    let query = format!("{} {}", song.artist, song.title);
-    match super::catalog::first_track(st, &query, &song.title).await {
+    match super::catalog::first_track(st, song).await {
         Ok(track) => track,
         Err(e) => {
             tracing::warn!(error = %e.message, "recognize: YouTube Music search failed");
