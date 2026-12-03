@@ -26,7 +26,7 @@ pub fn is_silent(pcm: &[i16]) -> bool {
 
 /// Whole-word marks of a version made of the same recording (re-uploads Shazam may name instead
 /// of the original when the sound is noisy) or of somebody else's take on it.
-const DERIVATIVE: [&str; 13] = [
+const DERIVATIVE: [&str; 14] = [
     "sped up",
     "speed up",
     "slowed",
@@ -34,6 +34,7 @@ const DERIVATIVE: [&str; 13] = [
     "nightcore",
     "8d",
     "karaoke",
+    "instrumental",
     "cover",
     "tribute",
     "made famous by",
@@ -88,11 +89,16 @@ pub fn is_weak(song: &RecognizedSong) -> bool {
     song.matches == 1 || is_derivative(song)
 }
 
+/// The same song by the same artist, as Shazam spells it.
+fn same(a: &RecognizedSong, b: &RecognizedSong) -> bool {
+    words(&a.title) == words(&b.title) && words(&a.artist) == words(&b.artist)
+}
+
 /// What a run has heard so far. A weak answer does not end the run: a later attempt may name
-/// the original. It is shown only when nothing better came.
+/// the original. The same single-hit answer twice is confirmed: two windows of sound agree.
 #[derive(Debug, Default)]
 pub struct Answers {
-    fallback: Option<RecognizedSong>,
+    weak: Vec<RecognizedSong>,
 }
 
 impl Answers {
@@ -101,13 +107,18 @@ impl Answers {
         if !is_weak(&song) {
             return Some(song);
         }
-        self.fallback.get_or_insert(song);
+        if !is_derivative(&song) && self.weak.iter().any(|w| same(w, &song)) {
+            return Some(song);
+        }
+        self.weak.push(song);
         None
     }
 
-    /// When listening ends: the first weak answer, if that is all there was.
+    /// When listening ends, if only weak answers came: the first that is not a derivative
+    /// version, else the first.
     pub fn last(self) -> Option<RecognizedSong> {
-        self.fallback
+        let original = self.weak.iter().position(|s| !is_derivative(s));
+        self.weak.into_iter().nth(original.unwrap_or(0))
     }
 }
 
@@ -182,6 +193,7 @@ mod tests {
             ("Bohemian Rhapsody", "Queen Tribute Band"),
             ("Группа крови (8D Audio)", "Kino"),
             ("Get Lucky", "Cover Nation"),
+            ("Bad Guy (Instrumental)", "Metrixx"),
         ] {
             assert!(is_derivative(&song(title, artist)), "{title} / {artist}");
         }
@@ -219,6 +231,36 @@ mod tests {
         let mut b = Answers::default();
         assert_eq!(b.hear(stray), None);
         assert_eq!(b.last().unwrap().artist, "Ali's Archive");
+    }
+
+    #[test]
+    fn the_same_single_hit_twice_is_confirmed() {
+        let kino = RecognizedSong { matches: 1, ..song("Группа крови", "Kino") };
+        let mut a = Answers::default();
+        assert_eq!(a.hear(kino.clone()), None);
+        assert_eq!(a.hear(kino).unwrap().artist, "Kino");
+        // Two different single hits are not.
+        let mut b = Answers::default();
+        assert_eq!(b.hear(RecognizedSong { matches: 1, ..song("A", "X") }), None);
+        assert_eq!(b.hear(RecognizedSong { matches: 1, ..song("B", "Y") }), None);
+        // A derivative version twice still waits for the original.
+        let mut c = Answers::default();
+        let boosted = song("Get Lucky (Boosted)", "OTC");
+        assert_eq!(c.hear(boosted.clone()), None);
+        assert_eq!(c.hear(boosted), None);
+    }
+
+    #[test]
+    fn at_the_end_an_original_beats_an_instrumental() {
+        let mut a = Answers::default();
+        assert_eq!(a.hear(RecognizedSong { matches: 1, ..song("bad guy", "Billie Eilish") }), None);
+        assert_eq!(a.hear(song("Bad Guy (Instrumental)", "Metrixx")), None);
+        assert_eq!(a.last().unwrap().artist, "Billie Eilish");
+        // Only derivatives: the first of them.
+        let mut b = Answers::default();
+        assert_eq!(b.hear(song("X (Instrumental)", "M")), None);
+        assert_eq!(b.hear(song("X (Sped Up)", "N")), None);
+        assert_eq!(b.last().unwrap().artist, "M");
     }
 
     #[test]
