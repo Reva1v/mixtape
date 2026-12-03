@@ -175,10 +175,19 @@ async fn listen(st: &Arc<Session>, run: u64, capture: &Arc<Capture>) -> CmdResul
                 }
             }
             Ok(None) => {}
-            Err(ShazamError::Limited) => return Ok(RecognizeResult::of(RecognizeStatus::Limited)),
+            // A weak answer already heard beats a message: it is shown instead.
+            Err(ShazamError::Limited) => {
+                return Ok(match answers.last() {
+                    Some(song) => found(st, run, song).await,
+                    None => RecognizeResult::of(RecognizeStatus::Limited),
+                });
+            }
             Err(ShazamError::Network(e)) => {
                 tracing::warn!(error = %e, "recognize: Shazam unreachable");
-                return Ok(RecognizeResult::of(RecognizeStatus::Offline));
+                return Ok(match answers.last() {
+                    Some(song) => found(st, run, song).await,
+                    None => RecognizeResult::of(RecognizeStatus::Offline),
+                });
             }
             Err(ShazamError::Other(e)) => return Err(AppError::new(ErrorKind::Internal, e)),
         }

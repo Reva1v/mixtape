@@ -409,6 +409,15 @@ pub struct RecognizedSong {
     #[serde(skip)]
     #[ts(skip)]
     pub matches: u32,
+    /// How far the sound is stretched against the catalogue recording, the larger of the time and
+    /// frequency skews of the best match. Above 0.001 a match is often wrong (ShazamIO #223).
+    #[serde(skip)]
+    #[ts(skip)]
+    pub skew: f32,
+    /// Shazam's id of the track, the same for every answer naming it.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub key: Option<String>,
 }
 
 #[derive(Debug)]
@@ -434,10 +443,10 @@ fn request_body(sig: &Signature, now_ms: u64) -> Value {
         "geolocation": { "altitude": 300, "latitude": 45, "longitude": 2 },
         "signature": {
             "samplems": sig.sample_ms(),
-            "timestamp": now_ms as u32,
+            "timestamp": now_ms,
             "uri": sig.uri(),
         },
-        "timestamp": now_ms as u32,
+        "timestamp": now_ms,
         "timezone": "Europe/Paris",
     })
 }
@@ -466,7 +475,8 @@ pub async fn shazam(
         .header(reqwest::header::CONTENT_TYPE, "application/json")
         .header("Content-Language", "en_US")
         .body(request_body(sig, now).to_string())
-        .timeout(Duration::from_secs(15))
+        // The official client gives up after 5 s; a run has more tries to come.
+        .timeout(Duration::from_secs(8))
         .send()
         .await
         .map_err(|e| ShazamError::Network(e.to_string()))?;
@@ -488,10 +498,11 @@ pub async fn shazam(
 
 /// The song in Shazam's answer; `None` when `matches` is empty.
 pub fn parse(v: &Value) -> Option<RecognizedSong> {
-    let matches = v.get("matches")?.as_array()?.len();
-    if matches == 0 {
-        return None;
-    }
+    let list = v.get("matches")?.as_array()?;
+    let matches = list.len();
+    let best = list.first()?;
+    let skew_of = |k: &str| best.get(k).and_then(Value::as_f64).unwrap_or(0.0).abs();
+    let skew = skew_of("timeskew").max(skew_of("frequencyskew")) as f32;
     let track = v.get("track")?;
     let text = |v: Option<&Value>| {
         v.and_then(Value::as_str)
@@ -520,6 +531,8 @@ pub fn parse(v: &Value) -> Option<RecognizedSong> {
         album,
         cover_url,
         matches: matches as u32,
+        skew,
+        key: text(track.get("key")),
     })
 }
 
@@ -722,8 +735,27 @@ mod tests {
                     "https://is1-ssl.mzstatic.com/image/thumb/cover/400x400cc_hq.jpg".into()
                 ),
                 matches: 1,
+                skew: 0.0001,
+                key: Some("5933917".into()),
             }
         );
+    }
+
+    #[test]
+    fn a_stretched_match_reports_its_skew() {
+        let v = serde_json::json!({"matches": [{"timeskew": -0.0004, "frequencyskew": 0.02}, {"timeskew": 0.5}],
+            "track": {"key": "77", "title": "X", "subtitle": "Y"}});
+        let song = parse(&v).unwrap();
+        assert!((song.skew - 0.02).abs() < 1e-6, "the larger skew of the best match: {}", song.skew);
+        assert_eq!((song.matches, song.key.as_deref()), (2, Some("77")));
+    }
+
+    #[test]
+    fn the_timestamp_is_whole_milliseconds() {
+        let sig = Signature::from_pcm(&sine(700.0, 4.0));
+        let body = request_body(&sig, 1_700_000_000_123);
+        assert_eq!(body["timestamp"], 1_700_000_000_123u64);
+        assert_eq!(body["signature"]["timestamp"], 1_700_000_000_123u64);
     }
 
     #[test]
@@ -741,6 +773,8 @@ mod tests {
                 album: None,
                 cover_url: Some("c".into()),
                 matches: 1,
+                skew: 0.0,
+                key: None,
             })
         );
     }

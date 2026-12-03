@@ -4,13 +4,17 @@
 use crate::{RecognizedSong, SIGNATURE_SAMPLES};
 
 /// When Shazam is asked, s after the recording started; the first answer worth showing ends it.
-/// Every 4 s at first, when most songs are named; then every 5 s, to spare Shazam's limit.
-pub const ATTEMPTS: [u64; 7] = [4, 8, 12, 16, 20, 25, 30];
+/// Close together at first, when most songs are named (3 s of noisy sound rarely do, 5 s mostly
+/// do); then every 6 s, so 12 s windows overlap less and Shazam's limit is spared.
+pub const ATTEMPTS: [u64; 7] = [3, 5, 8, 12, 18, 24, 30];
 /// How long a run listens at most, s (owner, 2026-12-03: longer, above all on the phone);
 /// the recording keeps this much.
 pub const LISTEN_SECONDS: u32 = 30;
-/// Below this RMS (−60 dBFS of 16 bits) a window is silence and no request goes out.
-const SILENCE_RMS: f64 = 32768.0 / 1000.0;
+/// Below this RMS (−70 dBFS of 16 bits, about 10) a window is silence and no request goes out.
+/// A phone microphone reads quiet background music near −60 dBFS, so the line sits below it.
+const SILENCE_RMS: f64 = 32768.0 / 3162.3;
+/// Above this skew a match is often wrong (ShazamIO #223: 23 of 28 wrong answers, 15 of 611 right).
+const SKEW_LIMIT: f32 = 0.001;
 
 /// The part of the recording a signature is made of: the newest 12 s.
 pub fn window(pcm: &[i16]) -> &[i16] {
@@ -22,8 +26,11 @@ pub fn is_silent(pcm: &[i16]) -> bool {
     if pcm.is_empty() {
         return true;
     }
-    let sum: f64 = pcm.iter().map(|&s| f64::from(s) * f64::from(s)).sum();
-    (sum / pcm.len() as f64).sqrt() < SILENCE_RMS
+    // Around its mean: a microphone's DC offset is not sound.
+    let n = pcm.len() as f64;
+    let mean = pcm.iter().map(|&s| f64::from(s)).sum::<f64>() / n;
+    let sum: f64 = pcm.iter().map(|&s| (f64::from(s) - mean).powi(2)).sum();
+    (sum / n).sqrt() < SILENCE_RMS
 }
 
 /// Whole-word marks of a version made of the same recording (re-uploads Shazam may name instead
@@ -85,15 +92,18 @@ pub fn is_derivative(song: &RecognizedSong) -> bool {
             .any(|m| artist.contains(&format!(" {m} ")))
 }
 
-/// A weak answer: a derivative version, or a single catalogue hit (a stray match on noise, such
-/// as a compilation that samples the song).
+/// A weak answer: a derivative version, a single catalogue hit (a stray match on noise, such as a
+/// compilation that samples the song), or a stretched match.
 pub fn is_weak(song: &RecognizedSong) -> bool {
-    song.matches == 1 || is_derivative(song)
+    song.matches == 1 || song.skew > SKEW_LIMIT || is_derivative(song)
 }
 
 /// The same song by the same artist, as Shazam spells it.
 fn same(a: &RecognizedSong, b: &RecognizedSong) -> bool {
-    words(&a.title) == words(&b.title) && words(&a.artist) == words(&b.artist)
+    match (&a.key, &b.key) {
+        (Some(x), Some(y)) => x == y,
+        _ => words(&a.title) == words(&b.title) && words(&a.artist) == words(&b.artist),
+    }
 }
 
 /// What a run has heard so far. A weak answer does not end the run: a later attempt may name
@@ -136,6 +146,8 @@ mod tests {
             album: None,
             cover_url: None,
             matches: 10,
+            skew: 0.0,
+            key: None,
         }
     }
 
@@ -159,8 +171,8 @@ mod tests {
 
     #[test]
     fn schedule_asks_within_the_listening_time() {
-        assert_eq!(ATTEMPTS[0], 4, "the first try as soon as 4 s are there");
-        assert!(ATTEMPTS.windows(2).all(|w| (4..=5).contains(&(w[1] - w[0]))));
+        assert_eq!(ATTEMPTS[0], 3, "the first try as soon as 3 s are there");
+        assert!(ATTEMPTS.windows(2).all(|w| (2..=6).contains(&(w[1] - w[0]))));
         assert_eq!(*ATTEMPTS.last().unwrap(), u64::from(LISTEN_SECONDS));
         assert!(ATTEMPTS.len() <= 7, "a run stays well under Shazam's ~20-request limit");
     }
@@ -169,19 +181,17 @@ mod tests {
     fn silence_is_told_from_quiet_music() {
         assert!(is_silent(&[]));
         assert!(is_silent(&[0; 16_000]));
-        // A noise floor of ±20 (about −64 dBFS) is silence.
-        let floor: Vec<i16> = (0..16_000)
-            .map(|i| if i % 2 == 0 { 20 } else { -20 })
-            .collect();
+        // A noise floor of ±8 (about −72 dBFS) is silence, and so is a DC offset alone.
+        let floor: Vec<i16> = (0..16_000).map(|i| if i % 2 == 0 { 8 } else { -8 }).collect();
         assert!(is_silent(&floor));
-        // Music at −45 dBFS (RMS ≈ 184), which Shazam still names, is not.
-        let quiet: Vec<i16> = (0..16_000)
-            .map(|i| ((i as f32 * 0.07).sin() * 260.0) as i16)
-            .collect();
+        assert!(is_silent(&[2_000; 16_000]), "DC is not sound");
+        // Quiet background music at −60 dBFS (RMS ≈ 33) is sound, even on a DC offset.
+        let quiet: Vec<i16> = (0..16_000).map(|i| 500 + ((i as f32 * 0.07).sin() * 46.0) as i16).collect();
         assert!(!is_silent(&quiet));
-        // Right at the edge: RMS 33 is sound, 32 is not.
-        assert!(!is_silent(&[33; 100]));
-        assert!(is_silent(&[32; 100]));
+        // Right at the edge: RMS 11 is sound, 10 is not.
+        let edge = |a: i16| (0..1000).map(|i| if i % 2 == 0 { a } else { -a }).collect::<Vec<_>>();
+        assert!(!is_silent(&edge(11)));
+        assert!(is_silent(&edge(10)));
     }
 
     #[test]
@@ -234,6 +244,26 @@ mod tests {
         let mut b = Answers::default();
         assert_eq!(b.hear(stray), None);
         assert_eq!(b.last().unwrap().artist, "Ali's Archive");
+    }
+
+    #[test]
+    fn a_stretched_match_is_weak() {
+        let stretched = RecognizedSong { skew: 0.02, ..song("Believer", "Imagine Dragons") };
+        assert!(is_weak(&stretched));
+        assert!(!is_weak(&RecognizedSong { skew: 0.0009, ..song("Believer", "Imagine Dragons") }));
+    }
+
+    #[test]
+    fn answers_are_the_same_by_shazam_key() {
+        let a = RecognizedSong { matches: 1, key: Some("1".into()), ..song("Gruppa krovi", "Kino") };
+        let b = RecognizedSong { matches: 1, key: Some("1".into()), ..song("Группа крови", "Кино") };
+        let c = RecognizedSong { matches: 1, key: Some("2".into()), ..song("Gruppa krovi", "Kino") };
+        let mut x = Answers::default();
+        assert_eq!(x.hear(a.clone()), None);
+        assert!(x.hear(b).is_some(), "one key, two spellings");
+        let mut y = Answers::default();
+        assert_eq!(y.hear(a), None);
+        assert_eq!(y.hear(c), None, "same words, other track");
     }
 
     #[test]

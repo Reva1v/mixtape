@@ -150,6 +150,8 @@ mod tests {
             album: None,
             cover_url: None,
             matches: 10,
+            skew: 0.0,
+            key: None,
         }
     }
 
