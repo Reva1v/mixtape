@@ -239,10 +239,12 @@
       </div>
 
       <!-- Side panel: the column width animates, so the content area narrows smoothly;
-           the panel stays mounted until the closing animation ends. -->
+           the panel stays mounted until the closing animation ends. In the window its top
+           40 px are left to the caption buttons; in the island there are none, so the 56 px
+           header row starts 12 px down and its middle line meets the page header's (40 px). -->
       <div bind:this={drawerCol} class="w-0 shrink-0 overflow-hidden" style:margin-left="calc(-1 * var(--gap))">
         <aside
-          class="ml-(--gap) h-full w-(--drawer-w) overflow-hidden rounded-xl bg-panel pt-10 transition-opacity duration-(--spring-smooth-ms)
+          class="ml-(--gap) h-full w-(--drawer-w) overflow-hidden rounded-xl bg-panel {embedded ? 'pt-3' : 'pt-10'} transition-opacity duration-(--spring-smooth-ms)
             {layout.drawer ? 'opacity-100' : 'opacity-0'}"
         >
           {#if shownDrawer === "queue"}

@@ -71,6 +71,13 @@ describe("the embedded pages' paddings", () => {
     expect(rule(".in-island-main .search-head")).toContain("padding-top: 24px");
   });
 
+  it("put the queue panel's header on the page header's middle line, with no room for caption buttons", () => {
+    const queue = readFileSync(new URL("../ui/QueuePanel.svelte", import.meta.url), "utf8");
+    expect(queue).toContain('class="flex h-14 shrink-0 items-center justify-between px-5" data-queue-header');
+    // 12 px + half of the 56 px header row = 40 px, the page header's middle line.
+    expect(app).toContain("{embedded ? 'pt-3' : 'pt-10'}");
+  });
+
   it("apply only inside the island's main", () => {
     expect(app).toContain("{embedded ? 'in-island-main' : ''}");
   });
