@@ -265,7 +265,7 @@ fn request_body(client: &Client, id: &TrackId, hl: &str, gl: &str, visitor: Opti
     }
 }
 
-fn no_direct_url() -> YtError {
+pub(crate) fn no_direct_url() -> YtError {
     YtError::Unavailable(
         tr(
             "YouTube gave no playable stream for this track",

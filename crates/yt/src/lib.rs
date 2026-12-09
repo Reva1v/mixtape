@@ -4,6 +4,7 @@
 
 pub mod api;
 pub mod auth;
+pub mod chain;
 pub mod direct;
 pub mod home;
 pub mod innertube;
@@ -17,6 +18,7 @@ pub mod radio;
 pub mod resolver;
 pub mod search;
 pub mod thumbs;
+pub mod visitor;
 pub mod ytdlp_release;
 pub mod ytdlp_update;
 
