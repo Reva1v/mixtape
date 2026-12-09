@@ -10,6 +10,11 @@ export const ui = {
     downloadStarted: "Downloading — it'll appear in your library when it's done",
     downloadFailed: "Couldn't download",
     failed: "Something went wrong",
+    removed: "Removed from library",
+    removeFailed: "Couldn't remove the track",
+    restoreExpired: "Too late to undo: the file is gone",
+    usingClip: "Playing the music video",
+    usingAudio: "Playing the audio version",
   },
   collectionMenu: {
     openPlaylist: "Go to playlist",
