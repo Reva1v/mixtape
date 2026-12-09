@@ -12,6 +12,7 @@ pub mod exchange;
 pub mod mdns;
 pub mod wire;
 
+pub use carry::{End, Hint, Host, Newest, Out, PlayState, Refuse, Remembered, Status, TransferFailure, TransferResult, drive};
 pub use code::PairCode;
 pub use exchange::{Live, Report, Served, exchange, pair, serve, serve_with, unpair, watch};
 pub use mixtape_library::peer_store::Pairing;
