@@ -1596,7 +1596,7 @@ mod tests {
         let answer = transfer(&a, 2).await;
         let Msg::Transfer { id: second, .. } = rx.recv().await.unwrap() else { panic!("not a transfer") };
         assert_ne!(id, second);
-        tx.send(&Msg::TransferDone { id: second + 100, result: TransferResult::Ok }).await.unwrap();
+        tx.send(&Msg::TransferDone { id: second + 100, result: TransferResult::Refused(Refuse::Nothing) }).await.unwrap();
         tx.send(&Msg::TransferDone { id: second, result: TransferResult::Ok }).await.unwrap();
         assert_eq!(answer.await.unwrap(), Ok(()));
         assert!(!a.end.is_finished());
