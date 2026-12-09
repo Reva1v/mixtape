@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { render } from "svelte/server";
 import MiniPlayer from "./MiniPlayer.svelte";
 import { t } from "$lib/i18n";
+import { carry } from "$lib/stores/carry.svelte";
 
 const html = (compact: boolean) => render(MiniPlayer, { props: { compact } }).body;
 const label = (s: string) => `aria-label="${s}"`;
@@ -37,5 +38,20 @@ describe("the bottom player bar", () => {
     expect(out).toContain(label(t.player.fullscreen));
     expect(out).not.toContain("@max-[460px]:hidden");
     expect(out).not.toContain("compact-grid");
+  });
+
+  it("shows «Continue on phone» only while a phone is paired", () => {
+    carry.status = null;
+    expect(html(false)).not.toContain("data-continue");
+    carry.status = { paired: false, peerName: null, reachable: false, peerOutdated: false, sending: false };
+    expect(html(false)).not.toContain("data-continue");
+    carry.status = { paired: true, peerName: "Pixel 8", reachable: true, peerOutdated: false, sending: false };
+    const out = html(false);
+    expect(out).toContain("data-continue");
+    expect(out).toContain(label(t.carry.continueOn("Pixel 8")));
+    // No queue yet: it is there but says why it can't be used.
+    expect(out).toContain('aria-disabled="true"');
+    expect(out).toContain(t.carry.emptyQueue);
+    carry.status = null;
   });
 });

@@ -24,6 +24,8 @@
   import Tooltip from "$lib/ui/Tooltip.svelte";
   import Shortcuts from "$lib/ui/Shortcuts.svelte";
   import SleepCustom from "$lib/ui/SleepCustom.svelte";
+  import ContinueHint from "$lib/ui/ContinueHint.svelte";
+  import { carry } from "$lib/stores/carry.svelte";
   import ConnectAccount from "$lib/ui/ConnectAccount.svelte";
   import ImportUrlModal from "$lib/ui/ImportUrlModal.svelte";
   import EmptyState from "$lib/ui/EmptyState.svelte";
@@ -48,6 +50,7 @@
     void net.init();
     void updates.init();
     void mini.init();
+    void carry.init().catch((e) => console.error("carry init failed", e));
     const un = on<{ level: "info" | "error"; text: string }>("toast", (e) => toasts.push(e.text, e.level));
     // The tray menu's «Settings».
     const unSettings = on("app:open-settings", () => router.go({ name: "settings" }));
@@ -264,5 +267,6 @@
   <Toaster />
   <Shortcuts />
   <SleepCustom />
+  <ContinueHint />
 {/if}
 <Tooltip />

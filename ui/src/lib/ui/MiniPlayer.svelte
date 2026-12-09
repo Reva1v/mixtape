@@ -16,6 +16,7 @@
   import Transport from "./Transport.svelte";
   import Volume from "./Volume.svelte";
   import SleepTimer from "./SleepTimer.svelte";
+  import ContinueButton from "./ContinueButton.svelte";
   import IconHeart from "~icons/solar/heart-bold";
   import IconHeartLine from "~icons/solar/heart-linear";
   import IconShuffle from "~icons/solar/shuffle-linear";
@@ -255,6 +256,7 @@
       {@render capsuleButton(t.player.fullscreen, IconExpand, false, () => (layout.fullscreen = true), !track)}
       {@render capsuleButton(t.tray.miniPlayer, IconMini, false, () => mini.set(true))}
     {/if}
+    <ContinueButton class={compact ? "@max-[460px]:hidden" : ""} />
     {@render capsuleButton(t.player.queue, IconQueue, layout.drawer === "queue", () => layout.toggleDrawer("queue"))}
   </div>
 </div>

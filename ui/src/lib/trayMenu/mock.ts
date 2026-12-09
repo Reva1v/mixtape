@@ -7,6 +7,7 @@ import { APP_COMMANDS, bare } from "$lib/ipc/route";
 import type { Lang } from "$lib/ipc/bindings/Lang";
 import type { Track } from "$lib/ipc/bindings/Track";
 import type { TrayMenuSnapshot } from "$lib/ipc/bindings/TrayMenuSnapshot";
+import type { WithCarry } from "$lib/ipc/carry";
 
 const params = new URLSearchParams(location.search);
 const lang = (["en", "uk", "ru"].includes(params.get("lang") ?? "") ? params.get("lang") : "en") as Lang;
@@ -26,12 +27,16 @@ setCoverSource(() => {
   return `data:image/svg+xml,${encodeURIComponent(svg)}`;
 });
 
-const snapshot: TrayMenuSnapshot = {
+const snapshot: WithCarry<TrayMenuSnapshot> = {
   lang,
   track: params.has("idle") ? null : track,
   playing: !params.has("paused") && !params.has("idle"),
   windowShown: params.has("shown"),
   mini: params.has("mini"),
+  // `carry` (ready phone) or `carry=off` (phone not reachable); none: not paired.
+  carry: params.has("carry")
+    ? { paired: true, peerName: "Pixel 8", reachable: params.get("carry") !== "off", peerOutdated: false, sending: false }
+    : null,
 };
 
 mockIPC(

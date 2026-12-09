@@ -24,6 +24,7 @@
   import Timeline from "$lib/ui/Timeline.svelte";
   import Volume from "$lib/ui/Volume.svelte";
   import SleepTimer from "$lib/ui/SleepTimer.svelte";
+  import ContinueButton from "$lib/ui/ContinueButton.svelte";
   import IconCollapse from "~icons/solar/alt-arrow-down-linear";
   import IconHeart from "~icons/solar/heart-bold";
   import IconHeartLine from "~icons/solar/heart-linear";
@@ -216,6 +217,7 @@
         <div class="mt-6 flex items-center gap-3">
           <Volume class="w-40" />
           <SleepTimer surface="fullscreen" class="h-7 min-w-7 rounded-full" />
+          <ContinueButton class="size-7 rounded-full" />
           <button
             type="button"
             aria-label={t.player.lyrics}

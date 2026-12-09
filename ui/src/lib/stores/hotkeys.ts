@@ -6,6 +6,7 @@ import { layout } from "./layout.svelte";
 import { router } from "./router.svelte";
 import { downloads } from "./downloads.svelte";
 import { mini } from "./mini";
+import { carry } from "./carry.svelte";
 import { setLiked } from "$lib/ui/trackMenu";
 import { t } from "$lib/i18n";
 
@@ -72,6 +73,7 @@ export function shortcuts(): { group: string; items: [keys: string, action: stri
         ["Q", t.player.queue],
         ["T", h.lyrics],
         ["Z", h.sleepTimer],
+        ["C", t.carry.hotkey],
         ["Ctrl + K  ·  /", t.nav.search],
         ["Ctrl + 1 … 4", h.tabs],
         ["Ctrl + ,", t.nav.settings],
@@ -89,7 +91,7 @@ export function shortcuts(): { group: string; items: [keys: string, action: stri
 function fullLayoutOnly(e: KeyboardEvent, ctrl: boolean) {
   if (e.altKey) return true;
   if (ctrl) return !e.code.startsWith("Arrow");
-  return ["KeyQ", "KeyT", "KeyZ", "KeyF", "Slash", "Escape"].includes(e.code) || e.key === "?";
+  return ["KeyQ", "KeyT", "KeyZ", "KeyC", "KeyF", "Slash", "Escape"].includes(e.code) || e.key === "?";
 }
 
 export function handleHotkey(e: KeyboardEvent): boolean {
@@ -180,6 +182,9 @@ export function handleHotkey(e: KeyboardEvent): boolean {
       return true;
     case "KeyZ":
       layout.sleepMenu++;
+      return true;
+    case "KeyC":
+      carry.hotkey();
       return true;
     case "KeyF":
       if (player.track) layout.fullscreen = !layout.fullscreen;

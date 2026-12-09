@@ -14,6 +14,7 @@ import { recognize } from "./recognize";
 import { links } from "./links";
 import { sleep } from "./sleep";
 import { streamLinks } from "./streamLinks";
+import { carry } from "./carry";
 
 export const ru = {
   ...base,
@@ -30,6 +31,7 @@ export const ru = {
   ...links,
   ...sleep,
   ...streamLinks,
+  ...carry,
   updates,
   iconStyle,
 };
