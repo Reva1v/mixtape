@@ -44,17 +44,17 @@ Lanes (disjoint files): **A** = `crates/library` + `crates/yt`,
 
 ## Phase 4: US3 (lane B, parallel with A)
 
-- [ ] T010 [P] [B] [US3] `crates/player/src/mix.rs`: `source` field (`serde(default)`), `start_from`, `source()`;
+- [x] T010 [P] [B] [US3] `crates/player/src/mix.rs`: `source` field (`serde(default)`), `start_from`, `source()`;
   tests: source kept through `accept_more`, `select_chip`/`accept_chip`, serde round trip, old snapshot without the
   field → `None`, `start` → `None`
-- [ ] T011 [B] [US3] `crates/player`: `Player::start_mix_from`, `start_mix` delegates; `QueueView.mix_source`
+- [x] T011 [B] [US3] `crates/player`: `Player::start_mix_from`, `start_mix` delegates; `QueueView.mix_source`
   (`ts(optional)`, bindings regenerated); test: queue view carries the source while the mix runs and drops it when
   an album replaces the queue
-- [ ] T012 [B] [US3] `crates/session/src/commands/home.rs`: `mix_start_playlist` passes `Some(playlist_id)`
-- [ ] T013 [B] [US3] UI: player store `mixSource` from the queue view; `Home.svelte` marks the matching mix card;
+- [x] T012 [B] [US3] `crates/session/src/commands/home.rs`: `mix_start_playlist` passes `Some(playlist_id)`
+- [x] T013 [B] [US3] UI: player store `mixSource` from the queue view; `Home.svelte` marks the matching mix card;
   `lib/ipc/mock.ts` gives the dev mock a running mix; vitest: only the matching card is `current`, none without a
   mix, track cards unchanged
-- [ ] T014 [B] Lane B gates: `cargo test -p mixtape-player`, clippy, `pnpm -C ui check`, `pnpm -C ui test`, commit
+- [x] T014 [B] Lane B gates: `cargo test -p mixtape-player`, clippy, `pnpm -C ui check`, `pnpm -C ui test`, commit
 
 ## Phase 5: US1 wiring (lane C, after A is merged)
 
