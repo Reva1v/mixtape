@@ -8,12 +8,12 @@ once after the merge. Tasks marked **owner** are live checks the owner runs hims
 
 ## Phase 1: Core (blocking for the UI and the phone)
 
-- [ ] T001 [P] `crates/audio/src/output.rs`, `engine.rs`: sleep fader (`Shared.fade_target`, `fade_frames`, callback
+- [x] T001 [P] `crates/audio/src/output.rs`, `engine.rs`: sleep fader (`Shared.fade_target`, `fade_frames`, callback
   ramp through `volume_curve`), `Engine::set_fader`, `Command::Fader`, re-applied on output reopen, reset by `Play`
   from pause. Tests with `Output::fake`: reaches 0 after exactly the asked frames; volume change mid-fade keeps the
   fader's course; `ms = 0` is instant; `Play` from pause resets to 1.0; `Load` does not; a reopened output keeps the
   target (US1, US3)
-- [ ] T002 [P] `crates/player/src/sleep.rs` + `pub mod sleep`, re-exports in `lib.rs`: `SleepRequest`, `SleepKind`,
+- [x] T002 [P] `crates/player/src/sleep.rs` + `pub mod sleep`, re-exports in `lib.rs`: `SleepRequest`, `SleepKind`,
   `SleepView`, `SleepTimer`, `SleepAction`, `EndDecision`, constants; ts-rs derives. Tests (fake clock): presets
   15/30/45/60 → deadline and fade start; minutes 0 and 721 rejected, 1 and 720 accepted, 1 min fades over 30 s;
   `EndOfTrack` without a track rejected; `tick` before fade start nothing, at fade start `StartFade` once, at deadline
@@ -22,7 +22,7 @@ once after the merge. Tasks marked **owner** are live checks the owner runs hims
   left, outside → none; `blocks_successor` only for `EndOfTrack`; `on_track_end` completed+current → `StopOnNext`,
   not completed or not current → `Continue`; `next_wake` ≤ fade start and ≤ deadline; view for armed, fading,
   end-of-track (US1–US4)
-- [ ] T003 `crates/player/src/state.rs`, `player.rs`: `PlaybackState.sleep`; `Inner.sleep`; the `player-sleep`
+- [x] T003 `crates/player/src/state.rs`, `player.rs`: `PlaybackState.sleep`; `Inner.sleep`; the `player-sleep`
   thread (condvar, no wake-ups when unarmed); `set_sleep`, `cancel_sleep`, `sleep`; `refresh_next` / `NeedNext` hand
   `None` while blocked (arming clears a lined-up successor); `Ended` with `StopOnNext` pauses on the next item;
   `play()` re-fade; `shutdown` drops the timer; `Snapshot` unchanged. Tests: `PlaybackState` JSON without `sleep`
