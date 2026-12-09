@@ -14,6 +14,7 @@ import type { Track } from "$lib/ipc/bindings/Track";
 import type { Repeat } from "$lib/ipc/bindings/Repeat";
 import type { PlaybackState } from "$lib/ipc/bindings/PlaybackState";
 import type { TrackChanged } from "$lib/ipc/bindings/TrackChanged";
+import type { QueueView } from "$lib/ipc/bindings/QueueView";
 import type { PlaySource } from "$lib/ipc/bindings/PlaySource";
 
 class Player {
@@ -30,6 +31,8 @@ class Player {
   palette = $state.raw<string[]>([]);
   /** Bumped when the queue changes so panels refetch. */
   queueVersion = $state(0);
+  /** Playlist id of the Home mix card that started the running mix, if any. */
+  mixSource = $state<string | null>(null);
 
   playing = $derived(this.state.status === "playing");
   currentId = $derived(this.state.trackId ?? null);
@@ -54,7 +57,11 @@ class Player {
       this.palette = e.palette;
       applyAccent(e.palette);
     });
-    await on("queue:changed", () => this.queueVersion++);
+    await on("queue:changed", () => {
+      this.queueVersion++;
+      void this.#readMixSource();
+    });
+    void this.#readMixSource();
     // A like, a finished download or «Скачать» changes the playing track's row: refresh
     // the copy the players and menus show (the palette stays).
     await on("library:changed", () => void this.refreshTrack());
@@ -125,6 +132,11 @@ class Player {
     if (!id) return;
     const fresh = await invoke<Track | null>("track_get", { id }).catch(() => null);
     if (fresh && this.track?.id === id) this.track = fresh;
+  }
+
+  async #readMixSource() {
+    const q = await invoke<QueueView>("queue_get").catch(() => null);
+    if (q) this.mixSource = q.mixSource ?? null;
   }
 
   /** Replaces the queue with a mix built from this track (US3). */

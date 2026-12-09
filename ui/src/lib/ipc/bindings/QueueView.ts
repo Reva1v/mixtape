@@ -10,4 +10,8 @@ export type QueueView = { items: Array<QueueEntry>, current?: number, context: Q
 /**
  * Present while a mix is running.
  */
-chips?: Array<Chip>, };
+chips?: Array<Chip>, 
+/**
+ * The playlist id of the Home mix card that started the running mix.
+ */
+mixSource?: string, };

@@ -625,7 +625,12 @@ impl Player {
     /// Replaces the queue with a mix's first page. A seed that is already the current track
     /// keeps playing without a restart.
     pub fn start_mix(&self, seed: TrackId, page: MixPage) {
-        let (session, tracks) = MixSession::start(seed.clone(), page);
+        self.start_mix_from(seed, page, None);
+    }
+
+    /// [`Player::start_mix`] that remembers what started the mix (a Home mix card's playlist id).
+    pub fn start_mix_from(&self, seed: TrackId, page: MixPage, source: Option<String>) {
+        let (session, tracks) = MixSession::start_from(seed.clone(), page, source);
         let keep_playing = {
             let mut inner = self.lock();
             let keep = inner.state.track_id.as_ref() == Some(&seed)
@@ -896,6 +901,7 @@ impl Player {
             current: inner.queue.current_index().map(|i| i as u32),
             context: inner.queue.context().clone(),
             chips: inner.mix.as_ref().map(MixSession::chips),
+            mix_source: inner.mix.as_ref().and_then(|m| m.source().map(str::to_owned)),
         }
     }
 
@@ -1563,6 +1569,25 @@ mod tests {
 
     fn set_status(player: &Player, status: Status) {
         player.lock().state.status = status;
+    }
+
+    #[test]
+    fn queue_view_carries_the_mix_source_until_another_queue_replaces_it() {
+        let (_dir, player, _events) = library_player(3);
+        let page = || MixPage {
+            tracks: vec![TrackId::from("t1")],
+            playlist_id: Some("RDx".into()),
+            ..MixPage::default()
+        };
+        assert_eq!(player.queue_view().mix_source, None);
+        player.start_mix(TrackId::from("t0"), page());
+        assert_eq!(player.queue_view().mix_source, None);
+        player.start_mix_from(TrackId::from("t0"), page(), Some("RDA".into()));
+        assert_eq!(player.queue_view().mix_source.as_deref(), Some("RDA"));
+        player.start_mix_from(TrackId::from("t0"), page(), Some("RDB".into()));
+        assert_eq!(player.queue_view().mix_source.as_deref(), Some("RDB"));
+        player.play_tracks(vec![TrackId::from("t2")], 0, QueueContext::None);
+        assert_eq!(player.queue_view().mix_source, None);
     }
 
     #[test]

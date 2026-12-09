@@ -57,6 +57,10 @@ pub struct MixSession {
     continuation: Option<String>,
     seen: HashSet<TrackId>,
     generation: u64,
+    /// What started the mix (a Home mix card's playlist id); `None` for «Включить микс».
+    /// Absent in queues saved before it existed.
+    #[serde(default)]
+    source: Option<String>,
     #[serde(skip)]
     loading: bool,
 }
@@ -64,6 +68,11 @@ pub struct MixSession {
 impl MixSession {
     /// Starts a session from the first page; returns the tracks to queue, seed first.
     pub fn start(seed: TrackId, page: MixPage) -> (Self, Vec<TrackId>) {
+        Self::start_from(seed, page, None)
+    }
+
+    /// Like [`MixSession::start`], remembering what started the mix.
+    pub fn start_from(seed: TrackId, page: MixPage, source: Option<String>) -> (Self, Vec<TrackId>) {
         let mut s = Self {
             seed: seed.clone(),
             playlist_id: page.playlist_id,
@@ -71,6 +80,7 @@ impl MixSession {
             continuation: page.continuation,
             seen: HashSet::new(),
             generation: next_generation(),
+            source,
             loading: false,
         };
         let mut tracks = vec![seed];
@@ -153,6 +163,10 @@ impl MixSession {
             self.playlist_id = page.playlist_id;
         }
         self.fresh(page.tracks)
+    }
+
+    pub fn source(&self) -> Option<&str> {
+        self.source.as_deref()
     }
 
     pub fn generation(&self) -> u64 {
@@ -254,5 +268,30 @@ mod tests {
         assert_eq!(added, ids(&["c", "e"]));
         assert_eq!(s.begin_more(0).unwrap().continuation, "c2");
         assert!(s.select_chip("nope").is_none());
+    }
+
+    #[test]
+    fn source_is_none_for_start_and_kept_through_pages_and_chips() {
+        let (plain, _) = MixSession::start(TrackId("s".into()), page(&["a"], Some("c1")));
+        assert_eq!(plain.source(), None);
+        let (mut s, _) = MixSession::start_from(TrackId("s".into()), page(&["a"], Some("c1")), Some("RDX".into()));
+        assert_eq!(s.source(), Some("RDX"));
+        let req = s.begin_more(0).unwrap();
+        s.accept_more(req.generation, page(&["b"], Some("c2")));
+        assert_eq!(s.source(), Some("RDX"));
+        let g = s.select_chip("familiar").unwrap();
+        s.accept_chip(g, &ids(&["s"]), page(&["c"], Some("c3")));
+        assert_eq!(s.source(), Some("RDX"));
+    }
+
+    #[test]
+    fn source_survives_a_serde_round_trip_and_old_snapshots_load() {
+        let (s, _) = MixSession::start_from(TrackId("s".into()), page(&["a"], None), Some("RDX".into()));
+        let back: MixSession = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.source(), Some("RDX"));
+        let mut v = serde_json::to_value(&s).unwrap();
+        v.as_object_mut().unwrap().remove("source");
+        let old: MixSession = serde_json::from_value(v).unwrap();
+        assert_eq!(old.source(), None);
     }
 }

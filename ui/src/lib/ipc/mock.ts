@@ -294,7 +294,10 @@ const state: PlaybackState = {
   timestampMs: Date.now(),
 };
 
+let startedMix: string | undefined;
+// The mix running in the demo: the second "My Mix" card on Home.
 const queue: QueueView = {
+  mixSource: "RDTMAKdemo2",
   items: [NOW, ...albumTracks(0).slice(1), ...albumTracks(4).slice(0, 4)].map((track, uid) => ({
     uid,
     origin: uid < 10 ? "context" : "mix",
@@ -565,8 +568,12 @@ mockIPC(
       }
       case "track_get":
         return allTracks.find((t) => t.id === a.id) ?? null;
+      case "mix_start_playlist":
+        queue.mixSource = startedMix = a.playlistId as string;
+        void emit("queue:changed", null);
+        return null;
       case "queue_get":
-        return scene ? queue : { items: [], context: { kind: "none" } };
+        return scene ? queue : { items: [], context: { kind: "none" }, mixSource: startedMix };
       case "lyrics_get":
         return a.trackId === NOW.id ? lyrics : null;
       case "album_get": {
