@@ -63,7 +63,7 @@ run once after the merge. Tasks marked **owner** are live checks the owner runs 
 
 ## Phase 5: Polish and checks
 
-- [ ] T010 Workspace gates after the merge: `cargo clippy --workspace -- -D warnings`, `cargo test --workspace`,
+- [x] T010 Workspace gates after the merge: `cargo clippy --workspace -- -D warnings`, `cargo test --workspace`,
   `svelte-check`, vitest; then skill `clean-cache` (dry run first)
 - [ ] T011 **owner** `chain_probe` on 10 public tracks, own upload, age-restricted, Premium-only, region-blocked and a
   deleted id, with `--cookies`; SC-003: ≥ 9/10 public served directly, median direct time ≤ ⅓ of yt-dlp's; every

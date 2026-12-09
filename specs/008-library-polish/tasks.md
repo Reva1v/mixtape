@@ -86,9 +86,9 @@ Lanes (disjoint files): **A** = `crates/library` + `crates/yt`,
 - [ ] T022 Live probe without sound or windows: `cargo run -p mixtape-sync --example audio_e2e -- .secrets/cookies.txt
   <clipId>…` (new example in lane C, ignored by default tests) prints the decision for 8+ real clips from the owner's
   likes; compare with SC-001's expected list, fix rules in `twins.rs` if needed
-- [ ] T023 STATUS.md: close «Клип → аудио-версия», «Удалить из библиотеки», «подсветка играющего микса»; note the
+- [x] T023 STATUS.md: close «Клип → аудио-версия», «Удалить из библиотеки», «подсветка играющего микса»; note the
   phone follow-up (wire `Checker` and removal in `mixtape-android` after a `mixtape-sync` tag)
-- [ ] T024 Workspace gates after the merge: `cargo clippy --workspace --all-targets -- -D warnings`,
+- [x] T024 Workspace gates after the merge: `cargo clippy --workspace --all-targets -- -D warnings`,
   `cargo test --workspace`, `pnpm -C ui check`, `pnpm -C ui test`; mutation check on `twins.rs`, `removal.rs`,
   `audio_source.rs` (library and sync) and `mix.rs`; SC-004 by review: no check, sweep or trash purge
   of more than the trash folder on the start or play path (the cold-start and first-sound measurement opens the

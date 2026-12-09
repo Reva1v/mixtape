@@ -47,7 +47,7 @@ once after the merge. Tasks marked **owner** are live checks the owner runs hims
 
 ## Phase 3: Polish and checks
 
-- [ ] T007 Workspace gates after the merge: `cargo clippy --workspace -- -D warnings`, `cargo test --workspace`,
+- [x] T007 Workspace gates after the merge: `cargo clippy --workspace -- -D warnings`, `cargo test --workspace`,
   `svelte-check`, vitest; then skill `clean-cache` (dry run first)
 - [ ] T008 **owner** live on the PC: 15-minute timer with crossfade on (or a 1-minute custom one) fades smoothly and
   pauses, Play resumes at the old volume; «Until end of track» with smart transitions on stops without blending and
