@@ -70,5 +70,5 @@ run once after the merge. Tasks marked **owner** are live checks the owner runs 
   range GET answers 200/206 (R1)
 - [ ] T012 **owner** live: with the account connected, those tracks play; the log shows the way per track; with
   «yt-dlp only» they play as in 0.8.x (SC-004); a yt-dlp update check still answers in Settings → Updates (US4)
-- [ ] T013 Release: PC minor version and Droplet Island (`scripts/release.ps1`, island included: R4); the Android app
+- [x] T013 Release: PC minor version and Droplet Island (`scripts/release.ps1`, island included: R4); the Android app
   needs nothing

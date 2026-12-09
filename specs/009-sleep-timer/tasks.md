@@ -52,5 +52,5 @@ once after the merge. Tasks marked **owner** are live checks the owner runs hims
 - [ ] T008 **owner** live on the PC: 15-minute timer with crossfade on (or a 1-minute custom one) fades smoothly and
   pauses, Play resumes at the old volume; «Until end of track» with smart transitions on stops without blending and
   Play starts the next track; cancel during the fade restores the volume (SC-004)
-- [ ] T009 Release the PC version and tag it (planned `v0.9.0`); hand mixtape-android 022 the tag: bump every
+- [x] T009 Release the PC version and tag it (planned `v0.9.0`); hand mixtape-android 022 the tag: bump every
   `mixtape-*` dep together, fix `PlaybackState` literals, mirror `player_sleep_set` / `player_sleep_cancel` (US5)

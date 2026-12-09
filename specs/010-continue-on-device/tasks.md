@@ -39,7 +39,7 @@ Crates `mixtape-sync`, `mixtape-player`, `mixtape-library` only.
 
 **Checkpoint**: contract fixed; merge to the feature branch, then T020.
 
-- [ ] T020 Core tag for the phone (skill `core-release` in `../mixtape-android`): merge core to `main`, tag the next `v0.8.1-android.N` (after `v0.6.0-android.19`/`v0.3.1-android.18`, check `git tag --sort=-v:refname`), push the tag
+- [x] T020 Core tag for the phone (skill `core-release` in `../mixtape-android`): merge core to `main`, tag the next `v0.8.1-android.N` (after `v0.6.0-android.19`/`v0.3.1-android.18`, check `git tag --sort=-v:refname`), push the tag
 
 ---
 

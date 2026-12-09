@@ -93,7 +93,7 @@ Lanes (disjoint files): **A** = `crates/library` + `crates/yt`,
   `audio_source.rs` (library and sync) and `mix.rs`; SC-004 by review: no check, sweep or trash purge
   of more than the trash folder on the start or play path (the cold-start and first-sound measurement opens the
   window and plays sound, so it is part of the owner check T026); `clean-cache` dry run
-- [ ] T025 Release per `mixtape-release` (minor bump: new behaviour), `-NoIsland` unless the island needs the new
+- [x] T025 Release per `mixtape-release` (minor bump: new behaviour), `-NoIsland` unless the island needs the new
   `start_mix_from`
 - [ ] T026 Live, owner (SC-006): liked clips play the album sound; «Use the music video» and back; remove a liked
   track (also the one playing: no gap), wait for or run the sync, it stays removed and streams; «Undo»; the playing Home mix card is marked and stays
