@@ -16,6 +16,9 @@ import type { PlaybackState } from "$lib/ipc/bindings/PlaybackState";
 import type { TrackChanged } from "$lib/ipc/bindings/TrackChanged";
 import type { QueueView } from "$lib/ipc/bindings/QueueView";
 import type { PlaySource } from "$lib/ipc/bindings/PlaySource";
+import type { SleepRequest } from "$lib/ipc/bindings/SleepRequest";
+import type { SleepView } from "$lib/ipc/bindings/SleepView";
+import { sameSleep, sleepRemaining } from "./sleepTimer";
 
 class Player {
   state = $state<PlaybackState>({
@@ -51,6 +54,8 @@ class Player {
       st.repeat = s.repeat;
       st.shuffle = s.shuffle;
       st.timestampMs = s.timestampMs;
+      // Arrives with every state but changes only when the timer does.
+      if (!sameSleep(st.sleep, s.sleep)) st.sleep = s.sleep;
     };
     await on<TrackChanged>("track:changed", (e) => {
       this.track = e.track;
@@ -83,6 +88,27 @@ class Player {
     if (s.status !== "playing") return s.positionMs;
     const ms = s.positionMs + (performance.now() - this.#receivedAt);
     return Math.min(ms, s.durationMs || ms);
+  }
+
+  /** The sleep timer, if one runs. */
+  get sleep(): SleepView | undefined {
+    return this.state.sleep;
+  }
+
+  /** Milliseconds until the sleep timer fires (`now` in unix ms); `null` without a timer. */
+  sleepRemaining(now: number): number | null {
+    return sleepRemaining(this.state.sleep, now, this.state.durationMs, this.livePosition());
+  }
+
+  async setSleep(request: SleepRequest): Promise<SleepView> {
+    const view = await invoke<SleepView>("player_sleep_set", { request });
+    this.state.sleep = view;
+    return view;
+  }
+
+  async cancelSleep() {
+    await invoke("player_sleep_cancel");
+    this.state.sleep = undefined;
   }
 
   play(source: PlaySource, startIndex = 0) {

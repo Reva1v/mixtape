@@ -20,6 +20,7 @@
   import IconAutoUpdate from "~icons/solar/cloud-download-linear";
   import IconYtdlp from "~icons/solar/music-library-2-linear";
   import IconImport from "~icons/solar/folder-with-files-linear";
+  import IconStreamLinks from "~icons/solar/link-round-linear";
   import { prefs } from "$lib/stores/prefs.svelte";
   import { LANGS, locale, t } from "$lib/i18n";
   import Select from "$lib/ui/Select.svelte";
@@ -35,6 +36,9 @@
   import { router } from "$lib/stores/router.svelte";
   import type { StorageInfo } from "$lib/ipc/bindings/StorageInfo";
   import type { Autostart } from "$lib/ipc/bindings/Autostart";
+  import type { StreamLinks } from "$lib/ipc/bindings/StreamLinks";
+  import type { StreamLinksStatus } from "$lib/ipc/bindings/StreamLinksStatus";
+  import { streamLinksHint } from "$lib/stores/streamLinks";
 
   async function importFolder() {
     const path = await prompt.ask(t.libraryScreen.importPrompt);
@@ -77,6 +81,18 @@
     }
   }
   let fadePreview = $state<number | null>(null);
+
+  // Which way the last track's link came from; read when the page opens and after a change.
+  let streamStatus = $state<StreamLinksStatus | null>(null);
+  const loadStreamStatus = () =>
+    void invoke<StreamLinksStatus>("stream_links_status")
+      .then((v) => (streamStatus = v))
+      .catch(() => {});
+  loadStreamStatus();
+  async function setStreamLinks(streamLinks: StreamLinks) {
+    await prefs.update({ streamLinks });
+    loadStreamStatus();
+  }
 
   // One choice over two prefs: smart transitions fall back to the crossfade until a track
   // is analysed, so «smart» keeps the crossfade on too.
@@ -247,6 +263,15 @@
         <Switch checked={p.normalizeVolume} label={t.normalize.title} onchange={(v) => prefs.update({ normalizeVolume: v })} />
       {/snippet}
       {@render row(t.normalize.title, t.normalize.hint, normalizeSwitch, IconNormalize)}
+      {#snippet streamLinksSelect()}
+        <Select
+          value={p.streamLinks}
+          options={(["auto", "ytdlpOnly"] as const).map((id) => ({ id, label: t.streamLinks[id] }))}
+          label={t.streamLinks.title}
+          onchange={setStreamLinks}
+        />
+      {/snippet}
+      {@render row(t.streamLinks.title, streamLinksHint(streamStatus), streamLinksSelect, IconStreamLinks)}
     </div>
   </section>
 

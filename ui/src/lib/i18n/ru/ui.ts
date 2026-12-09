@@ -128,6 +128,7 @@ export const ui: typeof en = {
     backForward: "Назад / вперёд",
     escape: "Закрыть панель или полноэкранный режим",
     help: "Эта подсказка",
+    sleepTimer: "Таймер сна",
   },
   net: {
     online: "Сеть снова есть",

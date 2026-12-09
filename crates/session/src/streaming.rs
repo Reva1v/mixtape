@@ -21,7 +21,7 @@ use mixtape_player::{Opened, Player, StreamProvider};
 use mixtape_sync::fetch;
 use mixtape_sync::stream::StreamFill;
 use mixtape_yt::innertube::InnerTube;
-use mixtape_yt::resolver::{Container, StreamResolver};
+use mixtape_yt::resolver::{Container, Resolve};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -45,7 +45,7 @@ pub struct AppStreams {
     rt: tokio::runtime::Handle,
     db: Db,
     root: PathBuf,
-    resolver: Arc<StreamResolver>,
+    resolver: Arc<dyn Resolve>,
     http: mixtape_sync::reqwest::Client,
     yt: Arc<InnerTube>,
     /// Told when a track's loudness becomes known; set once the player exists.
@@ -63,6 +63,28 @@ pub struct AppStreams {
     changed: Notify,
 }
 
+/// A fresh URL for the download in progress, which has `itag`. A different itag is another
+/// format: its bytes cannot continue the file, so that is an error with the reason.
+async fn refreshed_url(resolver: &dyn Resolve, id: &TrackId, itag: u32) -> Result<String, String> {
+    resolver.invalidate(id);
+    let stream = resolver.resolve_one(id).await.map_err(|e| AppError::from(e).message)?;
+    if stream.itag != itag {
+        tracing::info!(%id, was = itag, now = stream.itag, "fresh link has another format, restarting the download");
+        return Err(tr(
+            "The stream's format changed, starting the track over",
+            "Формат потоку змінився, трек почнеться спочатку",
+            "Формат потока изменился, трек начнётся сначала",
+        )
+        .into());
+    }
+    Ok(stream.url)
+}
+
+/// Resolves the whole window in one call, so a resolver that can batch does it once.
+async fn warm(resolver: &dyn Resolve, ids: &[TrackId]) {
+    let _ = resolver.resolve_batch(ids).await;
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -73,7 +95,7 @@ impl AppStreams {
         rt: tokio::runtime::Handle,
         db: Db,
         root: PathBuf,
-        resolver: Arc<StreamResolver>,
+        resolver: Arc<dyn Resolve>,
         yt: Arc<InnerTube>,
     ) -> Arc<Self> {
         let http = yt.http().clone();
@@ -226,18 +248,18 @@ impl AppStreams {
         Ok(active)
     }
 
-    /// googlevideo answered 403: resolve a fresh URL and point the download at it. When no
-    /// URL comes, the download ends with the reason instead of waiting forever.
+    /// googlevideo answered 403: resolve a fresh URL and point the download at it, when it is
+    /// the same format (the sparse file cannot hold two). When no URL comes, or the format
+    /// differs, the download ends with the reason instead of waiting forever; the next
+    /// request for the track starts a new download.
     fn refresh_url(&self, id: TrackId) {
         let Some(s) = self.me.upgrade() else { return };
         self.rt.spawn(async move {
-            s.resolver.invalidate(&id);
-            let res = s.resolver.resolve_one(&id).await;
             let Some(a) = lock(&s.active).get(&id).and_then(|slot| slot.get().cloned()) else { return };
-            match res {
-                Ok(stream) => a.fill.retarget(stream.url),
-                Err(e) => {
-                    a.file.fail(AppError::from(e).message);
+            match refreshed_url(s.resolver.as_ref(), &id, a.itag).await {
+                Ok(url) => a.fill.retarget(url),
+                Err(message) => {
+                    a.file.fail(message);
                     a.fill.cancel();
                 }
             }
@@ -380,7 +402,7 @@ impl StreamProvider for AppStreams {
         self.rt.spawn(async move { s2.fetch_loudness(loudness).await });
         self.rt.spawn(async move {
             if !to_resolve.is_empty() {
-                let _ = s.resolver.resolve(&to_resolve).await;
+                warm(s.resolver.as_ref(), &to_resolve).await;
             }
             for id in cache {
                 if !s.wait_turn(&id, generation, true).await {
@@ -391,5 +413,86 @@ impl StreamProvider for AppStreams {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mixtape_yt::YtError;
+    use mixtape_yt::resolver::{BatchFuture, ResolveFuture, ResolvedStream};
+
+    fn stream(url: &str, itag: u32) -> ResolvedStream {
+        ResolvedStream {
+            url: url.into(),
+            itag,
+            container: Container::Webm,
+            size: None,
+            duration_ms: 1000,
+            expires_at: u64::MAX,
+        }
+    }
+
+    /// Answers `next` and counts the calls.
+    #[derive(Default)]
+    struct Fake {
+        next: Mutex<Option<Result<ResolvedStream, YtError>>>,
+        ones: Mutex<Vec<TrackId>>,
+        batches: Mutex<Vec<Vec<TrackId>>>,
+        invalidated: Mutex<Vec<TrackId>>,
+    }
+
+    impl Resolve for Fake {
+        fn resolve_one<'a>(&'a self, id: &'a TrackId) -> ResolveFuture<'a> {
+            lock(&self.ones).push(id.clone());
+            let r = lock(&self.next).take().expect("no answer queued");
+            Box::pin(async move { r })
+        }
+
+        fn invalidate(&self, id: &TrackId) {
+            lock(&self.invalidated).push(id.clone());
+        }
+
+        fn resolve_batch<'a>(&'a self, ids: &'a [TrackId]) -> BatchFuture<'a> {
+            lock(&self.batches).push(ids.to_vec());
+            Box::pin(async move { ids.iter().map(|i| (i.clone(), Ok(stream("u", 251)))).collect() })
+        }
+    }
+
+    fn id(s: &str) -> TrackId {
+        TrackId::new(s)
+    }
+
+    #[tokio::test]
+    async fn same_itag_gives_the_fresh_url() {
+        let f = Fake::default();
+        *lock(&f.next) = Some(Ok(stream("https://new", 251)));
+        let url = refreshed_url(&f, &id("aaaaaaaaaaa"), 251).await.unwrap();
+        assert_eq!(url, "https://new");
+        assert_eq!(*lock(&f.invalidated), [id("aaaaaaaaaaa")], "the refused link is dropped first");
+    }
+
+    #[tokio::test]
+    async fn another_itag_is_refused_with_a_reason() {
+        let f = Fake::default();
+        *lock(&f.next) = Some(Ok(stream("https://new", 140)));
+        let err = refreshed_url(&f, &id("aaaaaaaaaaa"), 251).await.unwrap_err();
+        assert!(!err.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_failed_resolve_is_an_error() {
+        let f = Fake::default();
+        *lock(&f.next) = Some(Err(YtError::Unavailable("gone".into())));
+        assert!(refreshed_url(&f, &id("aaaaaaaaaaa"), 251).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn the_window_is_one_batch_call() {
+        let f = Fake::default();
+        let ids = [id("aaaaaaaaaaa"), id("bbbbbbbbbbb"), id("ccccccccccc")];
+        warm(&f, &ids).await;
+        assert_eq!(*lock(&f.batches), [ids.to_vec()]);
+        assert!(lock(&f.ones).is_empty());
     }
 }

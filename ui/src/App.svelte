@@ -23,6 +23,7 @@
   import Dialogs from "$lib/ui/Dialogs.svelte";
   import Tooltip from "$lib/ui/Tooltip.svelte";
   import Shortcuts from "$lib/ui/Shortcuts.svelte";
+  import SleepCustom from "$lib/ui/SleepCustom.svelte";
   import ConnectAccount from "$lib/ui/ConnectAccount.svelte";
   import ImportUrlModal from "$lib/ui/ImportUrlModal.svelte";
   import EmptyState from "$lib/ui/EmptyState.svelte";
@@ -262,5 +263,6 @@
   <ImportUrlModal />
   <Toaster />
   <Shortcuts />
+  <SleepCustom />
 {/if}
 <Tooltip />

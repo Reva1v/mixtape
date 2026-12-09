@@ -12,6 +12,8 @@ import { spotify } from "./spotify";
 import { phone } from "./phone";
 import { recognize } from "./recognize";
 import { links } from "./links";
+import { sleep } from "./sleep";
+import { streamLinks } from "./streamLinks";
 
 export const ru = {
   ...base,
@@ -26,6 +28,8 @@ export const ru = {
   ...phone,
   ...recognize,
   ...links,
+  ...sleep,
+  ...streamLinks,
   updates,
   iconStyle,
 };

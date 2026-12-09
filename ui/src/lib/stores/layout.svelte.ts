@@ -10,6 +10,10 @@ class Layout {
   /** Bumped to ask the search screen to focus its input. */
   searchFocus = $state(0);
   shortcutsOpen = $state(false);
+  /** Bumped by the «Z» hotkey: the sleep timer button that is on screen opens its menu. */
+  sleepMenu = $state(0);
+  /** The «Custom…» minutes dialog of the sleep timer is open. */
+  sleepCustom = $state(false);
   /** The window is the compact mini player (set by the core's `window:mini`, see mini.ts). */
   mini = $state(false);
   /** Header tint of the current page (an artist's picture); `null` follows the track. */

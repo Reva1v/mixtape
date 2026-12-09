@@ -20,6 +20,9 @@ import type { ListeningStats } from "./bindings/ListeningStats";
 import type { PairStart, PeerStatus } from "./peer";
 import type { Lyrics } from "./bindings/Lyrics";
 import type { PlaybackState } from "./bindings/PlaybackState";
+import type { SleepRequest } from "./bindings/SleepRequest";
+import type { SleepView } from "./bindings/SleepView";
+import type { StreamLinksStatus } from "./bindings/StreamLinksStatus";
 import type { QueueView } from "./bindings/QueueView";
 import type { SharedKind } from "./bindings/SharedKind";
 import type { Track } from "./bindings/Track";
@@ -294,6 +297,28 @@ const state: PlaybackState = {
   timestampMs: Date.now(),
 };
 
+// What «Stream links» says in Settings (the mock never resolves anything).
+let streamMode: StreamLinksStatus["mode"] = "auto";
+let playerChannel: Channel<PlaybackState> | null = null;
+
+/** Pushes the mock state to the page, as the core does after a timer change. */
+function pushState() {
+  playerChannel?.onmessage({ ...state, timestampMs: Date.now() });
+}
+
+/** The core's sleep timer in short: validates like `SleepTimer::arm`, answers the view. */
+function armSleep(req: SleepRequest): SleepView {
+  if (req.kind === "endOfTrack") {
+    if (!state.trackId) throw { kind: "invalid", message: "Nothing is playing" };
+    return { kind: "endOfTrack", fading: false };
+  }
+  if (!Number.isInteger(req.minutes) || req.minutes < 1 || req.minutes > 720)
+    throw { kind: "invalid", message: "The timer is 1 to 720 minutes" };
+  const total = req.minutes * 60_000;
+  const deadlineMs = Date.now() + total;
+  return { kind: "after", minutes: req.minutes, deadlineMs, fadeStartMs: deadlineMs - Math.min(30_000, total / 2), fading: false };
+}
+
 let startedMix: string | undefined;
 // The mix running in the demo: the second "My Mix" card on Home.
 const queue: QueueView = {
@@ -489,9 +514,12 @@ mockIPC(
       case "app_ready":
         return null;
       case "prefs_get":
-        return { smoothBackground: true, crossfade: false, crossfadeSec: 6, mixFullscreen: false, autoUpdate: true, ytdlpAutoUpdate: true, iconStyle: "outline", language: lang, closeToTray: true, discordPresence: true, normalizeVolume: true, smartTransitions: false };
+        return { smoothBackground: true, crossfade: false, crossfadeSec: 6, mixFullscreen: false, autoUpdate: true, ytdlpAutoUpdate: true, iconStyle: "outline", language: lang, closeToTray: true, discordPresence: true, normalizeVolume: true, smartTransitions: false, streamLinks: "auto" };
       case "prefs_set":
+        streamMode = (a.prefs as { streamLinks?: StreamLinksStatus["mode"] } | undefined)?.streamLinks ?? "auto";
         return null;
+      case "stream_links_status":
+        return { mode: streamMode, last: { trackId: NOW.id, way: { kind: "direct", client: "Android VR 1.61" }, atMs: Date.now() }, directPaused: false } satisfies StreamLinksStatus;
       case "ytdlp_status":
       case "ytdlp_check":
       case "ytdlp_revert":
@@ -559,6 +587,7 @@ mockIPC(
         return true;
       case "player_subscribe": {
         const ch = a.channel as Channel<PlaybackState>;
+        playerChannel = ch;
         if (!scene) return null;
         setTimeout(() => {
           ch.onmessage({ ...state, timestampMs: Date.now() });
@@ -566,6 +595,16 @@ mockIPC(
         });
         return null;
       }
+      case "player_sleep_set": {
+        const view = armSleep(a.request as SleepRequest);
+        state.sleep = view;
+        pushState();
+        return view;
+      }
+      case "player_sleep_cancel":
+        delete state.sleep;
+        pushState();
+        return null;
       case "track_get":
         return allTracks.find((t) => t.id === a.id) ?? null;
       case "mix_start_playlist":

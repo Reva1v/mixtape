@@ -11,8 +11,11 @@ use mixtape_player::analyzer::AnalyzerHooks;
 use mixtape_player::{Analyzer, PlaybackState, Player};
 use mixtape_sync::downloader::{Downloader, DownloadsProgress};
 use mixtape_sync::lyrics::Lrclib;
+use mixtape_yt::chain::ChainResolver;
+use mixtape_yt::direct::{DEFAULT_CLIENTS, DirectResolver, parse_clients};
 use mixtape_yt::innertube::InnerTube;
 use mixtape_yt::resolver::StreamResolver;
+use mixtape_yt::visitor::{VisitedDirect, Visitor};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
@@ -44,7 +47,10 @@ pub struct Session {
     pub media: Media,
     pub started: Instant,
     pub yt: Arc<InnerTube>,
+    /// yt-dlp: updates, cookies, imports; playback and downloads go through [`Self::streams`].
     pub resolver: Arc<StreamResolver>,
+    /// Stream links: direct clients first, yt-dlp (`resolver`) for the rest.
+    pub streams: Arc<ChainResolver>,
     pub account: crate::account::AccountHealth,
     pub catalog_pages: crate::commands::catalog::CatalogPages,
     /// Catalog search: the result cache and the gate that cancels a superseded search.
@@ -60,6 +66,22 @@ pub struct Session {
     /// Stats sync with the phone: the server and the pairing code on screen.
     pub peer: crate::commands::peer::PeerState,
     lrclib: OnceLock<Lrclib>,
+}
+
+/// The direct clients over a second `InnerTube` that never gets the account's cookies, with
+/// yt-dlp behind them. The mode starts as `Auto`; [`Session::init`] sets the saved one and
+/// every `prefs_set` applies a new one.
+fn build_chain(
+    resolver: &Arc<StreamResolver>,
+) -> Result<Arc<ChainResolver>, Box<dyn std::error::Error>> {
+    let anonymous = Arc::new(InnerTube::new("ru", "RU")?);
+    let clients = parse_clients(DEFAULT_CLIENTS)?;
+    let direct = DirectResolver::new(anonymous.http().clone(), clients, "ru", "RU");
+    let visited = Arc::new(VisitedDirect::new(
+        direct,
+        Visitor::from_innertube(anonymous),
+    ));
+    Ok(Arc::new(ChainResolver::new(visited, resolver.clone())))
 }
 
 /// Settings flag: the one-time fold of local imports into their YouTube twins is done.
@@ -109,10 +131,12 @@ impl Session {
                 client.merge_rotating(&saved);
             }
         });
+        let streams = build_chain(&resolver)?;
+        streams.set_mode(crate::commands::settings::Prefs::stored_stream_links(&db).into());
         let downloads = Downloader::start(
             tauri::async_runtime::handle().inner(),
             db.clone(),
-            resolver.clone(),
+            streams.clone(),
             yt.http().clone(),
             paths.root.clone(),
             crate::downloads::AppHooks::new(app),
@@ -131,6 +155,7 @@ impl Session {
             started,
             yt,
             resolver,
+            streams,
             account: Default::default(),
             catalog_pages: Default::default(),
             search: Default::default(),
@@ -188,10 +213,7 @@ impl Session {
     /// whether it was playing. `None` when the engine does not run (nothing to give).
     pub fn handoff_out(&self) -> Option<Handoff> {
         let player = self.running_player()?;
-        let (snapshot, playing) = player.snapshot();
-        player.pause();
-        player.save_snapshot(true);
-        Some(Handoff::from_snapshot(snapshot, playing))
+        Some(hand_out(&player))
     }
 
     /// Takes a hand-off: the queue, position, volume and mix replace the player's, playing
@@ -209,7 +231,7 @@ impl Session {
             tauri::async_runtime::handle().inner().clone(),
             self.db.clone(),
             self.paths.root.clone(),
-            self.resolver.clone(),
+            self.streams.clone(),
             self.yt.clone(),
         );
         let handle = self.app.clone();
@@ -240,5 +262,42 @@ impl Session {
             mixtape_core::AppError::new(mixtape_core::ErrorKind::Internal, e.to_string())
         })?;
         Ok(self.lrclib.get_or_init(|| l))
+    }
+}
+
+/// Pauses `player`, saves its snapshot and packs it for the other device. A sleep timer is
+/// this PC's own and does not travel: it is cancelled first, so a fade in progress comes
+/// back to full volume instead of freezing the PC at silence.
+pub(crate) fn hand_out(player: &Player) -> Handoff {
+    player.cancel_sleep();
+    let (snapshot, playing) = player.snapshot();
+    player.pause();
+    player.save_snapshot(true);
+    Handoff::from_snapshot(snapshot, playing)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mixtape_player::SleepRequest;
+
+    #[test]
+    fn handing_out_cancels_the_sleep_timer() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        let player = Player::start(db, dir.path().to_path_buf(), Arc::new(|_| {}), None).unwrap();
+        player
+            .set_sleep(SleepRequest::After { minutes: 30 })
+            .unwrap();
+        assert!(player.sleep().is_some());
+
+        let handoff = hand_out(&player);
+
+        assert!(player.sleep().is_none(), "the timer stays on this PC no more");
+        assert!(player.state().sleep.is_none());
+        drop(handoff);
+        // Nothing armed: handing out again is just a pause.
+        hand_out(&player);
+        assert!(player.sleep().is_none());
     }
 }
