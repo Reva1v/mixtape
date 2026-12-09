@@ -8,16 +8,16 @@ run once after the merge. Tasks marked **owner** are live checks the owner runs 
 
 ## Phase 1: Foundation in `mixtape-yt` (blocking)
 
-- [ ] T001 [P] `crates/yt/src/visitor.rs` + `pub mod visitor`: `Visitor` ported from mixtape-android with the same
+- [x] T001 [P] `crates/yt/src/visitor.rs` + `pub mod visitor`: `Visitor` ported from mixtape-android with the same
   behaviour, and `VisitedDirect` (ensure visitor → clients → on `RateLimited` one refresh and one more round). Tests:
   10 concurrent `ensure` fetch once; a bot check refreshes once per generation, a second bot check of the same
   generation does not; no refresh within 60 s of the last fetch; a failed fetch leaves `None` and the resolve still
   asks the clients; `VisitedDirect` with the local fake API: bot check then `OK` gives the stream after one refresh (US1, US2)
-- [ ] T002 [P] `crates/yt/src/resolver.rs`: `YtdlpRun`, per-id record in `run_batch`, `served_by`, dropped with the
+- [x] T002 [P] `crates/yt/src/resolver.rs`: `YtdlpRun`, per-id record in `run_batch`, `served_by`, dropped with the
   cache entry; no other behaviour change. Tests with the fake `yt-dlp.cmd`: signed success → `Signed`; signed failure
   rescued anonymously → `Anonymous`; anonymous-first window → `Anonymous`; no cookies → `Anonymous`; `invalidate`
   and `clear_cache` forget it; a failed id has none. Existing resolver tests pass unchanged (US2, US3)
-- [ ] T003 `crates/yt/src/chain.rs` + `pub mod chain`: `Way`, `ChainMode`, `DirectHealth`, `Memo`, `pick_error`,
+- [x] T003 `crates/yt/src/chain.rs` + `pub mod chain`: `Way`, `ChainMode`, `DirectHealth`, `Memo`, `pick_error`,
   constants. Tests: health at 2 strikes no pause, at 3 paused, a success between strikes resets, `allows` false at
   15 min − 1 s and true at 15 min; memo keeps 2,000, the 2,001st drops the oldest, re-adding refreshes position;
   `pick_error` for Tool / Parse / no-data vs direct `Unavailable`, `Auth` always wins, direct `RateLimited` never
@@ -25,7 +25,7 @@ run once after the merge. Tasks marked **owner** are live checks the owner runs 
 
 ## Phase 2: US1 + US2 — the chain (P1)
 
-- [ ] T004 `crates/yt/src/chain.rs`: `DirectTier`, `FallbackTier` (impls for `VisitedDirect` and `StreamResolver`),
+- [x] T004 `crates/yt/src/chain.rs`: `DirectTier`, `FallbackTier` (impls for `VisitedDirect` and `StreamResolver`),
   `ChainResolver` with `Resolve` (`resolve_one`, `resolve_batch` over every id, `cached`, `invalidate`), in-flight
   sharing, at most 3 direct resolves at a time, `set_mode`, `last_served`, `way_of`, the info log line. Tests with
   fake tiers: direct ok → fallback not called; each direct error kind (RateLimited, Unavailable, no direct URL,
@@ -36,10 +36,10 @@ run once after the merge. Tasks marked **owner** are live checks the owner runs 
   empty batch → empty result; `invalidate` reaches both tiers; refused link at 119 s → memo + strike, at 121 s →
   neither; `cached` returns a fresh entry from either tier and nothing stale; `set_mode` while a resolve waits on direct does not change
   that resolve, the next one follows the new mode; `last_served` / `way_of` for direct, signed and anonymous (US1, US2, US3)
-- [ ] T005 `crates/yt/src/chain.rs` (integration test module): real `VisitedDirect` against the local fake API and
+- [x] T005 `crates/yt/src/chain.rs` (integration test module): real `VisitedDirect` against the local fake API and
   real `StreamResolver` with the fake `yt-dlp.cmd`: an `OK` player answer → yt-dlp not run and the batch hook not
   fired; `LOGIN_REQUIRED` on every client → yt-dlp run once, hook fired once with no failed ids (US2, US4)
-- [ ] T006 [P] `crates/yt/examples/chain_probe.rs`: the probe from the plan; it must build
+- [x] T006 [P] `crates/yt/examples/chain_probe.rs`: the probe from the plan; it must build
   (`cargo build -p mixtape-yt --example chain_probe`); agents do not run it (FR-011)
 
 ## Phase 3: Wiring in the session (P1)
