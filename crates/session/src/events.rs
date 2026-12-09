@@ -70,6 +70,7 @@ pub fn on_player_event(app: &AppHandle, ev: PlayerEvent) {
     let Some(st) = app.try_state::<std::sync::Arc<Session>>() else { return };
     crate::lastfm::on_player_event(st.inner(), &ev);
     crate::discord::on_player_event(&st, &ev);
+    crate::commands::carry::on_player_event(st.inner(), &ev);
     match ev {
         PlayerEvent::State(s) => {
             if let Some(ch) = st.player_channel.lock().expect("channel slot poisoned").as_ref() {
