@@ -3,9 +3,10 @@
 
 use mixtape_artwork::{CoverStore, Detail};
 use mixtape_core::{AlbumId, AlbumRef, AlbumType, Artist, ArtistId, PlaylistId, TrackId};
+use mixtape_library::audio_source;
 use mixtape_library::repo::{self, AlbumMeta, TrackMeta};
 use mixtape_library::{Db, jobs, ytm};
-use mixtape_yt::api::{YtAlbum, YtMusic, YtTrack};
+use mixtape_yt::api::{VideoKind, YtAlbum, YtMusic, YtTrack};
 use mixtape_yt::{YtError, thumbs};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -320,6 +321,15 @@ async fn fetch_covers(
     }
 }
 
+/// The job source for a collection the user asked to download (an album or a discography
+/// button): `manual`, which also clears a removal tombstone. Every other source respects it.
+fn enqueue_source(source: &str) -> &str {
+    if source == CATALOG_SOURCE { jobs::MANUAL_SOURCE } else { source }
+}
+
+/// `Collected::sources` value of a collection the user asked to download (`catalog::store_album` writes it).
+const CATALOG_SOURCE: &str = "catalog";
+
 /// Rows written per transaction: the writer is shared with the player and the screens, so a
 /// large library goes in short transactions instead of one that holds the database for the
 /// whole save.
@@ -409,7 +419,13 @@ fn save(
                         cover_key: cover,
                     },
                 )?;
-                let source = c.sources.get(&tr.id).map(String::as_str).unwrap_or("sync");
+                // What YouTube Music says the video is; an unknown kind never erases a known one.
+                match tr.kind {
+                    VideoKind::Audio => audio_source::set_kind(t, &tr.id, audio_source::Kind::Audio)?,
+                    VideoKind::Video => audio_source::set_kind(t, &tr.id, audio_source::Kind::Video)?,
+                    VideoKind::Unknown => {}
+                }
+                let source = enqueue_source(c.sources.get(&tr.id).map(String::as_str).unwrap_or("sync"));
                 if enqueue && jobs::enqueue(t, &tr.id, source)?.is_some() {
                     queued += 1;
                 }
@@ -629,4 +645,152 @@ pub async fn import_link<Y: YtMusic>(
     let covers = fetch_covers(http, covers, &c, Detail::Full, &|_| {}).await;
     save(db, c, covers, true).map_err(crate::catalog::lib_err)?;
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mixtape_core::ArtistRef;
+    use mixtape_library::audio_source::{self, AudioPref};
+
+    fn track(id: &str, kind: VideoKind) -> YtTrack {
+        YtTrack {
+            id: TrackId::new(id),
+            title: format!("Song {id}"),
+            artists: vec![ArtistRef { id: None, name: "Artist".into() }],
+            album: None,
+            duration_ms: 200_000,
+            thumbnail: None,
+            kind,
+            track_no: None,
+        }
+    }
+
+    fn collect(tracks: Vec<YtTrack>) -> Collected {
+        Collected { tracks, ..Default::default() }
+    }
+
+    fn no_covers() -> Covers {
+        Covers { available: HashSet::new(), palettes: HashMap::new() }
+    }
+
+    fn db() -> (tempfile::TempDir, Db) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        (dir, db)
+    }
+
+    fn kind_of(db: &Db, id: &str) -> Option<String> {
+        let id = id.to_owned();
+        db.read(move |c| Ok(c.query_row("SELECT video_kind FROM tracks WHERE id = ?1", [&id], |r| r.get(0))?)).unwrap()
+    }
+
+    fn source_of(db: &Db, id: &str) -> TrackId {
+        let id = TrackId::new(id);
+        db.read(move |c| audio_source::current_source(c, &id)).unwrap()
+    }
+
+    fn jobs_of(db: &Db) -> u32 {
+        db.read(jobs::summary).unwrap().queued
+    }
+
+    const CLIP: &str = "clipAAAAAAA";
+    const AUDIO: &str = "audioBBBBBB";
+
+    #[test]
+    fn a_save_records_what_youtube_says_the_video_is() {
+        let (_d, db) = db();
+        save(&db, collect(vec![track(CLIP, VideoKind::Video), track(AUDIO, VideoKind::Audio)]), no_covers(), false).unwrap();
+        assert_eq!(kind_of(&db, CLIP).as_deref(), Some("video"));
+        assert_eq!(kind_of(&db, AUDIO).as_deref(), Some("audio"));
+    }
+
+    #[test]
+    fn an_unknown_kind_never_erases_a_known_one() {
+        let (_d, db) = db();
+        save(&db, collect(vec![track(CLIP, VideoKind::Video), track(AUDIO, VideoKind::Audio)]), no_covers(), false).unwrap();
+        save(&db, collect(vec![track(CLIP, VideoKind::Unknown), track(AUDIO, VideoKind::Unknown)]), no_covers(), false).unwrap();
+        assert_eq!(kind_of(&db, CLIP).as_deref(), Some("video"));
+        assert_eq!(kind_of(&db, AUDIO).as_deref(), Some("audio"));
+        // A track never seen with a kind stays unknown.
+        save(&db, collect(vec![track("otherCCCCCC", VideoKind::Unknown)]), no_covers(), false).unwrap();
+        assert_eq!(kind_of(&db, "otherCCCCCC"), None);
+    }
+
+    #[test]
+    fn a_sync_rerun_keeps_a_found_audio_version() {
+        let (_d, db) = db();
+        let both = || collect(vec![track(CLIP, VideoKind::Video), track(AUDIO, VideoKind::Audio)]);
+        save(&db, both(), no_covers(), false).unwrap();
+        db.write(|t| audio_source::set_found(t, &TrackId::new(CLIP), &TrackId::new(AUDIO)).map(|_| ())).unwrap();
+
+        save(&db, collect(vec![track(CLIP, VideoKind::Video)]), no_covers(), true).unwrap();
+        save(&db, collect(vec![track(CLIP, VideoKind::Unknown)]), no_covers(), true).unwrap();
+
+        assert_eq!(source_of(&db, CLIP), TrackId::new(AUDIO), "the mapping survives a re-run");
+    }
+
+    #[test]
+    fn a_sync_rerun_keeps_the_choice_of_the_clip() {
+        let (_d, db) = db();
+        save(&db, collect(vec![track(CLIP, VideoKind::Video), track(AUDIO, VideoKind::Audio)]), no_covers(), false).unwrap();
+        db.write(|t| {
+            audio_source::set_found(t, &TrackId::new(CLIP), &TrackId::new(AUDIO))?;
+            audio_source::set_pref(t, &TrackId::new(CLIP), AudioPref::Clip).map(|_| ())
+        })
+        .unwrap();
+
+        save(&db, collect(vec![track(CLIP, VideoKind::Video)]), no_covers(), true).unwrap();
+
+        assert_eq!(source_of(&db, CLIP), TrackId::new(CLIP), "still the clip");
+        let versions = db.read(audio_source::versions).unwrap();
+        assert_eq!(versions, [(TrackId::new(CLIP), audio_source::AudioVersion::Clip)], "and the audio version is remembered");
+    }
+
+    fn remove_row(db: &Db, id: &str) {
+        let id = id.to_owned();
+        db.write(move |t| {
+            t.execute("INSERT INTO removed_tracks(track_id, removed_at) VALUES (?1, 1)", [&id])?;
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_sync_does_not_queue_a_removed_track_but_queues_the_rest() {
+        let (_d, db) = db();
+        save(&db, collect(vec![track(CLIP, VideoKind::Video)]), no_covers(), false).unwrap();
+        remove_row(&db, CLIP);
+        for source in ["liked", "playlist", "album", "artist", "url", "sync"] {
+            let mut c = collect(vec![track(CLIP, VideoKind::Video), track("freshCCCCCC", VideoKind::Audio)]);
+            c.sources.insert(TrackId::new(CLIP), source.into());
+            let report = save(&db, c, no_covers(), true).unwrap();
+            assert!(report.queued <= 1, "{source}: at most the new track");
+        }
+        let queued = db.read(|c| jobs::next_queued_tracks(c, 100)).unwrap();
+        assert!(!queued.contains(&TrackId::new(CLIP)));
+        assert_eq!(jobs_of(&db), 1, "only the fresh track has a job");
+    }
+
+    #[test]
+    fn a_collection_download_clears_the_tombstone_and_queues() {
+        let (_d, db) = db();
+        save(&db, collect(vec![track(CLIP, VideoKind::Video)]), no_covers(), false).unwrap();
+        remove_row(&db, CLIP);
+        let mut c = collect(vec![track(CLIP, VideoKind::Video)]);
+        c.sources.insert(TrackId::new(CLIP), CATALOG_SOURCE.into());
+
+        let report = save(&db, c, no_covers(), true).unwrap();
+
+        assert_eq!(report.queued, 1);
+        let id = TrackId::new(CLIP);
+        assert!(!db.read(move |c| mixtape_library::removal::is_removed(c, &id)).unwrap());
+    }
+
+    #[test]
+    fn a_metadata_only_sync_queues_nothing() {
+        let (_d, db) = db();
+        save(&db, collect(vec![track(CLIP, VideoKind::Video)]), no_covers(), false).unwrap();
+        assert_eq!(jobs_of(&db), 0);
+    }
 }
