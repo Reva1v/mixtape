@@ -124,9 +124,11 @@ class CarryStore {
   }
 
   async accept() {
+    const stamp = this.hint?.stamp;
     this.hintShown = false;
+    if (stamp === undefined) return;
     try {
-      await carryAcceptHint();
+      await carryAcceptHint(stamp);
     } catch (e) {
       toasts.push(refusalText({ failed: e instanceof Error ? e.message : "" }, t.carry), "error");
     }

@@ -9,6 +9,7 @@
 //! empty frame to be drawn and calls `tray_menu_hide`, so the next show never flashes the
 //! previous content. While it is open it hears `track:changed` and `tray-menu:playing`.
 
+use mixtape_session::commands::carry::{self, CarryStatus};
 use mixtape_session::commands::{CmdResult, blocking};
 use mixtape_session::Session;
 use mixtape_core::{Lang, Track};
@@ -63,6 +64,9 @@ pub struct TrayMenuSnapshot {
     /// The main window is on the screen: the first item hides it rather than shows it.
     pub window_shown: bool,
     pub mini: bool,
+    /// «Continue on the phone»: shown when paired, disabled with a reason when it can't go.
+    #[ts(optional = nullable)]
+    pub carry: Option<CarryStatus>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, TS)]
@@ -73,6 +77,8 @@ pub enum TrayAction {
     Window,
     Mini,
     Settings,
+    /// «Continue on the phone».
+    Continue,
     Quit,
 }
 
@@ -236,13 +242,17 @@ pub async fn tray_menu_snapshot(
     state: State<'_, Arc<Session>>,
 ) -> CmdResult<TrayMenuSnapshot> {
     let st = state.inner().clone();
-    let track = blocking(move || Ok(st.running_player().and_then(|p| p.current_track()))).await?;
+    let (track, carry) = blocking(move || {
+        Ok((st.running_player().and_then(|p| p.current_track()), carry::tray_status(&*st)))
+    })
+    .await?;
     Ok(TrayMenuSnapshot {
         lang: mixtape_core::l10n::lang(),
         track,
         playing: state.running_player().is_some_and(|p| crate::tray::is_playing(&p.state())),
         window_shown: crate::window::on_screen(&app),
         mini: crate::mini::is_active(),
+        carry,
     })
 }
 
@@ -323,6 +333,12 @@ pub fn tray_menu_action(app: AppHandle, action: TrayAction) {
             crate::window::show_main(&app);
             let _ = app.emit_to(crate::window::MAIN, "app:open-settings", ());
         }
+        TrayAction::Continue => {
+            if let Some(st) = app.try_state::<Arc<Session>>() {
+                let st = st.inner().clone();
+                tauri::async_runtime::spawn(async move { carry::tray_continue(&st).await });
+            }
+        }
         TrayAction::Quit => crate::window::quit(&app),
     }
 }
@@ -338,6 +354,13 @@ mod tests {
         w: 1920.0,
         h: 1032.0,
     };
+
+    #[test]
+    fn the_continue_item_is_the_page_s_action_name() {
+        // The page sends `"continue"`; `tray_menu_action` maps it to the phone transfer.
+        let action: TrayAction = serde_json::from_str("\"continue\"").unwrap();
+        assert!(matches!(action, TrayAction::Continue));
+    }
 
     #[test]
     fn opens_above_the_taskbar_left_of_the_cursor() {

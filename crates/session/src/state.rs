@@ -73,6 +73,8 @@ pub struct Session {
     pub online: AtomicBool,
     /// Stats sync with the phone: the server and the pairing code on screen.
     pub peer: crate::commands::peer::PeerState,
+    /// Continue on the phone (specs 010): the live link, the transfer in flight, the hint.
+    pub carry: crate::commands::carry::CarryState,
     lrclib: OnceLock<Lrclib>,
 }
 
@@ -185,6 +187,7 @@ impl Session {
             syncing: AtomicBool::new(false),
             online: AtomicBool::new(true),
             peer: Default::default(),
+            carry: Default::default(),
             lrclib: OnceLock::new(),
         })
     }

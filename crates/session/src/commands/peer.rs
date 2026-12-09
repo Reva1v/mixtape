@@ -12,7 +12,7 @@ use mixtape_core::{AppError, ErrorKind, trf};
 use mixtape_library::settings::{self, DEVICE_NAME};
 use mixtape_library::{Db, peer_store};
 use mixtape_sync::peer::mdns::Announcer;
-use mixtape_sync::peer::{PORT, PairCode, Served, serve};
+use mixtape_sync::peer::{PORT, PairCode, Served, serve_with};
 use serde::Serialize;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -221,7 +221,8 @@ async fn answer(st: Arc<Session>, stream: tokio::net::TcpStream, from: SocketAdd
     let _ = stream.set_nodelay(true);
     // `serve` refuses an expired code itself, telling the phone to ask for a new one.
     let code = st.peer.lock().code.clone();
-    let served = match tokio::time::timeout(SERVE_TIMEOUT, serve(stream, &st.db, code.as_ref())).await {
+    let st2 = st.clone();
+    let served = match tokio::time::timeout(SERVE_TIMEOUT, serve_with(stream, &st.db, code.as_ref(), || super::carry::watching_state(&*st2))).await {
         Ok(r) => r,
         Err(_) => {
             tracing::info!(%from, "phone sync timed out");
@@ -236,6 +237,9 @@ async fn answer(st: Arc<Session>, stream: tokio::net::TcpStream, from: SocketAdd
             if inner.code.as_ref().is_some_and(|c| code.as_ref().is_some_and(|used| used.key == c.key)) {
                 inner.code = None;
             }
+            drop(inner);
+            // A new pairing: what was remembered of the old phone, and its link, go.
+            super::carry::on_unpaired(&*st);
         }
         Ok(Served::Exchanged(r)) => {
             tracing::info!(%from, received = r.received, sent = r.sent, "phone sync exchange");
@@ -247,9 +251,17 @@ async fn answer(st: Arc<Session>, stream: tokio::net::TcpStream, from: SocketAdd
                 crate::host::emit(&st.app, "recent:changed", ());
             }
         }
-        Ok(Served::Unpaired) => tracing::info!(%from, "phone unpaired"),
-        // Live links arrive with spec 010 T023; until then the connection is just closed.
-        Ok(Served::Live(_)) => tracing::info!(%from, "phone live link closed: not handled yet"),
+        Ok(Served::Unpaired) => {
+            tracing::info!(%from, "phone unpaired");
+            super::carry::on_unpaired(&*st);
+        }
+        // A live link has no time limit (`SERVE_TIMEOUT` ended with `serve`): it runs on its
+        // own task until it closes.
+        Ok(Served::Live(live)) => {
+            tracing::info!(%from, "phone live link opened");
+            tauri::async_runtime::spawn(super::carry::run_link(st, *live));
+            return;
+        }
         Err(e) => {
             tracing::info!(%from, error = %e, "phone sync connection failed");
             return;
@@ -321,6 +333,7 @@ pub async fn peer_pair_cancel(state: State<'_, Arc<Session>>) -> CmdResult<PeerS
 pub async fn peer_unpair(state: State<'_, Arc<Session>>) -> CmdResult<PeerStatus> {
     let st = state.inner().clone();
     st.db.write(|t| peer_store::remove_pairing(t))?;
+    super::carry::on_unpaired(&*st);
     reconcile(&st);
     let s = status(&st);
     crate::host::emit(&st.app, "peer:status", s.clone());
