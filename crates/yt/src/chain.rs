@@ -21,6 +21,7 @@ use mixtape_core::TrackId;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Semaphore, watch};
 
+use crate::direct::no_direct_url;
 use crate::resolver::{
     BatchFuture, Resolve, ResolveFuture, ResolvedStream, StreamResolver, YtdlpRun, clone_result,
     no_data,
@@ -130,9 +131,18 @@ impl DirectHealth {
         false
     }
 
-    /// Direct served a track: the strikes in a row start again.
-    pub fn success(&mut self) {
-        self.strikes = 0;
+    /// Direct served a track: the strikes in a row start again. Returns the strikes there were,
+    /// for [`Self::refused`] in case the link turns out to be refused.
+    pub fn success(&mut self) -> u32 {
+        std::mem::take(&mut self.strikes)
+    }
+
+    /// A link that [`Self::success`] counted (with `before` strikes behind it) was refused
+    /// right away, so that success did not happen: the strikes it cleared come back, and the
+    /// refusal is one more. Returns whether this started a pause.
+    pub fn refused(&mut self, now: Instant, before: u32) -> bool {
+        self.strikes = self.strikes.max(before);
+        self.strike(now)
     }
 
     /// Forgets a pause that is over; returns whether there was one.
@@ -235,16 +245,6 @@ impl Memo {
     }
 }
 
-/// «YouTube gave no playable stream», the generic text direct uses when it has no reason of
-/// YouTube's own. Taken from the direct parser, so the wording lives in one place.
-fn generic_no_url() -> YtError {
-    let empty = serde_json::json!({ "playabilityStatus": { "status": "OK" } });
-    match crate::direct::parse_player(&empty, 0) {
-        Err(e) => e,
-        Ok(_) => YtError::Unavailable(String::new()),
-    }
-}
-
 /// The error to show when both ways failed: yt-dlp's, except that its tool, parse and «no
 /// data» errors give way to direct's own reason from YouTube (`Unavailable`, not the generic
 /// «no stream»); a dead sign-in (`Auth` from yt-dlp) always wins.
@@ -254,7 +254,7 @@ pub fn pick_error(direct: Option<YtError>, ytdlp: YtError) -> YtError {
     }
     match (direct, &ytdlp) {
         (Some(YtError::Unavailable(reason)), YtError::Tool(_) | YtError::Parse(_))
-            if YtError::Unavailable(reason.clone()).to_string() != generic_no_url().to_string() =>
+            if YtError::Unavailable(reason.clone()).to_string() != no_direct_url().to_string() =>
         {
             YtError::Unavailable(reason)
         }
@@ -368,7 +368,7 @@ struct State {
     health: DirectHealth,
     memo: Memo,
     /// The way of the latest links, with when they were given.
-    ways: Recent<(Way, Instant)>,
+    ways: Recent<(Way, Instant, u32)>,
     last: Option<Served>,
 }
 
@@ -424,7 +424,7 @@ impl ChainResolver {
 
     /// The way of the latest link of `id`, while it is among the last few hundred.
     pub fn way_of(&self, id: &TrackId) -> Option<Way> {
-        lock(&self.state).ways.get(id).map(|(w, _)| w.clone())
+        lock(&self.state).ways.get(id).map(|(w, _, _)| w.clone())
     }
 
     /// Whether direct is paused right now.
@@ -449,7 +449,7 @@ impl ChainResolver {
         self.fallback.invalidate(id);
         let now = (self.clock)();
         let mut st = lock(&self.state);
-        let Some((Way::Direct { client }, at)) = st.ways.remove(id) else {
+        let Some((Way::Direct { client }, at, before)) = st.ways.remove(id) else {
             return;
         };
         if now.saturating_duration_since(at) >= REFUSED_WITHIN {
@@ -457,7 +457,7 @@ impl ChainResolver {
         }
         tracing::info!(%id, %client, "direct link refused right away, this track goes to yt-dlp");
         st.memo.add(id.clone(), now);
-        if st.health.strike(now) {
+        if st.health.refused(now, before) {
             tracing::info!(
                 minutes = DIRECT_PAUSE.as_secs() / 60,
                 "direct stream links paused"
@@ -589,8 +589,8 @@ impl ChainResolver {
         ids.iter()
             .map(|id| {
                 let res = if let Some((s, client)) = direct_ok.remove(id) {
-                    st.health.success();
-                    self.note(&mut st, id, Way::Direct { client }, now, ms);
+                    let before = st.health.success();
+                    self.note(&mut st, id, Way::Direct { client }, now, ms, before);
                     Ok(s)
                 } else {
                     let direct_failed = direct_err.contains_key(id);
@@ -605,7 +605,7 @@ impl ChainResolver {
                                     );
                                 }
                             }
-                            self.note(&mut st, id, Way::Ytdlp(run), now, ms);
+                            self.note(&mut st, id, Way::Ytdlp(run), now, ms, 0);
                             Ok(s)
                         }
                         Some(Err(e)) => Err(pick_error(direct_err.remove(id), e)),
@@ -618,9 +618,9 @@ impl ChainResolver {
     }
 
     /// Records and logs the way a link was served.
-    fn note(&self, st: &mut State, id: &TrackId, way: Way, now: Instant, ms: u64) {
+    fn note(&self, st: &mut State, id: &TrackId, way: Way, now: Instant, ms: u64, before: u32) {
         tracing::info!(%id, %way, ms, "stream link");
-        st.ways.insert(id.clone(), (way.clone(), now));
+        st.ways.insert(id.clone(), (way.clone(), now, before));
         st.last = Some(Served {
             track_id: id.clone(),
             way,
@@ -839,7 +839,7 @@ mod tests {
     #[test]
     fn pick_error_keeps_ytdlps_reason_otherwise() {
         // The generic «no stream» text is not YouTube's reason.
-        let e = pick_error(Some(generic_no_url()), YtError::Tool("boom".into()));
+        let e = pick_error(Some(no_direct_url()), YtError::Tool("boom".into()));
         assert!(matches!(e, YtError::Tool(ref s) if s == "boom"), "{e:?}");
         // yt-dlp's own Unavailable stays.
         let e = pick_error(
@@ -928,7 +928,7 @@ mod tests {
             Ans::Ok => unreachable!(),
             Ans::RateLimited => YtError::RateLimited,
             Ans::Unavailable => unavailable("Private video"),
-            Ans::NoUrl => generic_no_url(),
+            Ans::NoUrl => no_direct_url(),
             Ans::Network => YtError::Network("down".into()),
             Ans::Parse => YtError::Parse("bad json".into()),
         }
@@ -1477,6 +1477,81 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ok_then_refused_again_and_again_reaches_the_pause() {
+        let r = rig();
+        for n in 0..3 {
+            // The link is given (a success), then refused right away.
+            r.chain.resolve_one(&tid(n)).await.unwrap();
+            r.chain.invalidate(&tid(n));
+            r.time.advance(Duration::from_secs(5));
+            if n < 2 {
+                assert!(!r.chain.direct_paused(), "after {} refusals", n + 1);
+                assert_eq!(r.strikes(), n as u32 + 1);
+            }
+        }
+        assert!(r.chain.direct_paused(), "ok/refused x3 pauses direct");
+        // New tracks now go straight to yt-dlp.
+        r.chain.resolve_one(&tid(9)).await.unwrap();
+        assert_eq!(r.direct.calls().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_refused_link_brings_back_the_strikes_its_success_cleared() {
+        let r = rig_with(FakeDirect::failing(Ans::RateLimited));
+        r.direct.script(tid(2).as_str(), Ans::Ok);
+        r.chain.resolve_one(&tid(0)).await.unwrap();
+        r.chain.resolve_one(&tid(1)).await.unwrap();
+        assert_eq!(r.strikes(), 2);
+        r.chain.resolve_one(&tid(2)).await.unwrap();
+        assert_eq!(r.strikes(), 0, "a success clears them at once");
+        r.time.advance(Duration::from_secs(30));
+        r.chain.invalidate(&tid(2));
+        assert!(r.chain.direct_paused(), "2 earlier strikes + the refusal");
+    }
+
+    #[tokio::test]
+    async fn a_success_that_survives_two_minutes_really_resets() {
+        let r = rig_with(FakeDirect::failing(Ans::RateLimited));
+        r.direct.script(tid(2).as_str(), Ans::Ok);
+        r.chain.resolve_one(&tid(0)).await.unwrap();
+        r.chain.resolve_one(&tid(1)).await.unwrap();
+        r.chain.resolve_one(&tid(2)).await.unwrap();
+        r.time.advance(Duration::from_secs(121));
+        // The link only ran out: ordinary expiry, no strike, and the old strikes stay cleared.
+        r.chain.invalidate(&tid(2));
+        assert_eq!(r.strikes(), 0);
+        assert!(!r.in_memo(&tid(2)));
+        r.chain.resolve_one(&tid(3)).await.unwrap();
+        r.chain.resolve_one(&tid(4)).await.unwrap();
+        assert!(!r.chain.direct_paused(), "two new strikes only");
+        assert_eq!(r.strikes(), 2);
+    }
+
+    #[test]
+    fn health_refused_restores_the_cleared_strikes() {
+        let t0 = Instant::now();
+        let mut h = DirectHealth::default();
+        h.strike(t0);
+        h.strike(t0);
+        let before = h.success();
+        assert_eq!((before, h.strikes), (2, 0));
+        assert!(h.refused(t0, before), "2 + 1 = 3");
+        assert!(!h.allows(t0));
+        // Without earlier strikes a refusal is just one.
+        let mut h = DirectHealth::default();
+        let before = h.success();
+        assert!(!h.refused(t0, before));
+        assert_eq!(h.strikes, 1);
+        // Strikes made since are kept, not lowered to `before`.
+        let mut h = DirectHealth::default();
+        h.strike(t0);
+        h.success();
+        h.strike(t0);
+        h.strike(t0);
+        assert!(h.refused(t0, 1));
+    }
+
+    #[tokio::test]
     async fn a_ytdlp_link_refused_is_not_a_direct_strike() {
         let r = rig_with(FakeDirect::failing(Ans::Network));
         let a = tid(1);
@@ -1660,7 +1735,7 @@ mod tests {
 
     #[test]
     fn the_generic_no_stream_error_is_recognised() {
-        match generic_no_url() {
+        match no_direct_url() {
             YtError::Unavailable(s) => assert!(!s.is_empty()),
             other => panic!("{other:?}"),
         }
