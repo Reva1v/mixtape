@@ -15,9 +15,10 @@
 
 use mixtape_audio::{SparseCacheFile, Source};
 use mixtape_core::{AppError, TrackId, tr, trf};
-use mixtape_library::{Db, cache_lru, repo};
+use mixtape_library::{Db, audio_source, cache_lru, repo};
 use mixtape_player::prefetch::{CACHE_AHEAD, RESOLVE_LOW_WATER};
 use mixtape_player::{Opened, Player, StreamProvider};
+use mixtape_sync::audio_source::AudioMap;
 use mixtape_sync::fetch;
 use mixtape_sync::stream::StreamFill;
 use mixtape_yt::innertube::InnerTube;
@@ -31,6 +32,8 @@ use tokio::sync::{Notify, OnceCell};
 
 /// A download in progress (or just finished) for one track.
 struct Active {
+    /// The video the bytes come from: the track's audio version, else the track itself.
+    source: TrackId,
     file: Arc<SparseCacheFile>,
     container: Container,
     itag: u32,
@@ -46,6 +49,8 @@ pub struct AppStreams {
     db: Db,
     root: PathBuf,
     resolver: Arc<dyn Resolve>,
+    /// Clip → audio version: which video a track's bytes and loudness come from.
+    audio: AudioMap,
     http: mixtape_sync::reqwest::Client,
     yt: Arc<InnerTube>,
     /// Told when a track's loudness becomes known; set once the player exists.
@@ -96,6 +101,7 @@ impl AppStreams {
         db: Db,
         root: PathBuf,
         resolver: Arc<dyn Resolve>,
+        audio: AudioMap,
         yt: Arc<InnerTube>,
     ) -> Arc<Self> {
         let http = yt.http().clone();
@@ -106,6 +112,7 @@ impl AppStreams {
             db,
             root,
             resolver,
+            audio,
             http,
             yt,
             player: OnceLock::new(),
@@ -142,9 +149,11 @@ impl AppStreams {
     /// it and lets the player apply it.
     async fn fetch_loudness(&self, ids: Vec<TrackId>) {
         for id in ids.into_iter().filter(|id| self.wants_loudness(id)) {
-            match self.yt.loudness(&id).await {
+            // A clip that plays as its audio version takes that video's loudness, stored under it.
+            let source = self.audio.source(&id);
+            match self.yt.loudness(&source).await {
                 Ok(Some(lufs)) => {
-                    let id2 = id.clone();
+                    let id2 = source.clone();
                     if self.db.write(move |t| repo::set_track_loudness(t, &id2, lufs)).is_ok() {
                         tracing::debug!(%id, lufs, "loudness from YouTube");
                         self.refresh_gain(&id);
@@ -156,12 +165,18 @@ impl AppStreams {
         }
     }
 
-    fn part_path(&self, id: &TrackId, c: Container) -> PathBuf {
-        self.root.join("cache").join(format!("{}.{}.part", id.as_str(), c.as_str()))
+    /// The file name stem: the track's id, and the audio version's after a `~` when it differs, so
+    /// the files of two versions never share a name (nor with the audio version's own track).
+    fn stem(id: &TrackId, source: &TrackId) -> String {
+        if source == id { id.as_str().to_owned() } else { format!("{id}~{source}") }
     }
 
-    fn rel_final(id: &TrackId, c: Container) -> String {
-        format!("cache/{}.{}", id.as_str(), c.as_str())
+    fn part_path(&self, id: &TrackId, source: &TrackId, c: Container) -> PathBuf {
+        self.root.join("cache").join(format!("{}.{}.part", Self::stem(id, source), c.as_str()))
+    }
+
+    fn rel_final(id: &TrackId, source: &TrackId, c: Container) -> String {
+        format!("cache/{}.{}", Self::stem(id, source), c.as_str())
     }
 
     fn has_audio(&self, id: &TrackId) -> bool {
@@ -218,6 +233,10 @@ impl AppStreams {
         if !id.is_safe() {
             return Err(format!("invalid track id {:?}", id.as_str()));
         }
+        let source = self.audio.source(id);
+        if !source.is_safe() {
+            return Err(format!("invalid track id {:?}", source.as_str()));
+        }
         let reason = |e: mixtape_yt::YtError| AppError::from(e).message;
         let mut stream = self.resolver.resolve_one(id).await.map_err(reason)?;
         let len = match fetch::exact_len(&self.http, &stream.url).await {
@@ -229,7 +248,7 @@ impl AppStreams {
             }
             Err(e) => return Err(e.to_string()),
         };
-        let file = SparseCacheFile::create(self.part_path(id, stream.container), len)
+        let file = SparseCacheFile::create(self.part_path(id, &source, stream.container), len)
             .map_err(|e| {
                 trf!("Couldn't create the cache file: {e}", "Не вдалося створити файл кешу: {e}", "Не удалось создать файл кэша: {e}")
             })?;
@@ -240,7 +259,7 @@ impl AppStreams {
                 s.refresh_url(id2.clone());
             }
         });
-        let active = Arc::new(Active { file, container: stream.container, itag: stream.itag, fill });
+        let active = Arc::new(Active { source, file, container: stream.container, itag: stream.itag, fill });
         if let Some(s) = self.me.upgrade() {
             let (id, active) = (id.clone(), active.clone());
             self.rt.spawn(async move { s.finish(id, active).await });
@@ -281,7 +300,7 @@ impl AppStreams {
             }
             return;
         }
-        let rel = Self::rel_final(&id, a.container);
+        let rel = Self::rel_final(&id, &a.source, a.container);
         let path = self.root.join(&rel);
         if let Err(e) = a.file.finalize(&path) {
             tracing::warn!(%id, error = %e, "finalizing the stream cache failed");
@@ -293,10 +312,27 @@ impl AppStreams {
 
     fn store(&self, id: &TrackId, a: &Active, rel: &str, path: &std::path::Path) {
         let size = a.file.total_len();
-        let (id2, rel2, container, itag) = (id.clone(), rel.to_owned(), a.container, a.itag);
-        match self.db.write(move |t| cache_lru::register_cached(t, &id2, &rel2, container.as_str(), Some(itag), size)) {
-            Ok(true) => {}
-            Ok(false) => {
+        let (id2, rel2, container, itag, source) = (id.clone(), rel.to_owned(), a.container, a.itag, a.source.clone());
+        let stored = self.db.write(move |t| {
+            let kept = cache_lru::register_cached(t, &id2, &rel2, container.as_str(), Some(itag), size)?;
+            if !kept {
+                return Ok((false, None));
+            }
+            audio_source::set_file_source(t, &id2, &source)?;
+            // The source moved while this streamed (a check, the user's choice): the record of
+            // the wrong version goes at once, its file with it.
+            let follow = audio_source::apply_source_change(t, &id2)?;
+            Ok((true, follow.delete))
+        });
+        match stored {
+            Ok((true, None)) => {}
+            Ok((true, Some(wrong))) => {
+                tracing::debug!(%id, "streamed file is of the old version, dropped");
+                let _ = std::fs::remove_file(self.root.join(wrong));
+                lock(&self.active).remove(id);
+                return;
+            }
+            Ok((false, _)) => {
                 // Already in the library: the extra copy is not needed.
                 let _ = std::fs::remove_file(path);
                 lock(&self.active).remove(id);
@@ -343,7 +379,7 @@ impl AppStreams {
             {
                 a.fill.cancel();
                 a.file.cancel();
-                let _ = std::fs::remove_file(self.part_path(&id, a.container));
+                let _ = std::fs::remove_file(self.part_path(&id, &a.source, a.container));
             }
         }
     }

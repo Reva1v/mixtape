@@ -235,6 +235,8 @@ fn run_sync(st: Arc<Session>, plan: SyncPlan, quiet: bool) -> CmdResult<()> {
                     ],
                 );
                 st.downloads.wake();
+                // New likes and playlist tracks may be clips with an audio version.
+                crate::background::sweep_audio_versions(&st);
                 crate::background::fetch_artist_pictures(&st).await;
             }
             Err(e) => {

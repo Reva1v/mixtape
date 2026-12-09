@@ -7,6 +7,7 @@ use crate::commands::player::PLAY_REQUESTS;
 use crate::state::Session;
 use mixtape_core::{AppError, ErrorKind, TrackId, TrackState, tr};
 use mixtape_library::views::ViewKind;
+use mixtape_library::cache_lru::Promote;
 use mixtape_library::{cache_lru, jobs, likes, repo};
 use mixtape_player::{MixChip, MixPage};
 use mixtape_sync::sources;
@@ -200,8 +201,12 @@ pub async fn track_set_liked(state: St<'_>, id: TrackId, liked: bool) -> CmdResu
     let moved_id = id.clone();
     let moved = blocking(move || {
         Ok(st2.db.write(move |t| {
+            // Liking a track that was not liked is the user asking for it: it also clears a
+            // removal tombstone. A like that is already there leaves one alone.
+            let was_liked = repo::track(t, &id)?.is_some_and(|x| x.liked);
             likes::set_like(t, &id, liked)?;
-            Ok(liked && cache_lru::promote(t, &root, &id)?)
+            let why = if was_liked { Promote::Autosave } else { Promote::Like };
+            Ok(liked && cache_lru::promote_for(t, &root, &id, why)?)
         })?)
     })
     .await?;
@@ -282,7 +287,7 @@ pub async fn track_download(state: St<'_>, id: TrackId) -> CmdResult<()> {
     let promoted = blocking(move || {
         let root = st2.paths.root.clone();
         Ok(st2.db.write(move |t| {
-            if cache_lru::promote(t, &root, &id)? {
+            if cache_lru::promote_for(t, &root, &id, Promote::Manual)? {
                 return Ok(true);
             }
             let state = repo::track(t, &id)?.map(|t| t.state);
@@ -316,7 +321,7 @@ pub fn autosave(st: &Arc<Session>, id: &TrackId, full_plays: u32) {
     }
     let root = st.paths.root.clone();
     let (id, id_moved) = (id.clone(), id.clone());
-    match st.db.write(move |t| cache_lru::promote(t, &root, &id)) {
+    match st.db.write(move |t| cache_lru::promote_for(t, &root, &id, Promote::Autosave)) {
         Ok(true) => {
             emit_changed(
                 &st.app,
