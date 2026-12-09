@@ -25,6 +25,7 @@
   import { menu, prompt, toasts, type MenuItem } from "$lib/stores/overlay.svelte";
   import { t } from "$lib/i18n";
   import { dragScroll, enter } from "$lib/motion";
+  import { isCurrentMix } from "$lib/stores/mixSource";
   import Card from "$lib/ui/Card.svelte";
   import ArtistLinks from "$lib/ui/ArtistLinks.svelte";
   import { albumMenu } from "$lib/ui/collectionMenu";
@@ -249,7 +250,7 @@
           round={i.kind === "artist"}
           onopen={() => activate(s, i)}
           onplay={i.kind === "track" || i.kind === "mix" ? () => activate(s, i) : undefined}
-          current={i.kind === "track" && player.currentId === i.track.id}
+          current={(i.kind === "track" && player.currentId === i.track.id) || isCurrentMix(i, player.mixSource)}
           menu={() => itemMenu(i)}
         />
       </div>

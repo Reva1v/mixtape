@@ -93,6 +93,9 @@ pub struct QueueView {
     /// Present while a mix is running.
     #[ts(optional)]
     pub chips: Option<Vec<Chip>>,
+    /// The playlist id of the Home mix card that started the running mix.
+    #[ts(optional)]
+    pub mix_source: Option<String>,
 }
 
 #[cfg(test)]
