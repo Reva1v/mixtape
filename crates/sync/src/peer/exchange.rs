@@ -9,7 +9,13 @@
 //! the client's `Done` and the `Ack`: client → `Recent {snapshot}`; the server merges it and
 //! answers `Recent {snapshot}` with the merged list, which the client merges too. Against a
 //! build without the revision that step is left out and the exchange is the one above.
+//!
+//! Revision 2 adds a second kind of connection: the client opens it with `Watch` instead of
+//! `Cursors` ([`watch`]), the server answers `Watching` ([`serve_with`] returns
+//! [`Served::Live`]), and the session is then the caller's to run (`super::carry`). Both kinds
+//! store the other side's announced revision (`peer_rev`) after the handshake.
 
+use super::carry::PlayState;
 use super::wire::{Msg, REV, Refusal, Session, Stream, read_hello, refuse};
 use super::{PairCode, PeerError, now_s};
 use mixtape_library::Db;
@@ -34,24 +40,57 @@ pub struct Report {
 /// `MAX_LIVE + MAX_TOMBSTONES`, so more than a few times that is not a Mixtape.
 const MAX_RECENT_RECORDS: usize = 5 * (MAX_LIVE + MAX_TOMBSTONES);
 
+/// A live connection (revision 2): the session after `Watch` / `Watching`, left open for
+/// the caller to run.
+pub struct Live<S> {
+    /// The encrypted session; [`Session::split`] it to talk both ways at once.
+    pub session: Session<S>,
+    /// The play state the other side sent with `Watch` / `Watching`, if it had one.
+    pub peer_state: Option<PlayState>,
+}
+
+impl<S> std::fmt::Debug for Live<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Live").field("peer_state", &self.peer_state.is_some()).finish_non_exhaustive()
+    }
+}
+
 /// How a served connection ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Served {
+#[derive(Debug)]
+pub enum Served<S> {
     /// A phone paired with the shown code; the code is spent.
     Paired(Pairing),
     Exchanged(Report),
     /// The phone unpaired; the pairing is removed here too.
     Unpaired,
+    /// The phone opened a live connection (revision 2); it is the caller's to run, with no
+    /// time limit of its own.
+    Live(Live<S>),
 }
 
 /// Answers one connection on the PC. `code` is the pairing code on screen, if any; a
-/// pairing replaces the stored one.
-pub async fn serve<S: Stream>(stream: S, db: &Db, code: Option<&PairCode>) -> Result<Served, PeerError> {
-    serve_rev(stream, db, code, REV).await
+/// pairing replaces the stored one. A live connection is answered with no play state; use
+/// [`serve_with`] to give one.
+pub async fn serve<S: Stream>(stream: S, db: &Db, code: Option<&PairCode>) -> Result<Served<S>, PeerError> {
+    serve_with(stream, db, code, || None).await
 }
 
-/// [`serve`] announcing revision `rev` (tests play a build without the revisions).
-async fn serve_rev<S: Stream>(mut stream: S, db: &Db, code: Option<&PairCode>, rev: u32) -> Result<Served, PeerError> {
+/// [`serve`] where `state` gives this device's play state for the `Watching` answer when
+/// the connection turns out to be a live one (it is called only then).
+pub async fn serve_with<S, F>(stream: S, db: &Db, code: Option<&PairCode>, state: F) -> Result<Served<S>, PeerError>
+where
+    S: Stream,
+    F: FnOnce() -> Option<PlayState> + Send,
+{
+    serve_rev(stream, db, code, REV, state).await
+}
+
+/// [`serve_with`] announcing revision `rev` (tests play a build without the revisions).
+async fn serve_rev<S, F>(mut stream: S, db: &Db, code: Option<&PairCode>, rev: u32, state: F) -> Result<Served<S>, PeerError>
+where
+    S: Stream,
+    F: FnOnce() -> Option<PlayState> + Send,
+{
     let hello = read_hello(&mut stream).await?;
     let (me, my_name) = blocking(db, |c| Ok((settings::device_id(c)?, settings::device_name(c)?))).await?;
     if hello.pair {
@@ -79,8 +118,8 @@ async fn serve_rev<S: Stream>(mut stream: S, db: &Db, code: Option<&PairCode>, r
             paired_at: now_ms(),
             last_exchange: None,
         };
-        let p = pairing.clone();
-        db_write(db, move |t| peer_store::save_pairing(t, &p)).await?;
+        let (p, peer_rev) = (pairing.clone(), s.peer_rev());
+        db_write(db, move |t| save_new_pairing(t, &p, peer_rev)).await?;
         s.send(&Msg::Paired { device: me, name: my_name }).await?;
         return Ok(Served::Paired(pairing));
     }
@@ -98,8 +137,14 @@ async fn serve_rev<S: Stream>(mut stream: S, db: &Db, code: Option<&PairCode>, r
             s.send(&Msg::Ack).await?;
             return Ok(Served::Unpaired);
         }
+        Msg::Watch { state: theirs } if s.rev() >= 2 => {
+            note_peer_rev(db, s.peer_rev()).await?;
+            s.send(&Msg::Watching { state: state() }).await?;
+            return Ok(Served::Live(Live { session: s, peer_state: theirs }));
+        }
         _ => return Err(PeerError::Protocol("expected Cursors".into())),
     };
+    note_peer_rev(db, s.peer_rev()).await?;
     let mine = blocking(db, peer_store::cursors).await?;
     let sent = send_events(&mut s, db, theirs).await?;
     s.send(&Msg::Done { cursors: Some(mine) }).await?;
@@ -152,9 +197,51 @@ pub async fn pair<S: Stream>(stream: S, db: &Db, code: &PairCode) -> Result<Pair
         paired_at: now_ms(),
         last_exchange: None,
     };
-    let p = pairing.clone();
-    db_write(db, move |t| peer_store::save_pairing(t, &p)).await?;
+    let (p, peer_rev) = (pairing.clone(), s.peer_rev());
+    db_write(db, move |t| save_new_pairing(t, &p, peer_rev)).await?;
     Ok(pairing)
+}
+
+/// Stores a new pairing: nothing remembered of an earlier peer survives it.
+fn save_new_pairing(t: &rusqlite::Transaction<'_>, p: &Pairing, peer_rev: u32) -> mixtape_library::Result<()> {
+    peer_store::save_pairing(t, p)?;
+    peer_store::clear_play_state(t)?;
+    peer_store::set_peer_rev(t, peer_rev)
+}
+
+/// Remembers the revision the other side announced.
+async fn note_peer_rev(db: &Db, rev: u32) -> Result<(), PeerError> {
+    db_write(db, move |t| peer_store::set_peer_rev(t, rev)).await
+}
+
+/// Opens a live connection to the paired PC (client side, revision 2): `Watch` with this
+/// device's play state, answered by `Watching` with the PC's. `address` is the one `stream`
+/// was dialled to, remembered as the last good one. [`PeerError::Outdated`] when the PC
+/// announced no revision 2, before any revision 2 frame was sent.
+pub async fn watch<S: Stream>(stream: S, db: &Db, address: Option<&str>, state: Option<PlayState>) -> Result<Live<S>, PeerError> {
+    watch_rev(stream, db, address, state, REV).await
+}
+
+/// [`watch`] announcing revision `rev` (tests play a build without the revisions).
+async fn watch_rev<S: Stream>(stream: S, db: &Db, address: Option<&str>, state: Option<PlayState>, rev: u32) -> Result<Live<S>, PeerError> {
+    let (me, pairing) = blocking(db, |c| Ok((settings::device_id(c)?, peer_store::pairing(c)?))).await?;
+    let pairing = pairing.ok_or(PeerError::NotPaired)?;
+    let mut s = Session::client_rev(stream, &me, &pairing.key, false, rev).await?;
+    if s.peer_device != pairing.peer_device {
+        return Err(PeerError::Protocol("another PC answered".into()));
+    }
+    note_peer_rev(db, s.peer_rev()).await?;
+    if s.rev() < 2 {
+        return Err(PeerError::Outdated);
+    }
+    s.send(&Msg::Watch { state }).await?;
+    let Msg::Watching { state: theirs } = first_answer(&mut s).await? else {
+        return Err(PeerError::Protocol("expected Watching".into()));
+    };
+    if let Some(address) = address.map(str::to_owned) {
+        db_write(db, move |t| peer_store::note_address(t, &address)).await?;
+    }
+    Ok(Live { session: s, peer_state: theirs })
 }
 
 /// Exchanges plays with the paired PC (client side). `address` is the one `stream` was
@@ -174,6 +261,7 @@ async fn exchange_rev<S: Stream>(stream: S, db: &Db, address: Option<&str>, rev:
     if s.peer_device != pairing.peer_device {
         return Err(PeerError::Protocol("another PC answered".into()));
     }
+    note_peer_rev(db, s.peer_rev()).await?;
     s.send(&Msg::Cursors { cursors: mine }).await?;
     let (received, theirs) = match first_answer(&mut s).await? {
         Msg::Events { events } => {
@@ -356,7 +444,7 @@ mod tests {
         assert_eq!(on_phone.peer_device, pc.read(settings::device_id).unwrap());
     }
 
-    async fn sync(pc: &Db, phone: &Db) -> Result<(Report, Served), PeerError> {
+    async fn sync(pc: &Db, phone: &Db) -> Result<(Report, Served<tokio::io::DuplexStream>), PeerError> {
         let (a, b) = tokio::io::duplex(1 << 16);
         let (served, report) = tokio::join!(serve(b, pc, None), exchange(a, phone, Some("127.0.0.1:47821")));
         Ok((report?, served?))
@@ -369,9 +457,9 @@ mod tests {
         paired(&pc, &phone).await;
         seed(&pc, "p", 2);
         seed(&phone, "m", 3);
-        let (report, served) = sync(&pc, &phone).await.unwrap();
+        let (report, s) = sync(&pc, &phone).await.unwrap();
         assert_eq!(report, Report { received: 2, sent: 3, recent: false });
-        assert_eq!(served, Served::Exchanged(Report { received: 3, sent: 2, recent: false }));
+        assert_eq!(served(s), Report { received: 3, sent: 2, recent: false });
         assert_eq!((plays(&pc), plays(&phone)), (5, 5));
         assert_eq!(origins(&pc), origins(&phone));
         // The phone got stubs of the PC's tracks, with names.
@@ -382,9 +470,9 @@ mod tests {
         assert!(p.last_exchange.is_some());
         assert!(pc.read(peer_store::pairing).unwrap().unwrap().last_exchange.is_some());
 
-        let (report, served) = sync(&pc, &phone).await.unwrap();
+        let (report, s) = sync(&pc, &phone).await.unwrap();
         assert_eq!(report, Report::default());
-        assert_eq!(served, Served::Exchanged(Report::default()));
+        assert_eq!(served(s), Report::default());
         assert_eq!((plays(&pc), plays(&phone)), (5, 5));
         // Totals agree on both sides.
         let total = |db: &Db| db.read(|c| stats::listening(c, i64::MIN, 0)).unwrap().listened_ms;
@@ -512,7 +600,7 @@ mod tests {
         let (a, b) = tokio::io::duplex(1 << 16);
         let (served, done) = tokio::join!(serve(b, &pc, None), unpair(a, &phone));
         done.unwrap();
-        assert_eq!(served.unwrap(), Served::Unpaired);
+        assert!(matches!(served.unwrap(), Served::Unpaired));
         assert_eq!((pc.read(peer_store::pairing).unwrap(), phone.read(peer_store::pairing).unwrap()), (None, None));
     }
 
@@ -542,13 +630,13 @@ mod tests {
     }
 
     /// One exchange where the PC and the phone announce the given revisions.
-    async fn sync_rev(pc: &Db, phone: &Db, pc_rev: u32, phone_rev: u32) -> Result<(Report, Served), PeerError> {
+    async fn sync_rev(pc: &Db, phone: &Db, pc_rev: u32, phone_rev: u32) -> Result<(Report, Served<tokio::io::DuplexStream>), PeerError> {
         let (a, b) = tokio::io::duplex(1 << 16);
-        let (served, report) = tokio::join!(serve_rev(b, pc, None, pc_rev), exchange_rev(a, phone, None, phone_rev));
+        let (served, report) = tokio::join!(serve_rev(b, pc, None, pc_rev, || None), exchange_rev(a, phone, None, phone_rev));
         Ok((report?, served?))
     }
 
-    fn served(s: Served) -> Report {
+    fn served(s: Served<tokio::io::DuplexStream>) -> Report {
         let Served::Exchanged(r) = s else { panic!("not an exchange") };
         r
     }
@@ -633,6 +721,278 @@ mod tests {
             // Once the old side is updated the lists meet.
             let (report, s) = sync(&pc, &phone).await.unwrap();
             assert!(report.recent && served(s).recent);
+            assert_eq!(recent_texts(&pc), ["from pc", "from phone"]);
+            assert_eq!(recent_texts(&phone), recent_texts(&pc));
+        }
+    }
+
+    // ---- Revision 2: live connection ----
+
+    type Duplex = tokio::io::DuplexStream;
+
+    fn state(stamp: u64) -> PlayState {
+        serde_json::from_str(&format!(r#"{{"stamp":{stamp},"status":"paused"}}"#)).unwrap()
+    }
+
+    fn rev_of(db: &Db) -> Option<u32> {
+        db.read(peer_store::peer_rev).unwrap()
+    }
+
+    /// One live connection where the PC and the phone announce the given revisions; each
+    /// side offers its own play state.
+    async fn watch_rev_pair(
+        pc: &Db,
+        phone: &Db,
+        pc_rev: u32,
+        phone_rev: u32,
+    ) -> (Result<Served<Duplex>, PeerError>, Result<Live<Duplex>, PeerError>) {
+        let (a, b) = tokio::io::duplex(1 << 16);
+        tokio::join!(
+            serve_rev(b, pc, None, pc_rev, || Some(state(100))),
+            watch_rev(a, phone, Some("127.0.0.1:47821"), Some(state(200)), phone_rev)
+        )
+    }
+
+    #[tokio::test]
+    async fn a_watch_opens_a_live_connection_that_carries_states_both_ways() {
+        let (_a, pc) = open();
+        let (_b, phone) = open();
+        paired(&pc, &phone).await;
+        let (served, live) = watch_rev_pair(&pc, &phone, REV, REV).await;
+        let Served::Live(on_pc) = served.unwrap() else { panic!("not live") };
+        let on_phone = live.unwrap();
+        assert_eq!(on_pc.peer_state.as_ref().map(|s| s.stamp), Some(200), "the PC saw the phone's state");
+        assert_eq!(on_phone.peer_state.as_ref().map(|s| s.stamp), Some(100), "the phone saw the PC's state");
+        assert_eq!((on_pc.session.rev(), on_phone.session.rev()), (2, 2));
+
+        // The sessions stay open and keep their counters: talk both ways, in any order.
+        let (mut pc_tx, mut pc_rx) = on_pc.session.split();
+        let (mut phone_tx, mut phone_rx) = on_phone.session.split();
+        phone_tx.send(&Msg::State { state: state(201) }).await.unwrap();
+        pc_tx.send(&Msg::Ping { at: Some(5) }).await.unwrap();
+        assert_eq!(pc_rx.recv().await.unwrap(), Msg::State { state: state(201) });
+        assert_eq!(phone_rx.recv().await.unwrap(), Msg::Ping { at: Some(5) });
+        // Nothing of the plays was exchanged, and the address was remembered.
+        assert_eq!(pc.read(peer_store::pairing).unwrap().unwrap().last_exchange, None);
+        let p = phone.read(peer_store::pairing).unwrap().unwrap();
+        assert_eq!((p.last_address.as_deref(), p.last_exchange), (Some("127.0.0.1:47821"), None));
+    }
+
+    #[tokio::test]
+    async fn a_watch_without_states_still_opens() {
+        let (_a, pc) = open();
+        let (_b, phone) = open();
+        paired(&pc, &phone).await;
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let (served, live) = tokio::join!(serve(b, &pc, None), watch(a, &phone, None, None));
+        let Served::Live(on_pc) = served.unwrap() else { panic!("not live") };
+        assert!(on_pc.peer_state.is_none() && live.unwrap().peer_state.is_none());
+    }
+
+    #[tokio::test]
+    async fn the_state_callback_runs_only_for_a_live_connection() {
+        let (_a, pc) = open();
+        let (_b, phone) = open();
+        paired(&pc, &phone).await;
+        let called = std::sync::atomic::AtomicBool::new(false);
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let cb = || {
+            called.store(true, std::sync::atomic::Ordering::SeqCst);
+            None
+        };
+        let (served, report) = tokio::join!(serve_with(b, &pc, None, cb), exchange(a, &phone, None));
+        report.unwrap();
+        assert!(matches!(served.unwrap(), Served::Exchanged(_)));
+        assert!(!called.load(std::sync::atomic::Ordering::SeqCst), "an exchange never asks for a state");
+    }
+
+    #[tokio::test]
+    async fn watching_a_revision_1_pc_is_outdated_before_any_new_frame() {
+        let (_a, pc) = open();
+        let (_b, phone) = open();
+        paired(&pc, &phone).await;
+        let (served, live) = watch_rev_pair(&pc, &phone, 1, REV).await;
+        assert!(matches!(live, Err(PeerError::Outdated)), "{live:?}");
+        // The old PC saw the connection close before a first frame: no unknown message, no
+        // protocol error.
+        assert!(matches!(served, Err(PeerError::Closed)), "{served:?}");
+        assert_eq!(rev_of(&phone), Some(1), "the phone remembers that the PC is old");
+        assert_eq!(rev_of(&pc), Some(REV), "no frame arrived, so nothing was noted");
+
+        // A PC with no revisions at all.
+        let (_served, live) = watch_rev_pair(&pc, &phone, 0, REV).await;
+        assert!(matches!(live, Err(PeerError::Outdated)));
+        assert_eq!(rev_of(&phone), Some(0));
+        // Updated: the same pairing watches fine, and the phone's note moves on.
+        let (served, live) = watch_rev_pair(&pc, &phone, REV, REV).await;
+        assert!(matches!(served.unwrap(), Served::Live(_)) && live.is_ok());
+        assert_eq!(rev_of(&phone), Some(REV));
+    }
+
+    #[test]
+    fn an_outdated_error_stands_on_its_own_and_asks_for_no_repairing() {
+        let e = PeerError::Outdated;
+        assert!(!e.needs_pairing());
+        assert!(e.to_string().contains("Mixtape"));
+        let app: mixtape_core::AppError = e.into();
+        assert_eq!(app.kind, mixtape_core::ErrorKind::Invalid);
+        assert!(!app.message.contains("failed"), "the message is the PC-version one only: {}", app.message);
+    }
+
+    #[tokio::test]
+    async fn a_revision_1_client_cannot_open_a_live_connection() {
+        // A build that announced revision 1 and sends `Watch` anyway is a protocol error, not
+        // a live connection.
+        let (_a, pc) = open();
+        let (_b, phone) = open();
+        paired(&pc, &phone).await;
+        let (key, me) = phone.read(|c| Ok((peer_store::pairing(c)?.unwrap().key, settings::device_id(c)?))).unwrap();
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let client = async move {
+            let mut s = Session::client_rev(a, &me, &key, false, 1).await?;
+            s.send(&Msg::Watch { state: None }).await?;
+            s.recv().await.map(drop)
+        };
+        let (served, client) = tokio::join!(serve(b, &pc, None), client);
+        assert!(matches!(served, Err(PeerError::Protocol(_))), "{served:?}");
+        assert!(client.is_err());
+    }
+
+    #[tokio::test]
+    async fn an_unknown_first_frame_is_a_protocol_error() {
+        let (_a, pc) = open();
+        let (_b, phone) = open();
+        paired(&pc, &phone).await;
+        let (key, me) = phone.read(|c| Ok((peer_store::pairing(c)?.unwrap().key, settings::device_id(c)?))).unwrap();
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let client = async move {
+            let mut s = Session::client(a, &me, &key, false).await?;
+            s.send(&Msg::Unknown).await?;
+            s.recv().await.map(drop)
+        };
+        let (served, _client) = tokio::join!(serve(b, &pc, None), client);
+        assert!(matches!(served, Err(PeerError::Protocol(_))), "{served:?}");
+    }
+
+    #[tokio::test]
+    async fn watching_from_an_unpaired_device_is_refused_as_unknown() {
+        let (_a, pc) = open();
+        let (_b, phone) = open();
+        paired(&pc, &phone).await;
+        // The PC forgot the phone; the phone still holds its half.
+        pc.write(|t| peer_store::remove_pairing(t)).unwrap();
+        let (served, live) = watch_rev_pair(&pc, &phone, REV, REV).await;
+        assert!(matches!(served, Err(PeerError::NotPaired)), "{served:?}");
+        let e = live.unwrap_err();
+        assert!(matches!(e, PeerError::Refused(Refusal::UnknownDevice)), "{e:?}");
+        assert!(e.needs_pairing());
+        // And a phone with no pairing at all doesn't even dial.
+        let (_c, lonely) = open();
+        let (a, _b) = tokio::io::duplex(1 << 16);
+        assert!(matches!(watch(a, &lonely, None, None).await, Err(PeerError::NotPaired)));
+    }
+
+    #[tokio::test]
+    async fn watching_with_the_wrong_key_is_a_bad_key() {
+        let (_a, pc) = open();
+        let (_b, phone) = open();
+        paired(&pc, &phone).await;
+        phone
+            .write(|t| {
+                let mut p = peer_store::pairing(t)?.unwrap();
+                p.key = [0x55; 32];
+                peer_store::save_pairing(t, &p)
+            })
+            .unwrap();
+        let (served, live) = watch_rev_pair(&pc, &phone, REV, REV).await;
+        assert!(matches!(served, Err(PeerError::BadKey)), "{served:?}");
+        let e = live.unwrap_err();
+        assert!(matches!(e, PeerError::BadKey), "{e:?}");
+        assert!(e.needs_pairing());
+        assert_eq!(rev_of(&pc), Some(REV), "from pairing; a bad frame does not change it");
+    }
+
+    #[tokio::test]
+    async fn every_handshake_stores_the_revision_the_other_side_announced() {
+        let (_a, pc) = open();
+        let (_b, phone) = open();
+        paired(&pc, &phone).await;
+        assert_eq!((rev_of(&pc), rev_of(&phone)), (Some(REV), Some(REV)), "pairing");
+        for (pc_rev, phone_rev) in [(1, 0), (0, 1), (REV, 1), (1, REV), (REV, REV)] {
+            sync_rev(&pc, &phone, pc_rev, phone_rev).await.unwrap();
+            // The PC holds the phone's revision and the phone the PC's.
+            assert_eq!((rev_of(&pc), rev_of(&phone)), (Some(phone_rev), Some(pc_rev)), "exchange {pc_rev}/{phone_rev}");
+        }
+        for (pc_rev, phone_rev) in [(REV, REV), (REV, 5)] {
+            let (served, live) = watch_rev_pair(&pc, &phone, pc_rev, phone_rev).await;
+            assert!(matches!(served.unwrap(), Served::Live(_)) && live.is_ok());
+            assert_eq!((rev_of(&pc), rev_of(&phone)), (Some(phone_rev), Some(pc_rev)), "watch {pc_rev}/{phone_rev}");
+        }
+        // Pairing again with an old build records its revision too (a new pairing starts over).
+        let code = PairCode::new("PC", super::super::PORT, vec!["127.0.0.1".into()], now_s()).unwrap();
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let (served, paired) = tokio::join!(
+            serve_rev(b, &pc, Some(&code), 1, || None),
+            async {
+                let mut s = Session::client_rev(a, "x", &code.key, true, 0).await?;
+                s.send(&Msg::Pair { device: "x".into(), name: "Old".into() }).await?;
+                s.recv().await
+            }
+        );
+        assert!(matches!(served.unwrap(), Served::Paired(_)));
+        assert!(matches!(paired.unwrap(), Msg::Paired { .. }));
+        assert_eq!(rev_of(&pc), Some(0));
+    }
+
+    #[tokio::test]
+    async fn unpairing_clears_the_remembered_state_on_both_sides() {
+        let (_a, pc) = open();
+        let (_b, phone) = open();
+        paired(&pc, &phone).await;
+        for db in [&pc, &phone] {
+            settings::set(db, peer_store::PLAY_STATE_KEY, &state(7)).unwrap();
+            assert!(settings::get::<PlayState>(db, peer_store::PLAY_STATE_KEY).unwrap().is_some());
+        }
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let (served, done) = tokio::join!(serve(b, &pc, None), unpair(a, &phone));
+        done.unwrap();
+        assert!(matches!(served.unwrap(), Served::Unpaired));
+        for db in [&pc, &phone] {
+            assert!(settings::get::<PlayState>(db, peer_store::PLAY_STATE_KEY).unwrap().is_none());
+            assert_eq!(rev_of(db), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn pairing_again_forgets_the_state_remembered_of_the_old_peer() {
+        let (_a, pc) = open();
+        let (_b, phone) = open();
+        paired(&pc, &phone).await;
+        for db in [&pc, &phone] {
+            settings::set(db, peer_store::PLAY_STATE_KEY, &state(7)).unwrap();
+        }
+        paired(&pc, &phone).await;
+        for db in [&pc, &phone] {
+            assert!(settings::get::<PlayState>(db, peer_store::PLAY_STATE_KEY).unwrap().is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn revision_1_and_2_builds_exchange_plays_and_searches_in_every_pairing() {
+        let now = now_ms();
+        // Each way round, and with the new build on both sides: nothing but the revision changes.
+        for (pc_rev, phone_rev) in [(REV, 1), (1, REV), (REV, REV)] {
+            let (_a, pc) = open();
+            let (_b, phone) = open();
+            paired(&pc, &phone).await;
+            seed(&pc, "p", 2);
+            seed(&phone, "m", 3);
+            recent_add(&phone, "from phone", now - 2000);
+            recent_add(&pc, "from pc", now - 1000);
+            let (report, s) = sync_rev(&pc, &phone, pc_rev, phone_rev).await.unwrap();
+            assert_eq!(report, Report { received: 2, sent: 3, recent: true }, "{pc_rev}/{phone_rev}");
+            assert_eq!(served(s), Report { received: 3, sent: 2, recent: true });
+            assert_eq!((plays(&pc), plays(&phone)), (5, 5));
             assert_eq!(recent_texts(&pc), ["from pc", "from phone"]);
             assert_eq!(recent_texts(&phone), recent_texts(&pc));
         }

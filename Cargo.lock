@@ -3403,6 +3403,7 @@ dependencies = [
  "mixtape-audio",
  "mixtape-core",
  "mixtape-library",
+ "mixtape-player",
  "mixtape-yt",
  "reqwest",
  "rusqlite",

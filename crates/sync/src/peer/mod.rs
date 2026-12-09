@@ -6,13 +6,14 @@
 //! timeouts and retries. The stored side (pairing, cursors, merging) is
 //! `mixtape_library::peer_store`.
 
+pub mod carry;
 pub mod code;
 pub mod exchange;
 pub mod mdns;
 pub mod wire;
 
 pub use code::PairCode;
-pub use exchange::{Report, Served, exchange, pair, serve, unpair};
+pub use exchange::{Live, Report, Served, exchange, pair, serve, serve_with, unpair, watch};
 pub use mixtape_library::peer_store::Pairing;
 pub use wire::{Refusal, Session};
 
@@ -45,6 +46,12 @@ pub enum PeerError {
     BadCode,
     #[error("{}", refusal_text(*.0))]
     Refused(Refusal),
+    #[error("{}", tr(
+        "the other device runs an old version of Mixtape",
+        "на іншому пристрої стара версія Mixtape",
+        "на другом устройстве старая версия Mixtape"
+    ))]
+    Outdated,
     #[error("{}: {}", tr("unexpected answer from the other device", "неочікувана відповідь іншого пристрою", "неожиданный ответ другого устройства"), .0)]
     Protocol(String),
     #[error("{0}")]
@@ -94,12 +101,12 @@ impl From<PeerError> for AppError {
         let kind = match e {
             PeerError::Io(_) | PeerError::Closed => ErrorKind::Network,
             PeerError::BadKey | PeerError::NotPaired | PeerError::Refused(_) => ErrorKind::Auth,
-            PeerError::Expired | PeerError::BadCode => ErrorKind::Invalid,
+            PeerError::Expired | PeerError::BadCode | PeerError::Outdated => ErrorKind::Invalid,
             PeerError::Protocol(_) => ErrorKind::Internal,
             PeerError::Library(_) => ErrorKind::Storage,
         };
         if kind == ErrorKind::Invalid {
-            // About the scanned code: the message stands on its own.
+            // About the scanned code or the other device's version: the message stands on its own.
             return AppError::new(kind, e.to_string());
         }
         AppError::new(

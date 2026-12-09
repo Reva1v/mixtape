@@ -12,6 +12,7 @@ mixtape-library.workspace = true
 mixtape-artwork.workspace = true
 mixtape-yt.workspace = true
 mixtape-audio.workspace = true
+mixtape-player.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 rusqlite.workspace = true

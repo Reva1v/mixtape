@@ -184,6 +184,15 @@ pub fn note_exchange(conn: &Connection, address: Option<&str>, at: i64) -> Resul
     Ok(())
 }
 
+/// Remembers `address` as the last one that worked (a live connection, not an exchange).
+pub fn note_address(conn: &Connection, address: &str) -> Result<()> {
+    if let Some(mut p) = pairing(conn)? {
+        p.last_address = Some(address.to_owned());
+        save_pairing(conn, &p)?;
+    }
+    Ok(())
+}
+
 /// What this log has: the highest `seq` per device.
 pub fn cursors(conn: &Connection) -> Result<Cursors> {
     let mut stmt = conn.prepare_cached("SELECT device, MAX(seq) FROM play_events GROUP BY device")?;
