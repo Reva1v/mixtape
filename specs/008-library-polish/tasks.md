@@ -11,36 +11,36 @@ Lanes (disjoint files): **A** = `crates/library` + `crates/yt`,
 
 ## Phase 1: Foundation (lane A)
 
-- [ ] T001 [A] `crates/library/migrations/011_audio_source_and_tombstones.sql` and its line in `db.rs` (re-check the
+- [x] T001 [A] `crates/library/migrations/011_audio_source_and_tombstones.sql` and its line in `db.rs` (re-check the
   latest number on `main` first); test: a database at 010 migrates, old rows get `audio_pref = 'auto'` and NULLs
-- [ ] T002 [P] [A] [US1] `crates/library/src/twins.rs`: `clean_title`, `version_marks`, `same_artist`, `same_song`,
+- [x] T002 [P] [A] [US1] `crates/library/src/twins.rs`: `clean_title`, `version_marks`, `same_artist`, `same_song`,
   tolerances; point the `TWIN_OF_T` doc here; tests per plan (marks, live/remix, VEVO/Topic, other artist,
   tolerance boundaries, Cyrillic, empty artist)
-- [ ] T003 [P] [A] [US1] `crates/yt/src/radio.rs`: `seed_versions` (pure) + `Yt::seed_versions`; trimmed fixtures
+- [x] T003 [P] [A] [US1] `crates/yt/src/radio.rs`: `seed_versions` (pure) + `Yt::seed_versions`; trimmed fixtures
   `next_clip_paired.json`, `next_clip_unpaired.json`, `next_seed_is_audio.json`; tests: paired, unpaired, seed is
   audio, seed as counterpart, seed missing
 
 ## Phase 2: US1 core (lane A)
 
-- [ ] T004 [A] [US1] `crates/library/src/audio_source.rs`: `Kind`, `set_kind`, `candidates`, `needs_check`,
+- [x] T004 [A] [US1] `crates/library/src/audio_source.rs`: `Kind`, `set_kind`, `candidates`, `needs_check`,
   `set_found`, `set_not_found`, `set_is_audio`, `set_pref`, `current_source`, `sources`, `versions`,
   `set_file_source`; tests: every candidate condition on/off, 29 vs 31 days, tombstoned, `local…`, queued first
-- [ ] T005 [A] [US1] `crates/library/src/repo.rs`: `put_media_file`/`register_cached` reset `source_id`;
+- [x] T005 [A] [US1] `crates/library/src/repo.rs`: `put_media_file`/`register_cached` reset `source_id`;
   `tracks_by_ids` length of the current source; `track_loudness` prefers the source's YouTube loudness; tests:
   `upsert_track` keeps `video_kind` and `audio_*`, length and loudness follow the source and the preference
-- [ ] T006 [A] [US1, US2] `crates/library/src/jobs.rs`: tombstone check in `enqueue` (`manual` clears it),
+- [x] T006 [A] [US1, US2] `crates/library/src/jobs.rs`: tombstone check in `enqueue` (`manual` clears it),
   `enqueue_replace`; `crates/library/src/cache_lru.rs`: `promote_for` + `Promote`, old `promote` unchanged in meaning;
   tests per plan
-- [ ] T007 [A] [US1] `audio_source::apply_source_change` → `Followup`; tests: no file, wrong cache file (forgotten,
+- [x] T007 [A] [US1] `audio_source::apply_source_change` → `Followup`; tests: no file, wrong cache file (forgotten,
   path returned), wrong library file (replacement queued, file kept), right file (nothing)
 
 ## Phase 3: US2 core (lane A)
 
-- [ ] T008 [A] [US2] `crates/library/src/removal.rs`: `can_remove`, `remove`, `restore`, `purge_trash`, `clear`,
+- [x] T008 [A] [US2] `crates/library/src/removal.rs`: `can_remove`, `remove`, `restore`, `purge_trash`, `clear`,
   `is_removed`, `UNDO_WINDOW_MS`; tests in a temp dir: downloaded, broken, local refused, file outside the root never
   moved, restore in window, restore after purge, restore after re-download, purge keeps tombstone, failed
   transaction moves the file back, running job id returned, queued/paused/failed jobs dropped
-- [ ] T009 [A] Lane A gates: `cargo test -p mixtape-library -p mixtape-yt`, clippy on both, commit
+- [x] T009 [A] Lane A gates: `cargo test -p mixtape-library -p mixtape-yt`, clippy on both, commit
 
 ## Phase 4: US3 (lane B, parallel with A)
 
