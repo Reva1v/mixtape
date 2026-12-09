@@ -711,7 +711,7 @@ fn unpairing_clears_the_link_the_remembered_state_and_the_hint() {
         .events()
         .into_iter()
         .filter_map(|e| if let Ev::Status(s) = e { Some(s) } else { None })
-        .last()
+        .next_back()
         .unwrap();
     assert_eq!(
         (last.paired, last.reachable, last.sending),

@@ -12,6 +12,6 @@ export type TrayMenuSnapshot = { lang: Lang, track: Track | null, playing: boole
  */
 windowShown: boolean, mini: boolean, 
 /**
- * «Continue on the phone»: shown when paired, disabled with a reason when it can't go.
+ * Â«Continue on the phoneÂ»: shown when paired, disabled with a reason when it can't go.
  */
 carry?: CarryStatus | null, };
