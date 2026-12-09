@@ -32,13 +32,13 @@ once after the merge. Tasks marked **owner** are live checks the owner runs hims
 
 ## Phase 2: PC IPC and interface
 
-- [ ] T004 `crates/session/src/commands/player.rs`, `crates/session/src/state.rs`, `src-tauri/src/lib.rs`:
+- [x] T004 `crates/session/src/commands/player.rs`, `crates/session/src/state.rs`, `src-tauri/src/lib.rs`:
   `player_sleep_set`, `player_sleep_cancel`, registered; `Session::handoff_out` cancels the timer (FR-007); bindings exported to `ui/src/lib/ipc/bindings`. Tests: bad minutes → `ErrorKind::Invalid` with a
   translated message; cancel without a timer is a no-op (US1, US3, US5)
-- [ ] T005 `ui/src/lib/stores/player.svelte.ts`: `sleep` copied from the state, `sleepRemaining(now)`, `setSleep`,
+- [x] T005 `ui/src/lib/stores/player.svelte.ts`: `sleep` copied from the state, `sleepRemaining(now)`, `setSleep`,
   `cancelSleep`; dev mock (`ui/src/lib/ipc/mock.ts`) answers both commands. Vitest: remaining for after,
   end-of-track (duration − live position), none; never negative (US1, US2)
-- [ ] T006 `ui/src/lib/ui/SleepTimer.svelte` (new), `MiniPlayer.svelte`, `FullscreenPlayer.svelte`,
+- [x] T006 `ui/src/lib/ui/SleepTimer.svelte` (new), `MiniPlayer.svelte`, `FullscreenPlayer.svelte`,
   `ui/src/lib/stores/hotkeys.ts`, `ui/src/lib/i18n/{en,ru,uk}`: button with countdown (`mm:ss` / `h:mm:ss`, a 1 s
   ticker only while armed), menu with presets, Custom…, Until end of track, Turn off timer; custom `Modal`; `KeyZ`
   and its line in the shortcuts dialog. Vitest: time format at 59:59, 1:00:00, 0:00; custom field bounds 0, 1, 720,

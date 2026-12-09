@@ -44,11 +44,11 @@ run once after the merge. Tasks marked **owner** are live checks the owner runs 
 
 ## Phase 3: Wiring in the session (P1)
 
-- [ ] T007 `crates/session/src/streaming.rs`: `StreamCache` over `Arc<dyn Resolve>`; the prefetch window uses
+- [x] T007 `crates/session/src/streaming.rs`: `StreamCache` over `Arc<dyn Resolve>`; the prefetch window uses
   `resolve_batch`; `refresh_url` retargets only on the same itag, else fails the active download. Tests: same itag
   retargets; another itag fails with a reason and the next `open` starts a new download; a fake resolver sees the
   whole window in one `resolve_batch` call (US1, edge case «same format»)
-- [ ] T008 `crates/session/src/state.rs`, `commands/settings.rs`: `Session.streams` built as in the plan (plain HTTP
+- [x] T008 `crates/session/src/state.rs`, `commands/settings.rs`: `Session.streams` built as in the plan (plain HTTP
   client, cookie-less `InnerTube` for the visitor), streaming and `Downloader` use it, `Session.resolver` unchanged
   for updates, cookies and imports; `Prefs.stream_links` with `#[serde(default)]`, applied in `apply_playback`;
   command `stream_links_status`, ts-rs export. Tests: prefs JSON from 0.8.1 (no field) → `Auto`; round trip of both
@@ -56,7 +56,7 @@ run once after the merge. Tasks marked **owner** are live checks the owner runs 
 
 ## Phase 4: US3 — Settings (P2)
 
-- [ ] T009 `src-tauri/src/lib.rs`: register `stream_links_status`. `ui/src/screens/Settings.svelte` (Playback):
+- [x] T009 `src-tauri/src/lib.rs`: register `stream_links_status`. `ui/src/screens/Settings.svelte` (Playback):
   «Stream links» select and the last-way line, refreshed when Settings opens; `ui/src/lib/i18n/{en,ru,uk}`: the
   strings. Vitest: the line for direct with a client name, yt-dlp signed, yt-dlp anonymous, nothing yet; the select
   sends `streamLinks` through `prefs_set` (US3)
