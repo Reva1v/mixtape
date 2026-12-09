@@ -8,4 +8,4 @@
 - [x] T006 Tag for the phone; mixtape-android: shared crate, listen loop, `first_track`, `Recorder.kt` source and 20 s (US5)
 - [x] T007 Phone gates: cargo check/test, Kotlin build
 - [x] T008 Releases: PC and phone
-- [ ] T009 Live: owner checks computer sound, PC microphone, phone (SC-006; closes 002 T006)
+- [x] T009 Live: owner checks computer sound, PC microphone, phone (SC-006; closes 002 T006) — confirmed by the owner live 2026-12-09
