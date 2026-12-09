@@ -1,6 +1,7 @@
 //! Local library: SQLite storage, search and settings.
 
 pub mod analysis;
+pub mod audio_source;
 pub mod cache_lru;
 pub mod conn;
 pub mod covers;
@@ -15,11 +16,13 @@ pub mod peer_store;
 pub mod picks;
 pub mod playlists;
 pub mod recent;
+pub mod removal;
 pub mod repo;
 pub mod scrobbles;
 pub mod search;
 pub mod settings;
 pub mod stats;
+pub mod twins;
 pub mod views;
 pub mod ytm;
 

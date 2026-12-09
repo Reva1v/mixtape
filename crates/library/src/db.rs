@@ -17,6 +17,7 @@ const MIGRATIONS_SLICE: &[M<'static>] = &[
     M::up(include_str!("../migrations/008_media_containers.sql")),
     M::up(include_str!("../migrations/009_play_events_device.sql")),
     M::up(include_str!("../migrations/010_recent_search.sql")),
+    M::up(include_str!("../migrations/011_audio_source_and_tombstones.sql")),
 ];
 
 /// Creates `settings.device_id` (a random UUID v4, as JSON) when it is missing. Migration 009
@@ -207,6 +208,55 @@ mod tests {
         drop(conn);
         let conn = open_writer(&path).unwrap();
         assert_eq!(crate::settings::device_id(&conn).unwrap(), device);
+    }
+
+    #[test]
+    fn v10_database_migrates_to_audio_source_and_tombstones() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        {
+            let mut conn = Connection::open(&path).unwrap();
+            Migrations::from_slice(&MIGRATIONS_SLICE[..10]).to_latest(&mut conn).unwrap();
+            conn.execute("INSERT INTO tracks(id, title, liked, state) VALUES ('a', 'A', 1, 'downloaded')", []).unwrap();
+            conn.execute(
+                "INSERT INTO media_files(track_id, path, container, size_bytes, last_access, location)
+                 VALUES ('a', 'library/a.webm', 'webm', 7, 1, 'library')",
+                [],
+            )
+            .unwrap();
+        }
+        let conn = open_writer(&path).unwrap();
+        let row: (Option<String>, Option<String>, String, Option<i64>, String) = conn
+            .query_row(
+                "SELECT video_kind, audio_id, audio_pref, audio_checked_at, state FROM tracks WHERE id = 'a'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .unwrap();
+        assert_eq!(row, (None, None, "auto".into(), None, "downloaded".into()));
+        let source: Option<String> =
+            conn.query_row("SELECT source_id FROM media_files WHERE track_id = 'a'", [], |r| r.get(0)).unwrap();
+        assert_eq!(source, None);
+        let version: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, MIGRATIONS_SLICE.len() as u32);
+        // The CHECKs hold, and the tombstone goes with its track.
+        assert!(conn.execute("UPDATE tracks SET audio_pref = 'both' WHERE id = 'a'", []).is_err());
+        assert!(conn.execute("UPDATE tracks SET video_kind = 'live' WHERE id = 'a'", []).is_err());
+        conn.execute("INSERT INTO removed_tracks(track_id, removed_at) VALUES ('a', 5)", []).unwrap();
+        conn.execute("DELETE FROM tracks WHERE id = 'a'", []).unwrap();
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM removed_tracks", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn deleting_the_audio_version_row_unlinks_the_clip() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = open_writer(&dir.path().join("t.db")).unwrap();
+        conn.execute("INSERT INTO tracks(id, title) VALUES ('clip', 'C'), ('song', 'S')", []).unwrap();
+        conn.execute("UPDATE tracks SET audio_id = 'song' WHERE id = 'clip'", []).unwrap();
+        conn.execute("DELETE FROM tracks WHERE id = 'song'", []).unwrap();
+        let id: Option<String> = conn.query_row("SELECT audio_id FROM tracks WHERE id = 'clip'", [], |r| r.get(0)).unwrap();
+        assert_eq!(id, None);
     }
 
     #[test]

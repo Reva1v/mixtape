@@ -65,7 +65,7 @@ pub fn register_cached(
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'cache')
          ON CONFLICT(track_id) DO UPDATE SET path = excluded.path, container = excluded.container,
             itag = excluded.itag, size_bytes = excluded.size_bytes, sample_rate = NULL,
-            lufs = NULL, true_peak = NULL, last_access = excluded.last_access
+            lufs = NULL, true_peak = NULL, source_id = NULL, last_access = excluded.last_access
          WHERE media_files.location = 'cache'",
         params![id.as_str(), rel_path, container, itag, size as i64, now_ms()],
     )?;
@@ -122,7 +122,7 @@ pub fn evict(
     Ok(evicted)
 }
 
-fn forget_cached(conn: &Connection, id: &str) -> Result<()> {
+pub(crate) fn forget_cached(conn: &Connection, id: &str) -> Result<()> {
     conn.execute(
         "DELETE FROM media_files WHERE track_id = ?1 AND location = 'cache'",
         [id],
@@ -134,18 +134,60 @@ fn forget_cached(conn: &Connection, id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Why a cached file is being moved into the library.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Promote {
+    /// The user asked («Download» on the track): clears a removal tombstone.
+    Manual,
+    /// The user liked the track in Mixtape: clears a removal tombstone.
+    Like,
+    /// Enough full plays: never for a removed track.
+    Autosave,
+    /// The downloader took the cached copy for a queued job: never for a removed track.
+    Download,
+}
+
+/// [`promote_for`] for an explicit request, as before.
+pub fn promote(conn: &Connection, root: &Path, id: &TrackId) -> Result<bool> {
+    promote_for(conn, root, id, Promote::Manual)
+}
+
 /// Moves the track's cached file into `library/` (rename, else copy and delete) and makes
 /// it `downloaded`. Returns `false` when there is no cache entry; a cache entry whose file
 /// is gone is forgotten (`cached → remote`) and also gives `false`.
-pub fn promote(conn: &Connection, root: &Path, id: &TrackId) -> Result<bool> {
-    let path: Option<String> = conn
+///
+/// A removed track (tombstone): `Autosave` and `Download` refuse; `Manual` and `Like` delete the
+/// tombstone first (so the sync keeps the track again). A cached file of another version than
+/// the track's current source (`audio_source`) is never moved: its record is forgotten, the
+/// file deleted, and `false` comes back, whatever the reason.
+pub fn promote_for(conn: &Connection, root: &Path, id: &TrackId, why: Promote) -> Result<bool> {
+    if crate::removal::is_removed(conn, id)? {
+        match why {
+            Promote::Autosave | Promote::Download => return Ok(false),
+            Promote::Manual | Promote::Like => {
+                crate::removal::clear(conn, std::slice::from_ref(id))?;
+            }
+        }
+    }
+    let row: Option<(String, Option<String>)> = conn
         .query_row(
-            "SELECT path FROM media_files WHERE track_id = ?1 AND location = 'cache'",
+            "SELECT path, source_id FROM media_files WHERE track_id = ?1 AND location = 'cache'",
             [id.as_str()],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    let Some(path) = path else { return Ok(false) };
+    let Some((path, source)) = row else { return Ok(false) };
+    let file_source = source.map_or_else(|| id.clone(), TrackId);
+    if file_source != crate::audio_source::current_source(conn, id)? {
+        forget_cached(conn, id.as_str())?;
+        if crate::removal::safe_relative(&path, &["cache"])
+            && let Err(e) = std::fs::remove_file(root.join(&path))
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(%id, %path, error = %e, "cache file of another version left behind");
+        }
+        return Ok(false);
+    }
     let from = root.join(&path);
     if !from.is_file() {
         forget_cached(conn, id.as_str())?;

@@ -211,14 +211,16 @@ impl FileLocation {
     }
 }
 
-/// Records an audio file and moves the track to `cached` or `downloaded` accordingly.
+/// Records an audio file and moves the track to `cached` or `downloaded` accordingly. The
+/// file counts as taken from the track's own video id; a caller that took it from another
+/// one (an audio version) says so with `audio_source::set_file_source` right after.
 pub fn put_media_file(conn: &Connection, f: &MediaFile) -> Result<()> {
     conn.execute(
         "INSERT INTO media_files(track_id, path, container, itag, size_bytes, sample_rate, last_access, location)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
          ON CONFLICT(track_id) DO UPDATE SET path = excluded.path, container = excluded.container,
             itag = excluded.itag, size_bytes = excluded.size_bytes, sample_rate = excluded.sample_rate,
-            last_access = excluded.last_access, location = excluded.location",
+            last_access = excluded.last_access, location = excluded.location, source_id = NULL",
         params![
             f.track_id.as_str(),
             f.path,
@@ -287,11 +289,15 @@ pub struct TrackLoudness {
     pub has_youtube: bool,
 }
 
+/// YouTube's value is the current source's (see `audio_source`) when it has one, else the
+/// track's own.
 pub fn track_loudness(conn: &Connection, id: &TrackId) -> Result<TrackLoudness> {
     Ok(conn
         .query_row(
-            "SELECT m.lufs, m.true_peak, t.loudness_lufs FROM tracks t
-             LEFT JOIN media_files m ON m.track_id = t.id WHERE t.id = ?1",
+            "SELECT m.lufs, m.true_peak, COALESCE(s.loudness_lufs, t.loudness_lufs) FROM tracks t
+             LEFT JOIN media_files m ON m.track_id = t.id
+             LEFT JOIN tracks s ON s.id = t.audio_id AND t.audio_pref = 'auto'
+             WHERE t.id = ?1",
             [id.as_str()],
             |r| {
                 let (measured, peak, yt): (Option<f64>, Option<f64>, Option<f64>) = (r.get(0)?, r.get(1)?, r.get(2)?);
@@ -343,6 +349,9 @@ fn placeholders(n: usize) -> String {
 /// `o` is the same song as `t` under another id. YouTube Music often has one song as
 /// several videos (the single and the album, the song and its video), and a like on one
 /// shows on all of them there. Same title and first artist, length within 2 s.
+/// `twins::same_song` is this rule over plain strings, extended with video and version marks
+/// and a caller's length tolerance (matching a clip with its audio version); a test there
+/// keeps the two in agreement.
 const TWIN_OF_T: &str = "o.id != t.id AND o.title = t.title COLLATE NOCASE
     AND t.duration_ms > 0 AND abs(o.duration_ms - t.duration_ms) <= 2000
     AND (SELECT lower(name) FROM track_artists WHERE track_id = o.id AND position = 0)
@@ -359,7 +368,8 @@ pub fn liked_twins(conn: &Connection, id: &TrackId) -> Result<Vec<TrackId>> {
 }
 
 /// Loads tracks by id, preserving the order of `ids` and skipping unknown ones. `liked`
-/// is also true for a twin of a liked track (`TWIN_OF_T`).
+/// is also true for a twin of a liked track (`TWIN_OF_T`). `duration_ms` is the current
+/// source's length when the track plays as an audio version of known length.
 pub fn tracks_by_ids(conn: &Connection, ids: &[TrackId]) -> Result<Vec<Track>> {
     if ids.is_empty() {
         return Ok(Vec::new());
@@ -368,10 +378,12 @@ pub fn tracks_by_ids(conn: &Connection, ids: &[TrackId]) -> Result<Vec<Track>> {
     for chunk in ids.chunks(500) {
         let ph = placeholders(chunk.len());
         let mut stmt = conn.prepare_cached(&format!(
-            "SELECT t.id, t.title, t.album_id, a.title, t.track_no, t.duration_ms,
+            "SELECT t.id, t.title, t.album_id, a.title, t.track_no,
+                    CASE WHEN s.duration_ms > 0 THEN s.duration_ms ELSE t.duration_ms END,
                     COALESCE(t.cover_key, a.cover_key), t.state,
                     (t.liked = 1 OR EXISTS (SELECT 1 FROM tracks o WHERE o.liked = 1 AND {TWIN_OF_T}))
              FROM tracks t LEFT JOIN albums a ON a.id = t.album_id
+             LEFT JOIN tracks s ON s.id = t.audio_id AND t.audio_pref = 'auto'
              WHERE t.id IN ({ph})"
         ))?;
         let rows = stmt.query_map(params_from_iter(chunk.iter().map(|i| i.as_str())), |r| {
