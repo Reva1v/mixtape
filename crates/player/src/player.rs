@@ -200,6 +200,13 @@ struct Inner {
     listens: Listens,
     /// The sleep timer; its view is mirrored in `state.sleep`.
     sleep: SleepTimer,
+    /// When the status last left Playing/Buffering/Loading; `None` before it ever did.
+    left_playing: Option<Instant>,
+}
+
+/// Playing, or about to: the states `snapshot` reports as playing.
+fn is_active(status: Status) -> bool {
+    matches!(status, Status::Playing | Status::Buffering | Status::Loading)
 }
 
 impl Inner {
@@ -222,9 +229,19 @@ impl Inner {
     fn set_status(&mut self, status: Status) {
         if status != self.state.status {
             let ms = self.live_position();
+            if is_active(self.state.status) && !is_active(status) {
+                self.left_playing = Some(Instant::now());
+            }
             self.state.status = status;
             self.set_position(ms);
         }
+    }
+
+    fn played_ago(&self) -> Option<Duration> {
+        if is_active(self.state.status) {
+            return None;
+        }
+        self.left_playing.map(|at| at.elapsed())
     }
 
     fn live_state(&self) -> PlaybackState {
@@ -296,6 +313,7 @@ impl Player {
                 failed_next: None,
                 listens: Listens::default(),
                 sleep: SleepTimer::new(),
+                left_playing: None,
             }),
             sleep_wake: Arc::new(SleepWake::default()),
             engine,
@@ -1351,6 +1369,26 @@ impl Player {
         (snapshot, playing)
     }
 
+    /// How long ago playback stopped: `None` while Playing, Buffering or Loading, and before
+    /// anything played since the player started; else the time since the status left them.
+    /// A duration, not a time, so it means the same on the other device.
+    pub fn played_ago(&self) -> Option<Duration> {
+        self.lock().played_ago()
+    }
+
+    /// [`Self::snapshot`] and [`Self::played_ago`] from one lock, so the three agree.
+    pub fn carry_status(&self) -> (Snapshot, bool, Option<Duration>) {
+        let inner = self.lock();
+        let playing = is_active(inner.state.status);
+        let snapshot = Snapshot {
+            queue: inner.queue.clone(),
+            position_ms: inner.live_position(),
+            volume: inner.state.volume,
+            mix: inner.mix.clone(),
+        };
+        (snapshot, playing, inner.played_ago())
+    }
+
     /// Replaces the queue, mix, volume and position with a hand-off's and loads the current
     /// item there, playing when `play`. Without a current item the player goes idle.
     pub fn restore_snapshot(&self, snapshot: Snapshot, play: bool) {
@@ -1571,6 +1609,55 @@ mod tests {
         assert_eq!(successor_for(false, Some("t1")), Some("t1"));
         assert_eq!(successor_for::<&str>(false, None), None);
         assert_eq!(successor_for::<&str>(true, None), None);
+    }
+
+    #[test]
+    fn played_ago_is_none_until_something_played_and_while_it_plays() {
+        let (_dir, player, _events) = library_player(2);
+        assert_eq!(player.played_ago(), None, "nothing played yet");
+        for status in [Status::Loading, Status::Buffering, Status::Playing, Status::Buffering] {
+            player.lock().set_status(status);
+            assert_eq!(player.played_ago(), None, "{status:?}");
+        }
+        // Moving between the playing states does not count as stopping.
+        assert!(player.lock().left_playing.is_none());
+    }
+
+    #[test]
+    fn played_ago_counts_from_the_moment_the_status_left_playing() {
+        let (_dir, player, _events) = library_player(2);
+        player.lock().set_status(Status::Playing);
+        player.lock().set_status(Status::Paused);
+        let first = player.played_ago().expect("paused after playing");
+        assert!(first < Duration::from_secs(5));
+        // Backdate the stop; the answer grows with it and stays put across other non-playing states.
+        let back = Duration::from_secs(90);
+        player.lock().left_playing = Instant::now().checked_sub(back);
+        let ago = player.played_ago().unwrap();
+        assert!(ago >= back && ago < back + Duration::from_secs(5));
+        player.lock().set_status(Status::Idle);
+        assert!(player.played_ago().unwrap() >= back, "Paused to Idle is not a new stop");
+        // Playing again hides it; stopping again starts over.
+        player.lock().set_status(Status::Playing);
+        assert_eq!(player.played_ago(), None);
+        player.lock().set_status(Status::Error);
+        assert!(player.played_ago().unwrap() < back);
+    }
+
+    #[test]
+    fn carry_status_agrees_with_snapshot_and_played_ago() {
+        let (_dir, player, _events) = library_player(3);
+        player.lock().set_status(Status::Playing);
+        let (snap, playing, ago) = player.carry_status();
+        assert!(playing);
+        assert_eq!(ago, None);
+        assert_eq!(snap.queue.items().len(), 3);
+        assert_eq!(snap.queue.current().unwrap().track_id.as_str(), "t0");
+        player.lock().set_status(Status::Paused);
+        let (_, playing, ago) = player.carry_status();
+        assert!(!playing);
+        assert!(ago.is_some());
+        assert_eq!(player.snapshot().1, playing);
     }
 
     #[test]

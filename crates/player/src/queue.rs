@@ -57,6 +57,19 @@ pub struct QueueItem {
     pub origin: Origin,
 }
 
+/// A queue without its local identity: ids instead of uids, positions instead of uid lists.
+/// This is what travels to the other device ([`Queue::to_parts`] / [`Queue::from_parts`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct QueueParts {
+    pub items: Vec<(TrackId, Origin)>,
+    pub current: Option<usize>,
+    pub repeat: Repeat,
+    pub shuffle: bool,
+    /// Indices into `items` in the order before shuffle was turned on; a permutation.
+    pub original_order: Option<Vec<usize>>,
+    pub context: QueueContext,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Queue {
     items: Vec<QueueItem>,
@@ -94,6 +107,55 @@ impl Queue {
     }
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
+    }
+
+    /// The queue as plain data. The pre-shuffle order is rebuilt as indices; uids it still
+    /// names but the queue no longer holds are left out, and items it forgot go last (which
+    /// is where restoring the order puts them anyway).
+    pub fn to_parts(&self) -> QueueParts {
+        let original_order = self.original_order.as_ref().map(|order| {
+            let mut seen = vec![false; self.items.len()];
+            let mut out = Vec::with_capacity(self.items.len());
+            for uid in order {
+                if let Some(i) = self.index_of(*uid).filter(|i| !seen[*i]) {
+                    seen[i] = true;
+                    out.push(i);
+                }
+            }
+            out.extend((0..self.items.len()).filter(|i| !seen[*i]));
+            out
+        });
+        QueueParts {
+            items: self.items.iter().map(|i| (i.track_id.clone(), i.origin)).collect(),
+            current: self.current,
+            repeat: self.repeat,
+            shuffle: self.shuffle,
+            original_order,
+            context: self.context.clone(),
+        }
+    }
+
+    /// A queue from [`QueueParts`], with fresh uids. `None` when `current` is out of range,
+    /// or `original_order` isn't a permutation of the item indices.
+    pub fn from_parts(parts: QueueParts) -> Option<Queue> {
+        let n = parts.items.len();
+        if parts.current.is_some_and(|c| c >= n) {
+            return None;
+        }
+        if let Some(order) = &parts.original_order {
+            let mut seen = vec![false; n];
+            if order.len() != n || order.iter().any(|&i| i >= n || std::mem::replace(&mut seen[i], true)) {
+                return None;
+            }
+        }
+        let mut q = Queue::new();
+        q.items = parts.items.into_iter().map(|(t, o)| q.make(t, o)).collect();
+        q.original_order = parts.original_order.map(|o| o.into_iter().map(|i| q.items[i].uid).collect());
+        q.current = parts.current;
+        q.repeat = parts.repeat;
+        q.shuffle = parts.shuffle;
+        q.context = parts.context;
+        Some(q)
     }
 
     fn make(&mut self, track_id: TrackId, origin: Origin) -> QueueItem {
@@ -377,6 +439,119 @@ mod tests {
         q.clear_upcoming();
         assert_eq!(order(&q), ["b"]);
         assert_eq!(cur(&q), "b");
+    }
+
+    fn parts(items: &[&str], current: Option<usize>, order: Option<Vec<usize>>) -> QueueParts {
+        QueueParts {
+            items: items.iter().map(|n| (TrackId::from(*n), Origin::Context)).collect(),
+            current,
+            repeat: Repeat::Off,
+            shuffle: order.is_some(),
+            original_order: order,
+            context: QueueContext::Library,
+        }
+    }
+
+    #[test]
+    fn parts_round_trip_with_shuffle_off() {
+        let mut q = Queue::new();
+        q.set(ids(&["a", "b", "c", "d"]), 2, QueueContext::Album(AlbumId::from("MPREx")));
+        q.play_next(ids(&["n"]));
+        q.set_repeat(Repeat::All);
+        let p = q.to_parts();
+        assert_eq!(p.original_order, None);
+        assert_eq!((p.current, p.repeat, p.shuffle), (Some(2), Repeat::All, false));
+        assert_eq!(p.items[3], (TrackId::from("n"), Origin::User));
+        let back = Queue::from_parts(p.clone()).unwrap();
+        assert_eq!(order(&back), order(&q));
+        assert_eq!(back.to_parts(), p);
+        assert_eq!(cur(&back), "c");
+        assert_eq!(back.context(), q.context());
+        // New uids, but unique.
+        let mut uids: Vec<u64> = back.items().iter().map(|i| i.uid).collect();
+        uids.sort_unstable();
+        uids.dedup();
+        assert_eq!(uids.len(), 5);
+    }
+
+    #[test]
+    fn parts_round_trip_with_shuffle_on_and_off_restores_the_order() {
+        let names: Vec<String> = (0..40).map(|i| format!("t{i}")).collect();
+        let tracks: Vec<TrackId> = names.iter().map(|n| TrackId::from(n.as_str())).collect();
+        let mut q = Queue::new();
+        q.set(tracks, 7, QueueContext::Library);
+        q.set_shuffle(true);
+        q.advance(false);
+        let p = q.to_parts();
+        assert!(p.shuffle);
+        let mut sorted = p.original_order.clone().unwrap();
+        sorted.sort_unstable();
+        assert_eq!(sorted, (0..40).collect::<Vec<_>>());
+        let mut back = Queue::from_parts(p.clone()).unwrap();
+        assert_eq!(back.to_parts(), p);
+        assert!(back.shuffle());
+        let playing = cur(&back).to_owned();
+        back.set_shuffle(false);
+        assert_eq!(order(&back), names.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(cur(&back), playing);
+    }
+
+    #[test]
+    fn parts_keep_duplicates_of_one_track_apart() {
+        let mut q = Queue::new();
+        q.set(ids(&["a", "x", "b", "x", "x"]), 3, QueueContext::Library);
+        q.set_shuffle(true);
+        let p = q.to_parts();
+        let mut back = Queue::from_parts(p.clone()).unwrap();
+        assert_eq!(back.items().iter().filter(|i| i.track_id.as_str() == "x").count(), 3);
+        assert_eq!(back.current_index(), q.current_index());
+        assert_eq!(back.to_parts(), p);
+        back.set_shuffle(false);
+        assert_eq!(order(&back), ["a", "x", "b", "x", "x"]);
+        assert_eq!(cur(&back), "x");
+    }
+
+    #[test]
+    fn parts_of_an_empty_queue_and_of_one_without_current() {
+        let q = Queue::new();
+        let p = q.to_parts();
+        assert_eq!(p, QueueParts::default());
+        let back = Queue::from_parts(p).unwrap();
+        assert!(back.is_empty() && back.current().is_none());
+
+        let back = Queue::from_parts(parts(&["a", "b"], None, None)).unwrap();
+        assert_eq!(order(&back), ["a", "b"]);
+        assert!(back.current().is_none());
+        // Shuffle on with no order (the queue was set while shuffling).
+        let mut p = parts(&["a", "b"], Some(0), None);
+        p.shuffle = true;
+        assert_eq!(Queue::from_parts(p).unwrap().to_parts().original_order, None);
+    }
+
+    #[test]
+    fn bad_parts_are_refused() {
+        assert!(Queue::from_parts(parts(&["a", "b"], Some(2), None)).is_none(), "current past the end");
+        assert!(Queue::from_parts(parts(&[], Some(0), None)).is_none(), "current in an empty queue");
+        assert!(Queue::from_parts(parts(&["a", "b", "c"], Some(0), Some(vec![0, 1, 1]))).is_none(), "repeat");
+        assert!(Queue::from_parts(parts(&["a", "b", "c"], Some(0), Some(vec![0, 1, 3]))).is_none(), "out of range");
+        assert!(Queue::from_parts(parts(&["a", "b", "c"], Some(0), Some(vec![0, 1]))).is_none(), "missing index");
+        assert!(Queue::from_parts(parts(&["a"], Some(0), Some(vec![0, 0]))).is_none(), "too long");
+        assert!(Queue::from_parts(parts(&["a", "b", "c"], Some(0), Some(vec![2, 0, 1]))).is_some());
+    }
+
+    #[test]
+    fn to_parts_copes_with_an_order_that_went_stale() {
+        // A replaced mix leaves uids in the order that the queue no longer holds.
+        let mut q = Queue::new();
+        q.set(ids(&["seed"]), 0, QueueContext::Mix(TrackId::from("seed")));
+        q.set_shuffle(true);
+        q.append_mix(ids(&["m1", "m2"]));
+        q.replace_upcoming_mix(ids(&["c1"]));
+        let p = q.to_parts();
+        let mut sorted = p.original_order.clone().unwrap();
+        sorted.sort_unstable();
+        assert_eq!(sorted, (0..p.items.len()).collect::<Vec<_>>());
+        assert!(Queue::from_parts(p).is_some());
     }
 
     #[test]

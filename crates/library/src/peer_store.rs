@@ -18,6 +18,11 @@ use std::collections::{BTreeMap, HashMap};
 
 /// The `settings` key of the [`Pairing`].
 pub const PEER_KEY: &str = "peer";
+/// The `settings` key of the other device's last play state (JSON, written by
+/// `mixtape_sync::peer::carry`); dropped together with the pairing.
+pub const PLAY_STATE_KEY: &str = "peer_play_state";
+/// The `settings` key of the other device's protocol revision (a number).
+pub const PEER_REV_KEY: &str = "peer_rev";
 /// Events per batch of the exchange.
 pub const BATCH: usize = 1000;
 
@@ -104,10 +109,67 @@ pub fn save_pairing(conn: &Connection, p: &Pairing) -> Result<()> {
     Ok(())
 }
 
-/// Forgets the pairing. The plays already exchanged stay.
+/// Forgets the pairing, and with it what was remembered of the other device (its play state
+/// and revision). The plays already exchanged stay.
 pub fn remove_pairing(conn: &Connection) -> Result<()> {
-    conn.execute("DELETE FROM settings WHERE key = ?1", [PEER_KEY])?;
+    conn.execute(
+        "DELETE FROM settings WHERE key IN (?1, ?2, ?3)",
+        params![PEER_KEY, PLAY_STATE_KEY, PEER_REV_KEY],
+    )?;
     Ok(())
+}
+
+/// The protocol revision the other device announced at the last handshake, if any.
+pub fn peer_rev(conn: &Connection) -> Result<Option<u32>> {
+    let raw: Option<String> = conn
+        .query_row("SELECT value FROM settings WHERE key = ?1", [PEER_REV_KEY], |r| r.get(0))
+        .optional()?;
+    Ok(raw.and_then(|s| s.trim().parse().ok()))
+}
+
+/// Remembers the other device's revision.
+pub fn set_peer_rev(conn: &Connection, rev: u32) -> Result<()> {
+    conn.execute(
+        "INSERT INTO settings(key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![PEER_REV_KEY, rev.to_string()],
+    )?;
+    Ok(())
+}
+
+/// Forgets the remembered play state of the other device.
+pub fn clear_play_state(conn: &Connection) -> Result<()> {
+    conn.execute("DELETE FROM settings WHERE key = ?1", [PLAY_STATE_KEY])?;
+    Ok(())
+}
+
+/// Makes a `remote` stub of every track this library doesn't have, so a queue from the other
+/// device can show them. A track already here, whatever its state, is left as it is. Run it
+/// inside a transaction. Idempotent.
+pub fn store_tracks(conn: &Connection, tracks: &[PeerTrack]) -> Result<()> {
+    let mut known = conn.prepare_cached("SELECT 1 FROM tracks WHERE id = ?1")?;
+    for t in tracks {
+        if !known.exists([t.id.as_str()])? {
+            stub(conn, t)?;
+        }
+    }
+    Ok(())
+}
+
+/// Inserts `t` as a stub (a `remote` track with the peer's names).
+fn stub(conn: &Connection, t: &PeerTrack) -> Result<()> {
+    upsert_track(
+        conn,
+        &TrackMeta {
+            id: t.id.clone(),
+            title: t.title.clone(),
+            artists: t.artists.clone(),
+            album: t.album.clone(),
+            track_no: None,
+            duration_ms: t.duration_ms,
+            cover_key: None,
+        },
+    )
 }
 
 /// Notes a finished exchange at `at` (Unix ms), through `address` when the caller dialled one.
@@ -117,6 +179,15 @@ pub fn note_exchange(conn: &Connection, address: Option<&str>, at: i64) -> Resul
         if let Some(a) = address {
             p.last_address = Some(a.to_owned());
         }
+        save_pairing(conn, &p)?;
+    }
+    Ok(())
+}
+
+/// Remembers `address` as the last one that worked (a live connection, not an exchange).
+pub fn note_address(conn: &Connection, address: &str) -> Result<()> {
+    if let Some(mut p) = pairing(conn)? {
+        p.last_address = Some(address.to_owned());
         save_pairing(conn, &p)?;
     }
     Ok(())
@@ -212,18 +283,7 @@ pub fn merge_events(conn: &Connection, events: &[PeerEvent]) -> Result<usize> {
         let dur: i64 = match duration.query_row([id], |r| r.get(0)).optional()? {
             Some(d) => d,
             None => {
-                upsert_track(
-                    conn,
-                    &TrackMeta {
-                        id: e.track.id.clone(),
-                        title: e.track.title.clone(),
-                        artists: e.track.artists.clone(),
-                        album: e.track.album.clone(),
-                        track_no: None,
-                        duration_ms: e.track.duration_ms,
-                        cover_key: None,
-                    },
-                )?;
+                stub(conn, &e.track)?;
                 e.track.duration_ms as i64
             }
         };
@@ -343,6 +403,91 @@ mod tests {
         assert!(!format!("{got:?}").contains("abab"));
         db.write(|t| remove_pairing(t)).unwrap();
         assert_eq!(db.read(pairing).unwrap(), None);
+    }
+
+    fn peer_track(id: &str, title: &str) -> PeerTrack {
+        PeerTrack {
+            id: TrackId::from(id),
+            title: title.into(),
+            artists: vec![ArtistRef { id: None, name: "Peer artist".into() }],
+            album: None,
+            duration_ms: 123_000,
+        }
+    }
+
+    fn track_count(db: &Db) -> i64 {
+        db.read(|c| Ok(c.query_row("SELECT COUNT(*) FROM tracks", [], |r| r.get(0))?)).unwrap()
+    }
+
+    #[test]
+    fn store_tracks_makes_remote_stubs_and_repeating_it_changes_nothing() {
+        let (_d, db) = db();
+        let list = vec![peer_track("a", "A"), peer_track("b", "B"), peer_track("a", "A")];
+        let l = list.clone();
+        db.write(move |t| store_tracks(t, &l)).unwrap();
+        assert_eq!(track_count(&db), 2, "a duplicate in the list is one row");
+        let a = db.read(|c| crate::repo::track(c, &TrackId::from("a"))).unwrap().unwrap();
+        assert_eq!((a.title.as_str(), a.duration_ms), ("A", 123_000));
+        assert_eq!(a.artists[0].name, "Peer artist");
+        assert_eq!(a.state, mixtape_core::TrackState::Remote);
+        let before = db.read(|c| crate::repo::track(c, &TrackId::from("b"))).unwrap();
+        db.write(move |t| store_tracks(t, &list)).unwrap();
+        assert_eq!(track_count(&db), 2);
+        assert_eq!(db.read(|c| crate::repo::track(c, &TrackId::from("b"))).unwrap(), before);
+        // An empty list is fine.
+        db.write(|t| store_tracks(t, &[])).unwrap();
+    }
+
+    #[test]
+    fn store_tracks_leaves_a_real_track_alone() {
+        let (_d, db) = db();
+        seed(&db, &[("real", 1_000)]);
+        db.write(|t| crate::repo::set_state(t, &TrackId::from("real"), mixtape_core::TrackState::Downloaded)).unwrap();
+        let before = db.read(|c| crate::repo::track(c, &TrackId::from("real"))).unwrap().unwrap();
+        assert_eq!(before.state, mixtape_core::TrackState::Downloaded, "setup: a downloaded track");
+        let stub = peer_track("real", "Different title");
+        db.write(move |t| store_tracks(t, &[stub])).unwrap();
+        let after = db.read(|c| crate::repo::track(c, &TrackId::from("real"))).unwrap().unwrap();
+        assert_eq!(after, before, "title, artists, duration and state untouched");
+        assert_eq!(after.title, "REAL");
+    }
+
+    #[test]
+    fn peer_rev_roundtrip_and_unpairing_clears_what_was_remembered() {
+        let (_d, db) = db();
+        assert_eq!(db.read(peer_rev).unwrap(), None);
+        db.write(|t| set_peer_rev(t, 2)).unwrap();
+        assert_eq!(db.read(peer_rev).unwrap(), Some(2));
+        db.write(|t| set_peer_rev(t, 1)).unwrap();
+        assert_eq!(db.read(peer_rev).unwrap(), Some(1), "the newer announcement wins, even a lower one");
+        // Garbage in the setting reads as unknown instead of failing.
+        db.write(|t| {
+            t.execute("UPDATE settings SET value = 'x' WHERE key = ?1", [PEER_REV_KEY])?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(db.read(peer_rev).unwrap(), None);
+
+        db.write(|t| {
+            set_peer_rev(t, 2)?;
+            t.execute("INSERT INTO settings(key, value) VALUES (?1, '{}')", [PLAY_STATE_KEY])?;
+            t.execute("INSERT INTO settings(key, value) VALUES ('other', '1')", [])?;
+            clear_play_state(t)?;
+            let left: i64 = t.query_row("SELECT COUNT(*) FROM settings WHERE key = ?1", [PLAY_STATE_KEY], |r| r.get(0))?;
+            assert_eq!(left, 0);
+            t.execute("INSERT INTO settings(key, value) VALUES (?1, '{}')", [PLAY_STATE_KEY])?;
+            remove_pairing(t)?;
+            let left: i64 = t.query_row(
+                "SELECT COUNT(*) FROM settings WHERE key IN (?1, ?2)",
+                [PLAY_STATE_KEY, PEER_REV_KEY],
+                |r| r.get(0),
+            )?;
+            assert_eq!(left, 0, "unpairing forgets the state and the revision");
+            let other: i64 = t.query_row("SELECT COUNT(*) FROM settings WHERE key = 'other'", [], |r| r.get(0))?;
+            assert_eq!(other, 1, "other settings stay");
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]
