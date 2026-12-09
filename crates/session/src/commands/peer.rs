@@ -248,6 +248,8 @@ async fn answer(st: Arc<Session>, stream: tokio::net::TcpStream, from: SocketAdd
             }
         }
         Ok(Served::Unpaired) => tracing::info!(%from, "phone unpaired"),
+        // Live links arrive with spec 010 T023; until then the connection is just closed.
+        Ok(Served::Live(_)) => tracing::info!(%from, "phone live link closed: not handled yet"),
         Err(e) => {
             tracing::info!(%from, error = %e, "phone sync connection failed");
             return;
