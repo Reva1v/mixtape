@@ -1,7 +1,8 @@
 //! Background analysis for smart transitions: one thread, at background priority, analyses
 //! every track with an audio file once (`track_analysis`), the current and next track first.
 //! It runs only while smart transitions are on, and when there is nothing left it sleeps until
-//! [`Analyzer::kick`] says new audio may have arrived — no timers, no polling.
+//! [`Analyzer::kick`] says new audio may have arrived — no timers, no polling. With the backlog
+//! off ([`Analyzer::set_backlog`]) it works on the current and next track only.
 
 use mixtape_audio::{ANALYSIS_VERSION, Key, TrackAnalysis, analyze_file};
 use mixtape_core::TrackId;
@@ -46,6 +47,7 @@ impl AnalyzerHooks {
 
 enum Msg {
     Enable(bool),
+    Backlog(bool),
     Kick,
 }
 
@@ -69,6 +71,13 @@ impl Analyzer {
         let _ = self.tx.send(Msg::Enable(on));
     }
 
+    /// Whether the rest of the library is analysed after the current and next track (the
+    /// default, `true`). Off, only those two are; the worker idles when they are done. Does
+    /// nothing while the analyzer is disabled ([`Analyzer::set_enabled`] wins).
+    pub fn set_backlog(&self, on: bool) {
+        let _ = self.tx.send(Msg::Backlog(on));
+    }
+
     /// New audio may be on disk, or the queue moved on: look for work again. Cheap; safe to
     /// call from event handlers (it only sends a message).
     pub fn kick(&self) {
@@ -84,6 +93,7 @@ fn run(db: Db, root: PathBuf, hooks: AnalyzerHooks, rx: Receiver<Msg>) {
     } = hooks;
     on_start();
     let mut enabled = false;
+    let mut backlog = true;
     let mut idle = true;
     loop {
         let msg = if !enabled || idle {
@@ -104,6 +114,7 @@ fn run(db: Db, root: PathBuf, hooks: AnalyzerHooks, rx: Receiver<Msg>) {
         {
             match m {
                 Msg::Enable(on) => enabled = on,
+                Msg::Backlog(on) => backlog = on,
                 Msg::Kick => {}
             }
             idle = false;
@@ -111,7 +122,7 @@ fn run(db: Db, root: PathBuf, hooks: AnalyzerHooks, rx: Receiver<Msg>) {
         if !enabled {
             continue;
         }
-        let Some((id, rel)) = next_job(&db, &upcoming()) else {
+        let Some((id, rel)) = next_job(&db, &upcoming(), backlog) else {
             idle = true;
             continue;
         };
@@ -140,12 +151,15 @@ fn run(db: Db, root: PathBuf, hooks: AnalyzerHooks, rx: Receiver<Msg>) {
     }
 }
 
-/// The first of `upcoming` still to analyse, else any.
-fn next_job(db: &Db, upcoming: &[TrackId]) -> Option<(TrackId, String)> {
+/// The first of `upcoming` still to analyse, else (with `backlog`) any.
+fn next_job(db: &Db, upcoming: &[TrackId], backlog: bool) -> Option<(TrackId, String)> {
     for id in upcoming {
         if let Ok(Some(path)) = db.read(|c| analysis::needs(c, id, ANALYSIS_VERSION)) {
             return Some((id.clone(), path));
         }
+    }
+    if !backlog {
+        return None;
     }
     db.read(|c| analysis::pending(c, ANALYSIS_VERSION, 1))
         .ok()?
@@ -184,6 +198,7 @@ mod tests {
     use super::*;
     use mixtape_library::repo;
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn fixture() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../audio/tests/fixtures/sine_opus.webm")
@@ -276,5 +291,128 @@ mod tests {
         let mut old = to_stored(&TrackAnalysis::empty());
         old.version = ANALYSIS_VERSION + 1;
         assert_eq!(to_audio(&old), None);
+    }
+
+    /// A library of the given tracks, each with the fixture as its audio file.
+    fn library(ids: &[&str]) -> (tempfile::TempDir, Db) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        std::fs::create_dir_all(dir.path().join("music")).unwrap();
+        std::fs::copy(fixture(), dir.path().join("music/a.webm")).unwrap();
+        let ids: Vec<String> = ids.iter().map(|s| s.to_string()).collect();
+        db.write(move |t| {
+            for id in &ids {
+                repo::upsert_track(
+                    t,
+                    &repo::TrackMeta {
+                        id: TrackId::from(id.as_str()),
+                        title: id.clone(),
+                        artists: vec![],
+                        album: None,
+                        track_no: None,
+                        duration_ms: 2000,
+                        cover_key: None,
+                    },
+                )?;
+                t.execute(
+                    "INSERT INTO media_files(track_id, path, container, size_bytes, last_access, location)
+                     VALUES (?1, 'music/a.webm', 'webm', 1, 0, 'library')",
+                    [id],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        (dir, db)
+    }
+
+    #[test]
+    fn next_job_without_backlog_looks_at_upcoming_only() {
+        let (_dir, db) = library(&["a", "b"]);
+        let up = [TrackId::from("a")];
+        assert_eq!(next_job(&db, &up, false).unwrap().0, TrackId::from("a"));
+        assert_eq!(next_job(&db, &[], false), None, "nothing upcoming: idle");
+        assert_eq!(next_job(&db, &[TrackId::from("nope")], false), None);
+        // With the backlog, the shared list is used when upcoming has nothing to do.
+        assert!(next_job(&db, &[], true).is_some());
+        assert!(next_job(&db, &[TrackId::from("nope")], true).is_some());
+        // Upcoming still goes first.
+        assert_eq!(next_job(&db, &[TrackId::from("b")], true).unwrap().0, TrackId::from("b"));
+    }
+
+    type Started = (Analyzer, Receiver<String>, Arc<AtomicUsize>);
+
+    fn start(db: Db, root: &std::path::Path, upcoming: &'static [&'static str]) -> Started {
+        let (done_tx, done_rx) = mpsc::channel();
+        let done_tx = Mutex::new(done_tx);
+        let polls = Arc::new(AtomicUsize::new(0));
+        let p2 = polls.clone();
+        let analyzer = Analyzer::start(
+            db,
+            root.to_path_buf(),
+            AnalyzerHooks {
+                upcoming: Box::new(move || {
+                    p2.fetch_add(1, Ordering::Relaxed);
+                    upcoming.iter().map(|s| TrackId::from(*s)).collect()
+                }),
+                analysed: Box::new(move |id| {
+                    let _ = done_tx.lock().unwrap().send(id.0.clone());
+                }),
+                on_start: Box::new(|| {}),
+            },
+        )
+        .unwrap();
+        (analyzer, done_rx, polls)
+    }
+
+    #[test]
+    fn backlog_off_analyses_only_the_upcoming_and_on_finishes_the_rest() {
+        let (dir, db) = library(&["a", "b", "c"]);
+        let (analyzer, done, polls) = start(db, dir.path(), &["a"]);
+        analyzer.set_backlog(false);
+        analyzer.set_enabled(true);
+        assert_eq!(done.recv_timeout(Duration::from_secs(20)).unwrap(), "a");
+        assert!(
+            done.recv_timeout(Duration::from_millis(900)).is_err(),
+            "the shared list waits"
+        );
+        // Idle means no polling: the worker is blocked, not looping.
+        let n = polls.load(Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(polls.load(Ordering::Relaxed), n);
+
+        analyzer.set_backlog(true);
+        let mut rest = vec![
+            done.recv_timeout(Duration::from_secs(20)).unwrap(),
+            done.recv_timeout(Duration::from_secs(20)).unwrap(),
+        ];
+        rest.sort();
+        assert_eq!(rest, ["b", "c"]);
+        assert!(done.recv_timeout(Duration::from_millis(500)).is_err());
+    }
+
+    #[test]
+    fn a_kick_with_backlog_off_still_serves_the_new_upcoming() {
+        let (dir, db) = library(&["a"]);
+        let (analyzer, done, _polls) = start(db, dir.path(), &["a"]);
+        analyzer.set_backlog(false);
+        analyzer.kick();
+        assert!(done.recv_timeout(Duration::from_millis(300)).is_err(), "disabled");
+        analyzer.set_enabled(true);
+        assert_eq!(done.recv_timeout(Duration::from_secs(20)).unwrap(), "a");
+    }
+
+    #[test]
+    fn disabled_wins_over_backlog() {
+        let (dir, db) = library(&["a", "b"]);
+        let (analyzer, done, _polls) = start(db, dir.path(), &["a"]);
+        analyzer.set_backlog(true);
+        analyzer.set_enabled(false);
+        analyzer.kick();
+        assert!(done.recv_timeout(Duration::from_millis(700)).is_err());
+        analyzer.set_backlog(false);
+        assert!(done.recv_timeout(Duration::from_millis(500)).is_err());
+        analyzer.set_enabled(true);
+        assert_eq!(done.recv_timeout(Duration::from_secs(20)).unwrap(), "a");
     }
 }
