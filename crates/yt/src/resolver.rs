@@ -19,6 +19,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use mixtape_core::{TrackId, tr, trf};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::{Child, Command};
@@ -72,6 +73,15 @@ impl Container {
 const ANON_FIRST_SECS: u64 = 30 * 60;
 
 const FORMATS: &str = "251/140/250/249/139/bestaudio[ext=webm]/bestaudio[ext=m4a]";
+
+/// Which kind of yt-dlp run gave a link: with the account's cookies or without them. A run
+/// with no cookies set is `Anonymous`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum YtdlpRun {
+    Signed,
+    Anonymous,
+}
 
 /// A direct, time-limited audio URL for one video.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -153,7 +163,7 @@ pub struct StreamResolver {
     tmp_dir: PathBuf,
     timeout: Duration,
     cookies: Mutex<Option<String>>,
-    cache: Mutex<HashMap<TrackId, ResolvedStream>>,
+    cache: Mutex<HashMap<TrackId, CacheEntry>>,
     /// Ids a yt-dlp process is resolving right now; the answer arrives through the channel.
     inflight: Mutex<HashMap<TrackId, Pending>>,
     seq: AtomicU64,
@@ -164,6 +174,12 @@ pub struct StreamResolver {
 }
 
 type CookieReturn = Box<dyn Fn(&str) + Send + Sync>;
+
+/// A cached URL and the kind of yt-dlp run that gave it (`None`: not known), dropped together.
+struct CacheEntry {
+    stream: ResolvedStream,
+    run: Option<YtdlpRun>,
+}
 
 /// The ids of a batch that failed in every run, with a retryable error (empty: all fine), and
 /// the generation of the updated yt-dlp the batch ran with (`None`: the bundled one ran).
@@ -181,8 +197,9 @@ struct OverrideExe {
 
 impl OverrideExe {
     fn intact(&self) -> bool {
-        std::fs::metadata(&self.path)
-            .is_ok_and(|m| m.is_file() && m.len() == self.size && m.modified().ok() == self.modified)
+        std::fs::metadata(&self.path).is_ok_and(|m| {
+            m.is_file() && m.len() == self.size && m.modified().ok() == self.modified
+        })
     }
 }
 
@@ -258,9 +275,15 @@ impl StreamResolver {
             },
             Some(o) => {
                 tracing::warn!(path = %o.path.display(), "the updated yt-dlp changed or vanished, using the bundled one");
-                ExeChoice { path: self.ytdlp.clone(), generation: None }
+                ExeChoice {
+                    path: self.ytdlp.clone(),
+                    generation: None,
+                }
             }
-            None => ExeChoice { path: self.ytdlp.clone(), generation: None },
+            None => ExeChoice {
+                path: self.ytdlp.clone(),
+                generation: None,
+            },
         }
     }
 
@@ -280,7 +303,12 @@ impl StreamResolver {
         let generation = self.override_generation.fetch_add(1, Ordering::Relaxed) + 1;
         let o = exe.and_then(|path| {
             let m = std::fs::metadata(&path).ok()?;
-            Some(OverrideExe { size: m.len(), modified: m.modified().ok(), path, generation })
+            Some(OverrideExe {
+                size: m.len(),
+                modified: m.modified().ok(),
+                path,
+                generation,
+            })
         });
         *lock(&self.ytdlp_override) = o;
         generation
@@ -293,7 +321,11 @@ impl StreamResolver {
 
     /// One anonymous run of `exe` on `ids`, bypassing the cache (smoke test of a candidate
     /// yt-dlp, and the check whether the previous one still works).
-    pub async fn probe(&self, exe: &Path, ids: &[TrackId]) -> Vec<(TrackId, Result<ResolvedStream>)> {
+    pub async fn probe(
+        &self,
+        exe: &Path,
+        ids: &[TrackId],
+    ) -> Vec<(TrackId, Result<ResolvedStream>)> {
         let out = self.run_ytdlp_with(exe, ids, None).await;
         if let Some(f) = &out.failure {
             tracing::info!("yt-dlp probe: {f}");
@@ -340,9 +372,10 @@ impl StreamResolver {
             }
             let mine: Vec<TrackId> = claim.ids.iter().map(|(id, _)| id.clone()).collect();
             for chunk in mine.chunks(BATCH_SIZE) {
-                for (id, res) in self.run_batch(chunk).await {
+                let (results, runs) = self.run_batch(chunk).await;
+                for (id, res) in results {
                     if let Ok(s) = &res {
-                        self.cache_put(id.clone(), s.clone());
+                        self.cache_put_run(id.clone(), s.clone(), runs.get(&id).copied());
                     }
                     claim.publish(&id, &res);
                     done.insert(id, res);
@@ -388,7 +421,13 @@ impl StreamResolver {
         self.cache_get(id, now_unix())
     }
 
-    /// Forgets the cached URL, e.g. after googlevideo answered 403.
+    /// The kind of yt-dlp run that gave the URL in the cache for `id`; `None` when there is
+    /// no entry (never resolved, failed, invalidated, cleared, pruned as stale).
+    pub fn served_by(&self, id: &TrackId) -> Option<YtdlpRun> {
+        lock(&self.cache).get(id).and_then(|e| e.run)
+    }
+
+    /// Forgets the cached URL (and the run that gave it), e.g. after googlevideo answered 403.
     pub fn invalidate(&self, id: &TrackId) {
         lock(&self.cache).remove(id);
     }
@@ -400,7 +439,7 @@ impl StreamResolver {
     fn cache_get(&self, id: &TrackId, now: u64) -> Option<ResolvedStream> {
         let mut cache = lock(&self.cache);
         match cache.get(id) {
-            Some(s) if s.is_fresh(now) => Some(s.clone()),
+            Some(e) if e.stream.is_fresh(now) => Some(e.stream.clone()),
             Some(_) => {
                 cache.remove(id);
                 None
@@ -409,15 +448,28 @@ impl StreamResolver {
         }
     }
 
-    /// Stores a URL and drops the entries that went stale meanwhile.
+    /// Stores a URL of unknown run and drops the entries that went stale meanwhile.
+    #[cfg(test)]
     fn cache_put(&self, id: TrackId, stream: ResolvedStream) {
-        let now = now_unix();
-        let mut cache = lock(&self.cache);
-        cache.retain(|_, s| s.is_fresh(now));
-        cache.insert(id, stream);
+        self.cache_put_run(id, stream, None);
     }
 
-    async fn run_batch(&self, ids: &[TrackId]) -> Vec<(TrackId, Result<ResolvedStream>)> {
+    fn cache_put_run(&self, id: TrackId, stream: ResolvedStream, run: Option<YtdlpRun>) {
+        let now = now_unix();
+        let mut cache = lock(&self.cache);
+        cache.retain(|_, e| e.stream.is_fresh(now));
+        cache.insert(id, CacheEntry { stream, run });
+    }
+
+    /// One pass over `ids` (at most [`BATCH_SIZE`]): the results, and for every id that
+    /// succeeded the kind of run that gave it.
+    async fn run_batch(
+        &self,
+        ids: &[TrackId],
+    ) -> (
+        Vec<(TrackId, Result<ResolvedStream>)>,
+        HashMap<TrackId, YtdlpRun>,
+    ) {
         // Ids go into yt-dlp's arguments; one that is not a plain id never gets there.
         if ids.iter().any(|id| !id.is_safe()) {
             let (safe, bad): (Vec<TrackId>, Vec<TrackId>) =
@@ -433,10 +485,13 @@ impl StreamResolver {
                     (id, Err(YtError::Unavailable(reason)))
                 })
                 .collect();
+            let mut runs = HashMap::new();
             if !safe.is_empty() {
-                out.extend(Box::pin(self.run_batch(&safe)).await);
+                let (rest, rest_runs) = Box::pin(self.run_batch(&safe)).await;
+                out.extend(rest);
+                runs = rest_runs;
             }
-            return out;
+            return (out, runs);
         }
         let started = Instant::now();
         let exe = self.current_exe();
@@ -453,6 +508,17 @@ impl StreamResolver {
         } else {
             self.run_signed(&exe, ids).await
         };
+        // With no cookies set, the "signed" run is anonymous too.
+        let first_run = if anon_first || !has_cookies {
+            YtdlpRun::Anonymous
+        } else {
+            YtdlpRun::Signed
+        };
+        let mut runs: HashMap<TrackId, YtdlpRun> = results
+            .iter()
+            .filter(|(_, r)| r.is_ok())
+            .map(|(id, _)| (id.clone(), first_run))
+            .collect();
         if has_cookies {
             let retry_ids: Vec<TrackId> = results
                 .iter()
@@ -464,12 +530,21 @@ impl StreamResolver {
                     retried = retry_ids.len(),
                     anon_first,
                     "yt-dlp failed, retrying {}",
-                    if anon_first { "with cookies" } else { "anonymously" }
+                    if anon_first {
+                        "with cookies"
+                    } else {
+                        "anonymously"
+                    }
                 );
                 let second = if anon_first {
                     self.run_signed(&exe, &retry_ids).await
                 } else {
                     self.run_plain(&exe, &retry_ids).await
+                };
+                let second_run = if anon_first {
+                    YtdlpRun::Signed
+                } else {
+                    YtdlpRun::Anonymous
                 };
                 let mut rescued = 0;
                 for (id, res) in second {
@@ -477,6 +552,7 @@ impl StreamResolver {
                         && let Some(slot) = results.iter_mut().find(|(rid, _)| *rid == id)
                     {
                         slot.1 = res;
+                        runs.insert(id, second_run);
                         rescued += 1;
                     }
                 }
@@ -505,11 +581,15 @@ impl StreamResolver {
             elapsed_ms = started.elapsed().as_millis() as u64,
             "yt-dlp batch resolved"
         );
-        results
+        (results, runs)
     }
 
     /// One yt-dlp run without cookies.
-    async fn run_plain(&self, exe: &ExeChoice, ids: &[TrackId]) -> Vec<(TrackId, Result<ResolvedStream>)> {
+    async fn run_plain(
+        &self,
+        exe: &ExeChoice,
+        ids: &[TrackId],
+    ) -> Vec<(TrackId, Result<ResolvedStream>)> {
         let out = self.run_ytdlp_with(&exe.path, ids, None).await;
         if let Some(f) = &out.failure {
             tracing::warn!("yt-dlp: {f}");
@@ -519,7 +599,11 @@ impl StreamResolver {
 
     /// One yt-dlp run with a copy of the cookies (none set: an anonymous run), handing the
     /// copy as yt-dlp left it to the cookie hook.
-    async fn run_signed(&self, exe: &ExeChoice, ids: &[TrackId]) -> Vec<(TrackId, Result<ResolvedStream>)> {
+    async fn run_signed(
+        &self,
+        exe: &ExeChoice,
+        ids: &[TrackId],
+    ) -> Vec<(TrackId, Result<ResolvedStream>)> {
         let cookies = match self.write_cookie_copy().await {
             Ok(c) => c,
             Err(e) => {
@@ -571,7 +655,12 @@ impl StreamResolver {
         Ok(Some(copy))
     }
 
-    async fn run_ytdlp_with(&self, exe: &Path, ids: &[TrackId], cookies: Option<&Path>) -> RunOutput {
+    async fn run_ytdlp_with(
+        &self,
+        exe: &Path,
+        ids: &[TrackId],
+        cookies: Option<&Path>,
+    ) -> RunOutput {
         if let Err(e) = tokio::fs::create_dir_all(&self.tmp_dir).await {
             return RunOutput::failed(trf!(
                 "couldn't create the temporary folder: {e}",
@@ -1170,7 +1259,7 @@ fn retry_anonymously(e: &YtError) -> bool {
     )
 }
 
-fn clone_result(r: &Result<ResolvedStream>) -> Result<ResolvedStream> {
+pub(crate) fn clone_result(r: &Result<ResolvedStream>) -> Result<ResolvedStream> {
     match r {
         Ok(s) => Ok(s.clone()),
         Err(e) => Err(clone_err(e)),
@@ -1483,8 +1572,12 @@ mod tests {
         let r = StreamResolver::new(dir.join("bundled.exe"), "deno.exe".into(), dir.join("tmp"));
         r.set_ytdlp_override(Some(updated.clone()));
         assert_eq!(r.ytdlp(), updated);
-        let f = std::fs::OpenOptions::new().write(true).open(&updated).unwrap();
-        f.set_modified(SystemTime::now() + Duration::from_secs(3600)).unwrap();
+        let f = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&updated)
+            .unwrap();
+        f.set_modified(SystemTime::now() + Duration::from_secs(3600))
+            .unwrap();
         drop(f);
         assert_eq!(r.ytdlp(), dir.join("bundled.exe"), "modified time changed");
         let _ = std::fs::remove_dir_all(dir);
@@ -1784,7 +1877,9 @@ exit /b 1";
         let (dir, script) = fake_ytdlp(&retry_script(RELOAD_ERR, anon));
         let r = StreamResolver::new(script, "deno.exe".into(), dir.join("tmp"));
         r.set_cookies(Some(".youtube.com	TRUE	/	TRUE	0	NAME	fake".into()));
-        r.resolve_one(&TrackId::new("dQw4w9WgXcQ")).await.unwrap_err();
+        r.resolve_one(&TrackId::new("dQw4w9WgXcQ"))
+            .await
+            .unwrap_err();
         assert_eq!(r.anon_until.load(Ordering::Relaxed), 0);
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -1795,7 +1890,8 @@ exit /b 1";
         let (dir, script) = fake_ytdlp(&retry_script(TYPE_BATCH, TYPE_BATCH));
         let r = StreamResolver::new(script, "deno.exe".into(), dir.join("tmp"));
         r.set_cookies(Some(".youtube.com	TRUE	/	TRUE	0	NAME	fake".into()));
-        r.anon_until.store(now_unix().saturating_sub(1), Ordering::Relaxed);
+        r.anon_until
+            .store(now_unix().saturating_sub(1), Ordering::Relaxed);
         r.resolve_one(&TrackId::new("dQw4w9WgXcQ")).await.ok();
         let calls = call_lines(&dir);
         assert!(calls[0].contains("--cookies"), "{calls:?}");
@@ -1904,6 +2000,153 @@ exit /b 1";
             .block_on(r.resolve_one(&TrackId::new("dQw4w9WgXcQ")))
             .unwrap_err();
         assert!(matches!(err, YtError::Tool(ref s) if s.contains("couldn't start")));
+    }
+
+    // `served_by` tests use `aaaaaaaaaaa`: the fixture URL of `dQw4w9WgXcQ` carries a fixed
+    // `expire` that is in the past by now, so it is never "fresh"; this one has none.
+    #[cfg(windows)]
+    const RELOAD_ERR_A: &str =
+        "echo ERROR: [youtube] aaaaaaaaaaa: The page needs to be reloaded. 1>&2";
+    #[cfg(windows)]
+    const COOKIES: &str = ".youtube.com\tTRUE\t/\tTRUE\t0\tNAME\tfake";
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn served_by_signed_success() {
+        let (dir, script) = fake_ytdlp(&retry_script(TYPE_BATCH, TYPE_BATCH));
+        let r = StreamResolver::new(script, "deno.exe".into(), dir.join("tmp"));
+        r.set_cookies(Some(COOKIES.into()));
+        let id = TrackId::new("aaaaaaaaaaa");
+        assert_eq!(r.served_by(&id), None, "nothing resolved yet");
+        r.resolve_one(&id).await.unwrap();
+        assert_eq!(r.served_by(&id), Some(YtdlpRun::Signed));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn served_by_signed_failure_rescued_anonymously() {
+        let (dir, script) = fake_ytdlp(&retry_script(RELOAD_ERR_A, TYPE_BATCH));
+        let r = StreamResolver::new(script, "deno.exe".into(), dir.join("tmp"));
+        r.set_cookies(Some(COOKIES.into()));
+        let id = TrackId::new("aaaaaaaaaaa");
+        r.resolve_one(&id).await.unwrap();
+        assert_eq!(r.served_by(&id), Some(YtdlpRun::Anonymous));
+        assert_eq!(call_lines(&dir).len(), 2);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn served_by_anonymous_first_window() {
+        let (dir, script) = fake_ytdlp(&retry_script(TYPE_BATCH, TYPE_BATCH));
+        let r = StreamResolver::new(script, "deno.exe".into(), dir.join("tmp"));
+        r.set_cookies(Some(COOKIES.into()));
+        r.anon_until.store(now_unix() + 600, Ordering::Relaxed);
+        let id = TrackId::new("aaaaaaaaaaa");
+        r.resolve_one(&id).await.unwrap();
+        assert_eq!(r.served_by(&id), Some(YtdlpRun::Anonymous));
+        assert!(!call_lines(&dir)[0].contains("--cookies"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn served_by_anonymous_first_rescued_with_cookies_is_signed() {
+        let anon = "echo ERROR: [youtube] aaaaaaaaaaa: Video unavailable 1>&2";
+        let (dir, script) = fake_ytdlp(&retry_script(TYPE_BATCH, anon));
+        let r = StreamResolver::new(script, "deno.exe".into(), dir.join("tmp"));
+        r.set_cookies(Some(COOKIES.into()));
+        r.anon_until.store(now_unix() + 600, Ordering::Relaxed);
+        let id = TrackId::new("aaaaaaaaaaa");
+        r.resolve_one(&id).await.unwrap();
+        assert_eq!(r.served_by(&id), Some(YtdlpRun::Signed));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn served_by_without_cookies_is_anonymous() {
+        let (dir, script) = fake_ytdlp(&retry_script(TYPE_BATCH, TYPE_BATCH));
+        let r = StreamResolver::new(script, "deno.exe".into(), dir.join("tmp"));
+        let id = TrackId::new("aaaaaaaaaaa");
+        r.resolve_one(&id).await.unwrap();
+        assert_eq!(r.served_by(&id), Some(YtdlpRun::Anonymous));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn served_by_is_per_id_in_a_mixed_batch() {
+        // dQw is served by the signed run; aaa fails there and is rescued anonymously.
+        // Checked on `run_batch` itself: the fixture URL of dQw is stale, so `resolve` would
+        // not keep its cache entry next to the other one.
+        let with = "findstr /c:\"dQw4w9WgXcQ\" \"%~dp0batch.jsonl\"\r\n\
+                    echo ERROR: [youtube] aaaaaaaaaaa: The page needs to be reloaded. 1>&2";
+        let (dir, script) = fake_ytdlp(&retry_script(with, TYPE_BATCH));
+        let r = StreamResolver::new(script, "deno.exe".into(), dir.join("tmp"));
+        r.set_cookies(Some(COOKIES.into()));
+        let a = TrackId::new("aaaaaaaaaaa");
+        let q = TrackId::new("dQw4w9WgXcQ");
+        let (res, runs) = r.run_batch(&[q.clone(), a.clone()]).await;
+        assert!(res.iter().all(|(_, r)| r.is_ok()));
+        assert_eq!(runs[&q], YtdlpRun::Signed);
+        assert_eq!(runs[&a], YtdlpRun::Anonymous);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn invalidate_and_clear_cache_forget_the_run() {
+        let (dir, script) = fake_ytdlp(&retry_script(TYPE_BATCH, TYPE_BATCH));
+        let r = StreamResolver::new(script, "deno.exe".into(), dir.join("tmp"));
+        r.set_cookies(Some(COOKIES.into()));
+        let id = TrackId::new("aaaaaaaaaaa");
+        r.resolve_one(&id).await.unwrap();
+        assert!(r.served_by(&id).is_some());
+        r.invalidate(&id);
+        assert_eq!(r.served_by(&id), None);
+        assert!(r.cached(&id).is_none());
+
+        r.resolve_one(&id).await.unwrap();
+        assert!(r.served_by(&id).is_some());
+        r.clear_cache();
+        assert_eq!(r.served_by(&id), None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_failed_id_has_no_run() {
+        let err = "echo ERROR: [youtube] aaaaaaaaaaa: Private video. Sign in 1>&2";
+        let (dir, script) = fake_ytdlp(&retry_script(err, err));
+        let r = StreamResolver::new(script, "deno.exe".into(), dir.join("tmp"));
+        r.set_cookies(Some(COOKIES.into()));
+        let id = TrackId::new("aaaaaaaaaaa");
+        assert!(r.resolve_one(&id).await.is_err());
+        assert_eq!(r.served_by(&id), None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_run_goes_with_its_cache_entry() {
+        let r = scratch_resolver();
+        let id = TrackId::new("aaaaaaaaaaa");
+        let signed = Some(YtdlpRun::Signed);
+        r.cache_put_run(id.clone(), stream(now_unix() + 3600), signed);
+        assert_eq!(r.served_by(&id), signed);
+        // A stale entry is dropped when looked up, and its run with it.
+        r.cache_put_run(id.clone(), stream(now_unix() + 60), signed);
+        assert!(r.cached(&id).is_none());
+        assert_eq!(r.served_by(&id), None);
+        // Another id's put prunes stale entries, runs included.
+        r.cache_put_run(id.clone(), stream(now_unix() + 60), signed);
+        r.cache_put(TrackId::new("bbbbbbbbbbb"), stream(now_unix() + 3600));
+        assert_eq!(r.served_by(&id), None);
+        // A put without a known run replaces the old record.
+        r.cache_put_run(id.clone(), stream(now_unix() + 3600), signed);
+        r.cache_put(id.clone(), stream(now_unix() + 3600));
+        assert_eq!(r.served_by(&id), None);
     }
 
     /// Live: `MIXTAPE_SIDECARS=<dir with yt-dlp/deno> cargo test -p mixtape-yt -- --ignored live_`.
