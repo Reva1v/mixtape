@@ -113,7 +113,18 @@ pub fn queue_item(item: &Value) -> Option<YtTrack> {
     if let Some(r) = item.get("playlistPanelVideoRenderer") {
         return parse::panel_track(r);
     }
-    let w = item.get("playlistPanelVideoWrapperRenderer")?;
+    let versions = wrapper_versions(item.get("playlistPanelVideoWrapperRenderer")?);
+    let pick = versions
+        .iter()
+        .position(|t| t.kind == VideoKind::Audio)
+        .unwrap_or(0);
+    let mut track = versions.get(pick)?.clone();
+    borrow_artist_links(&mut track, &versions);
+    Some(track)
+}
+
+/// Every version a wrapper row holds: the primary one first, then the counterparts.
+fn wrapper_versions(w: &Value) -> Vec<YtTrack> {
     let primary = w
         .get("primaryRenderer")
         .and_then(|p| p.get("playlistPanelVideoRenderer"));
@@ -122,17 +133,15 @@ pub fn queue_item(item: &Value) -> Option<YtTrack> {
         .and_then(Value::as_array)
         .into_iter()
         .flatten();
-    let versions: Vec<YtTrack> = primary
+    primary
         .into_iter()
         .chain(counterparts.filter_map(|c| find_first(c, "playlistPanelVideoRenderer")))
         .filter_map(parse::panel_track)
-        .collect();
-    let pick = versions
-        .iter()
-        .position(|t| t.kind == VideoKind::Audio)
-        .unwrap_or(0);
-    let mut track = versions.get(pick)?.clone();
-    // The audio side of a clip-first wrapper often has bare artist names; borrow the links.
+        .collect()
+}
+
+/// The audio side of a clip-first wrapper often has bare artist names; borrow the links.
+fn borrow_artist_links(track: &mut YtTrack, versions: &[YtTrack]) {
     if track.artists.iter().all(|a| a.id.is_none())
         && let Some(linked) = versions
             .iter()
@@ -140,7 +149,68 @@ pub fn queue_item(item: &Value) -> Option<YtTrack> {
     {
         track.artists = linked.artists.clone();
     }
-    Some(track)
+}
+
+/// What a `next` response says about its seed video: what kind of upload it is and, when it is
+/// a clip, the audio version (ATV) YouTube Music pairs with it in the queue panel.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SeedVersions {
+    /// `Unknown` when the seed is not in the panel or has no music video type.
+    pub seed_kind: VideoKind,
+    /// The paired audio version of a seed that is not itself audio; `None` for an audio seed,
+    /// an unpaired clip or a missing seed.
+    pub audio: Option<YtTrack>,
+}
+
+/// Finds the panel row of `seed` in a `next` response (a plain row, or a wrapper with the seed
+/// as its primary or a counterpart) and reads its kind and its audio counterpart.
+pub fn seed_versions(resp: &Value, seed: &TrackId) -> SeedVersions {
+    let missing = SeedVersions {
+        seed_kind: VideoKind::Unknown,
+        audio: None,
+    };
+    let Some(panel) = find_first(resp, "playlistPanelRenderer")
+        .or_else(|| find_first(resp, "playlistPanelContinuation"))
+    else {
+        return missing;
+    };
+    let items = panel
+        .get("contents")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    for item in items {
+        let versions = match item.get("playlistPanelVideoWrapperRenderer") {
+            Some(w) => wrapper_versions(w),
+            None => item
+                .get("playlistPanelVideoRenderer")
+                .and_then(parse::panel_track)
+                .into_iter()
+                .collect(),
+        };
+        let Some(me) = versions.iter().find(|t| &t.id == seed) else {
+            continue;
+        };
+        if me.kind == VideoKind::Audio {
+            return SeedVersions {
+                seed_kind: VideoKind::Audio,
+                audio: None,
+            };
+        }
+        let audio = versions
+            .iter()
+            .find(|t| t.kind == VideoKind::Audio && &t.id != seed)
+            .map(|a| {
+                let mut a = a.clone();
+                borrow_artist_links(&mut a, &versions);
+                a
+            });
+        return SeedVersions {
+            seed_kind: me.kind,
+            audio,
+        };
+    }
+    missing
 }
 
 /// Filter chips of the queue header. Actions such as "Сохранить" (save the queue) have no
@@ -210,6 +280,24 @@ impl InnerTube {
         page.playlist_id
             .get_or_insert_with(|| playlist_id.to_owned());
         Ok(page)
+    }
+
+    /// Kind of `seed` and its paired audio version: one `next` call with the same body as
+    /// [`InnerTube::radio`] (the panel's first row is the seed). A response with no queue panel
+    /// is an error, not «no audio version».
+    pub async fn seed_versions(&self, seed: &TrackId) -> Result<SeedVersions> {
+        let resp = self.call("next", radio_body(seed)).await?;
+        if parse_page(&resp).is_none() {
+            return Err(YtError::Unavailable(
+                tr(
+                    "No mix for this track",
+                    "Мікс для цього треку недоступний",
+                    "микс для этого трека недоступен",
+                )
+                .into(),
+            ));
+        }
+        Ok(seed_versions(&resp, seed))
     }
 
     /// Next page: `next` {playlistId, continuation} → `nextRadioContinuationData`. A response
@@ -404,6 +492,120 @@ mod tests {
         let b = playlist_body("RDTMAK5uy_x");
         assert_eq!(b["playlistId"], "RDTMAK5uy_x");
         assert!(b.get("videoId").is_none() && b.get("continuation").is_none());
+    }
+
+    const CLIP_ID: &str = "dQw4w9WgXcQ";
+    const AUDIO_ID: &str = "lYBUbBu4W08";
+
+    #[test]
+    fn seed_clip_with_an_audio_counterpart() {
+        let resp = fixture("next_clip_paired.json");
+        let v = seed_versions(&resp, &TrackId::new(CLIP_ID));
+        assert_eq!(v.seed_kind, VideoKind::Video);
+        let audio = v.audio.expect("the paired audio version");
+        assert_eq!(audio.id.as_str(), AUDIO_ID);
+        assert_eq!(audio.kind, VideoKind::Audio);
+        assert_eq!(audio.title, "Never Gonna Give You Up");
+        assert_eq!(audio.duration_ms, 214_000);
+        assert!(audio.album.is_some());
+        assert_eq!(audio.artists[0].name, "Rick Astley");
+        // The page parser still takes the audio side of that row for the queue.
+        let page = parse_page(&resp).unwrap();
+        assert_eq!(page.tracks[0].id.as_str(), AUDIO_ID);
+    }
+
+    #[test]
+    fn seed_clip_without_a_counterpart() {
+        let resp = fixture("next_clip_unpaired.json");
+        let v = seed_versions(&resp, &TrackId::new("aGCdLKXNF3w"));
+        assert_eq!(
+            v,
+            SeedVersions {
+                seed_kind: VideoKind::Video,
+                audio: None
+            }
+        );
+        // Other songs in the queue are not the seed's audio version.
+        assert!(parse_page(&resp).unwrap().tracks.len() >= 3);
+    }
+
+    #[test]
+    fn seed_that_is_the_audio_version() {
+        let resp = fixture("next_seed_is_audio.json");
+        let v = seed_versions(&resp, &TrackId::new(AUDIO_ID));
+        assert_eq!(
+            v,
+            SeedVersions {
+                seed_kind: VideoKind::Audio,
+                audio: None
+            }
+        );
+        // A plain audio row, no wrapper.
+        let v = seed_versions(&resp, &TrackId::new("TgHi0LxiPfg"));
+        assert_eq!(v.seed_kind, VideoKind::Audio);
+        assert_eq!(v.audio, None);
+    }
+
+    #[test]
+    fn seed_as_the_counterpart_of_an_audio_first_row() {
+        // The mix fixture lists the audio first and the clip as its counterpart: asking about
+        // the clip finds the audio version through the other side of the wrapper.
+        let resp = fixture("next_radio.json");
+        let v = seed_versions(&resp, &TrackId::new(CLIP_ID));
+        assert_eq!(v.seed_kind, VideoKind::Video);
+        let audio = v.audio.unwrap();
+        assert_eq!(audio.id.as_str(), AUDIO_ID);
+        assert_eq!(audio.artists[0].id.as_ref().map(|a| a.as_str()), Some("UCwZEU0wAwIyZb4x5G_KJp2w"));
+        // And a clip deeper in the queue, with its audio.
+        let v = seed_versions(&resp, &TrackId::new("Gs069dndIYk"));
+        assert_eq!(v.seed_kind, VideoKind::Video);
+        assert_eq!(v.audio.unwrap().id.as_str(), "OBM0DO8Xt1c");
+    }
+
+    #[test]
+    fn seed_missing_or_no_panel() {
+        let resp = fixture("next_clip_paired.json");
+        let v = seed_versions(&resp, &TrackId::new("zzzzzzzzzzz"));
+        assert_eq!(
+            v,
+            SeedVersions {
+                seed_kind: VideoKind::Unknown,
+                audio: None
+            }
+        );
+        assert_eq!(
+            seed_versions(&json!({"contents": {}}), &TrackId::new(CLIP_ID)).seed_kind,
+            VideoKind::Unknown
+        );
+        // An empty queue and a row without an id do not panic.
+        let empty = json!({"playlistPanelRenderer": {"playlistId": "RDAMVMx", "contents": [
+            {"playlistPanelVideoRenderer": {"title": {"runs": [{"text": "Видео недоступно"}]}}},
+            {"playlistPanelVideoWrapperRenderer": {}},
+            {"automixPreviewVideoRenderer": {}}
+        ]}});
+        assert_eq!(seed_versions(&empty, &TrackId::new(CLIP_ID)).audio, None);
+    }
+
+    #[test]
+    fn seed_clip_with_an_unknown_kind_counterpart() {
+        // A clip whose counterpart is another clip (UGC): no audio version.
+        let wrapper = json!({"playlistPanelRenderer": {"contents": [{
+            "playlistPanelVideoWrapperRenderer": {
+                "primaryRenderer": panel_video("aaaaaaaaaaa", "MUSIC_VIDEO_TYPE_OMV", None),
+                "counterpart": [{"counterpartRenderer": panel_video("bbbbbbbbbbb", "MUSIC_VIDEO_TYPE_UGC", None)}]}}]}});
+        let v = seed_versions(&wrapper, &TrackId::new("aaaaaaaaaaa"));
+        assert_eq!((v.seed_kind, v.audio), (VideoKind::Video, None));
+        // A seed with no musicVideoType at all.
+        let mut bare = panel_video("ccccccccccc", "MUSIC_VIDEO_TYPE_OMV", None);
+        bare["playlistPanelVideoRenderer"]["navigationEndpoint"]["watchEndpoint"]
+            .as_object_mut()
+            .unwrap()
+            .remove("watchEndpointMusicSupportedConfigs");
+        let resp = json!({"playlistPanelRenderer": {"contents": [bare]}});
+        assert_eq!(
+            seed_versions(&resp, &TrackId::new("ccccccccccc")).seed_kind,
+            VideoKind::Unknown
+        );
     }
 
     #[test]

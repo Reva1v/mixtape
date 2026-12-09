@@ -107,17 +107,40 @@ fn job_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Job> {
     })
 }
 
+/// The job source of an explicit user download. It is the only one that clears a «Remove from
+/// library» tombstone; every passive source (`liked`, `playlist`, `album`, `artist`, `url`,
+/// `sync`, autosave) respects it.
+pub const MANUAL_SOURCE: &str = "manual";
+
 /// Queues a download of `track_id`. Does nothing (returns `None`) when the track is
-/// already `downloaded` or has an active job. A previous failed job for the track is
-/// revived instead of adding a second row, so the failed list does not keep stale
-/// entries. The track must exist in `tracks`.
+/// already `downloaded` or has an active job, or when it was removed from the library (a
+/// tombstone) and `source` is not `manual`; `manual` deletes the tombstone first. A previous
+/// failed job for the track is revived instead of adding a second row, so the failed list does
+/// not keep stale entries. The track must exist in `tracks`.
 pub fn enqueue(conn: &Connection, track_id: &TrackId, source: &str) -> Result<Option<i64>> {
+    enqueue_inner(conn, track_id, source, false)
+}
+
+/// Queues a download that replaces the file of a `downloaded` track (the audio version of a
+/// clip's file). Skips a tombstoned track and one with an active job; the old file stays
+/// until the new one is committed.
+pub fn enqueue_replace(conn: &Connection, track_id: &TrackId, source: &str) -> Result<Option<i64>> {
+    enqueue_inner(conn, track_id, source, true)
+}
+
+fn enqueue_inner(conn: &Connection, track_id: &TrackId, source: &str, replace: bool) -> Result<Option<i64>> {
     let id = track_id.as_str();
+    if crate::removal::is_removed(conn, track_id)? {
+        if replace || source != MANUAL_SOURCE {
+            return Ok(None);
+        }
+        crate::removal::clear(conn, std::slice::from_ref(track_id))?;
+    }
     let blocked: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM tracks WHERE id = ?1 AND state = 'downloaded')
+        "SELECT (NOT ?2 AND EXISTS(SELECT 1 FROM tracks WHERE id = ?1 AND state = 'downloaded'))
              OR EXISTS(SELECT 1 FROM download_jobs
                        WHERE track_id = ?1 AND status IN ('queued', 'running', 'paused'))",
-        [id],
+        params![id, replace],
         |r| r.get(0),
     )?;
     if blocked {
