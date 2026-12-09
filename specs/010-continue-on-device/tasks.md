@@ -77,7 +77,7 @@ Crates `mixtape-sync`, `mixtape-player`, `mixtape-library` only.
 
 Starts after T020. Paths are relative to `../mixtape-android`.
 
-- [ ] T041 [US1] `src-tauri/Cargo.toml`: all eight `mixtape-*` git lines → the T020 tag; `cargo test` in `src-tauri` green
+- [x] T041 [US1] `src-tauri/Cargo.toml`: all eight `mixtape-*` git lines → the T020 tag; `cargo test` in `src-tauri` green
 - [ ] T042 [US1] Pure lifecycle in new `src-tauri/src/carry.rs`: `fn want_link(visible, playing, stopped_in_background_for: Option<Duration>, on_wifi) -> bool` (visible or playing or stopped < 10 min, and on Wi-Fi) and reconnect backoff (5 s doubling to 60 s, reset on success); tests for every input combination, the 10 min edge, Wi-Fi lost while playing, backoff sequence
 - [ ] T043 [US1] Live link runner in `src-tauri/src/carry.rs`: when `want_link`, find the PC through `peer.rs` (`addresses`, key reveal/hide around the handshake only), `peer::watch`, `carry::drive`; close when no longer wanted; independent of the 15-minute exchange; `peer.rs` exposes what `carry.rs` needs (`pub(crate)`), nothing else changes there
 - [ ] T044 [US1] `impl carry::Host` for the phone: `state()` from the player (`events.rs` snapshot path) + metadata; `take_over()` as on the PC (stubs, `restore_snapshot(s, true)`, works with the app in background while `PlaybackService` runs); `heard()` → remember, emit `carry:status`, hint re-evaluation
