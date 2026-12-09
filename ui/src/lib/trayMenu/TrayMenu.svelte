@@ -11,6 +11,8 @@
   import type { TrackChanged } from "$lib/ipc/bindings/TrackChanged";
   import type { TrayAction } from "$lib/ipc/bindings/TrayAction";
   import type { TrayMenuSnapshot } from "$lib/ipc/bindings/TrayMenuSnapshot";
+  import type { WithCarry } from "$lib/ipc/carry";
+  import { button as carryButton } from "$lib/stores/carryView";
   import { strings } from "./strings";
   import Logo from "../../assets/logo.svg?raw";
   import IconPlay from "~icons/solar/play-bold";
@@ -23,11 +25,12 @@
   import IconShow from "~icons/solar/window-frame-linear";
   import IconHide from "~icons/solar/minimize-square-minimalistic-linear";
   import IconMini from "~icons/solar/pip-2-linear";
+  import IconPhone from "~icons/solar/smartphone-linear";
   import IconSettings from "~icons/solar/settings-linear";
   import IconQuit from "~icons/solar/power-linear";
   import IconCheck from "~icons/solar/unread-linear";
 
-  let snap = $state<TrayMenuSnapshot>({ lang: "en", track: null, playing: false, windowShown: false, mini: false });
+  let snap = $state<WithCarry<TrayMenuSnapshot>>({ lang: "en", track: null, playing: false, windowShown: false, mini: false });
   /** The card is shown (and its entrance plays). */
   let open = $state(false);
   let card = $state<HTMLDivElement>();
@@ -35,6 +38,7 @@
 
   const t = $derived(strings(snap.lang));
   const track = $derived(snap.track);
+  const carry = $derived(carryButton(snap.carry, !snap.track, t.carry));
   const artists = $derived(track?.artists.map((a) => a.name).join(", ") ?? "");
   const COVER = 44;
   const cover = $derived(coverUrl(track?.coverKey, COVER * (window.devicePixelRatio || 1) <= 72 ? 64 : 300));
@@ -43,7 +47,7 @@
   let shown = false;
   let unlisten: UnlistenFn[] = [];
 
-  function apply(s: TrayMenuSnapshot) {
+  function apply(s: WithCarry<TrayMenuSnapshot>) {
     if (s.track?.coverKey !== snap.track?.coverKey) coverFailed = false;
     snap = s;
   }
@@ -52,7 +56,7 @@
     if (opening || shown) return;
     opening = true;
     try {
-      apply(await invoke<TrayMenuSnapshot>("tray_menu_snapshot"));
+      apply(await invoke<WithCarry<TrayMenuSnapshot>>("tray_menu_snapshot"));
       await tick();
       const r = card!.getBoundingClientRect();
       await listen();
@@ -88,7 +92,7 @@
   }
 
   async function refresh() {
-    const s = await invoke<TrayMenuSnapshot>("tray_menu_snapshot").catch(() => null);
+    const s = await invoke<WithCarry<TrayMenuSnapshot>>("tray_menu_snapshot").catch(() => null);
     if (s && shown) apply(s);
   }
 
@@ -113,7 +117,7 @@
     setTimeout(run, 120);
   }
 
-  function act(action: TrayAction) {
+  function act(action: TrayAction | "continue") {
     dismiss();
     void invoke("tray_menu_action", { action }).catch((e) => console.error("tray menu", e));
   }
@@ -301,6 +305,23 @@
         {#if snap.mini}<IconCheck class="size-4 shrink-0 text-ink" />{/if}
       </button>
     </div>
+    {#if carry.visible}
+      <div data-row>
+        <button
+          type="button"
+          role="menuitem"
+          aria-disabled={carry.disabled}
+          class="{item} {carry.disabled ? 'opacity-50' : ''}"
+          onclick={() => !carry.disabled && act("continue")}
+        >
+          <IconPhone class="size-4 shrink-0 text-ink-2" />
+          <span class="min-w-0 flex-1">
+            <span class="block truncate">{carry.label}</span>
+            {#if carry.disabled && carry.reason}<span class="block truncate text-[11px] text-ink-3">{carry.reason}</span>{/if}
+          </span>
+        </button>
+      </div>
+    {/if}
     <div data-row>
       <button type="button" role="menuitem" class={item} onclick={() => act("settings")}>
         <IconSettings class="size-4 shrink-0 text-ink-2" />

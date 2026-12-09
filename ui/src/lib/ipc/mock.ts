@@ -19,6 +19,7 @@ import type { HomeShelf } from "./bindings/HomeShelf";
 import type { Lang } from "./bindings/Lang";
 import type { ListeningStats } from "./bindings/ListeningStats";
 import type { PairStart, PeerStatus } from "./peer";
+import type { CarryHint, CarryStatus } from "./carry";
 import type { Lyrics } from "./bindings/Lyrics";
 import type { PlaybackState } from "./bindings/PlaybackState";
 import type { SleepRequest } from "./bindings/SleepRequest";
@@ -493,6 +494,33 @@ function setPeer(next: Partial<PeerStatus>): PeerStatus {
   return peer;
 }
 
+// ---- Continue on phone (carry) ----
+// `carry=ready|off|outdated|hint|none`: a paired phone that is reachable / not reachable / outdated,
+// ready with the hint «Played on the phone — continue?», or no pairing. Default follows `peer=paired`.
+
+const carryMode = params.get("carry") ?? (params.get("peer") === "paired" ? "ready" : "none");
+let carryState: CarryStatus = {
+  paired: carryMode !== "none",
+  peerName: carryMode === "none" ? null : "Pixel 8",
+  reachable: carryMode !== "off" && carryMode !== "none",
+  peerOutdated: carryMode === "outdated",
+  sending: false,
+};
+let carryHint: CarryHint | null =
+  carryMode === "hint"
+    ? { stamp: 1, peerName: "Pixel 8", title: "Neon Harbour", coverKey: "demo-hint", positionMs: 83_000 }
+    : null;
+
+function carrySend(): void {
+  carryState = { ...carryState, sending: true };
+  void emit("carry:status", carryState);
+  setTimeout(() => {
+    carryState = { ...carryState, sending: false };
+    void emit("carry:status", carryState);
+    void emit("carry:result", { ok: true });
+  }, 1200);
+}
+
 // ---- Library views ----
 
 const views = new Map<number, unknown[]>();
@@ -677,6 +705,18 @@ mockIPC(
         return demoStats(a.period as string, (a.device as string | null) ?? undefined);
       case "peer_status":
         return peer;
+      case "carry_status":
+        return carryState;
+      case "carry_hint":
+        return carryHint;
+      case "carry_send":
+        carrySend();
+        return null;
+      case "carry_accept_hint":
+      case "carry_dismiss_hint":
+        carryHint = null;
+        void emit("carry:hint", null);
+        return null;
       case "recent_searches":
         return recent;
       case "recent_add":
