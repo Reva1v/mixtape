@@ -1,6 +1,8 @@
 // Shared layout state: the main scroll container (virtual lists measure against it),
 // side panels, and requests to focus the search field.
 
+import { isNarrow } from "./narrow";
+
 class Layout {
   scrollEl = $state<HTMLElement | undefined>();
   drawer = $state<"queue" | null>(null);
@@ -18,6 +20,13 @@ class Layout {
   mini = $state(false);
   /** Header tint of the current page (an artist's picture); `null` follows the track. */
   pageGlow = $state<string | null>(null);
+  /** Width of the content area (`<main>`), 0 until measured. */
+  mainWidth = $state(0);
+
+  /** The content area is narrow (the queue is open in the island or a small window). */
+  get narrow() {
+    return isNarrow(this.mainWidth);
+  }
 
   get fullscreen() {
     return this.#fullscreen;

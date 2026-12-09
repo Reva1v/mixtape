@@ -205,7 +205,9 @@
 
         <main
           bind:this={layout.scrollEl}
+          bind:clientWidth={layout.mainWidth}
           class="relative h-full overflow-x-hidden overflow-y-auto {embedded ? 'in-island-main' : ''}"
+          data-narrow={layout.narrow ? "" : undefined}
           data-history={embedded && (router.canBack || router.canForward) ? "" : undefined}
         >
           {#key screenKey}

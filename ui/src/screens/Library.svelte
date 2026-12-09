@@ -140,7 +140,7 @@
 
 <div class="pb-10">
   <div class="px-8 pt-10 pb-3">
-    <div class="page-head flex items-end justify-between gap-4">
+    <div class="page-head flex flex-wrap items-end justify-between gap-x-4 gap-y-3">
       <h1 class="text-[28px] font-bold tracking-tight">{t.nav.library}</h1>
       {#if rows && rows.count > 0 && (kind === "tracks" || kind === "liked")}
         <div class="flex items-center gap-2">
@@ -162,8 +162,9 @@
         </div>
       {/if}
     </div>
-    <div class="mt-4 flex items-center justify-between gap-4">
-      <div class="flex gap-1.5" role="tablist">
+    <!-- Narrow: the tabs wrap and the filter takes its own full-width line. -->
+    <div class="mt-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
+      <div class="flex flex-wrap gap-1.5" role="tablist">
         {#each tabs as x (x.id)}
           <button
             type="button"
@@ -177,9 +178,9 @@
           </button>
         {/each}
       </div>
-      <div class="flex items-center gap-3 text-[12.5px] text-ink-3">
+      <div class="flex items-center gap-3 text-[12.5px] text-ink-3 narrow:w-full">
         <label
-          class="flex h-8 w-56 items-center gap-2 rounded-md bg-fill-1 px-2.5 ring-1 ring-line transition-colors focus-within:bg-fill-2 focus-within:ring-white/15"
+          class="flex h-8 w-56 items-center narrow:w-auto narrow:flex-1 gap-2 rounded-md bg-fill-1 px-2.5 ring-1 ring-line transition-colors focus-within:bg-fill-2 focus-within:ring-white/15"
         >
           <IconFind class="size-3.5 shrink-0" />
           <input

@@ -45,7 +45,7 @@
   aria-label={label}
   aria-haspopup="menu"
   aria-expanded={open}
-  class="flex h-8 cursor-pointer items-center gap-1.5 rounded-md bg-fill-1 pr-2 pl-2.5 text-[12.5px] text-ink-2 ring-1 ring-line transition-colors hover:bg-fill-2 hover:text-ink
+  class="flex h-8 cursor-pointer items-center gap-1.5 rounded-md whitespace-nowrap bg-fill-1 pr-2 pl-2.5 text-[12.5px] text-ink-2 ring-1 ring-line transition-colors hover:bg-fill-2 hover:text-ink
     {open ? 'bg-fill-2 text-ink' : ''} {cls}"
   onclick={show}
 >

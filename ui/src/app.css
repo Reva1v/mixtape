@@ -2,6 +2,9 @@
 @import "@fontsource-variable/inter";
 @import "./theme.css";
 
+/* Pages inside a narrow content area (`<main data-narrow>`, see lib/stores/narrow.ts). */
+@custom-variant narrow (&:where([data-narrow] *));
+
 /* Registered so the artwork glow can be animated between tracks. */
 @property --vx {
   syntax: "<percentage>";

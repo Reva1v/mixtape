@@ -42,9 +42,10 @@
   <div
     role="row"
     tabindex="-1"
-    class="group grid h-[52px] cursor-pointer grid-cols-[36px_minmax(0,1.6fr)_minmax(0,1fr)_32px_56px_32px] items-center gap-3 rounded-md px-3
+    class="row group grid h-[52px] cursor-pointer grid-cols-[36px_minmax(0,1.6fr)_minmax(0,1fr)_32px_56px_32px] items-center gap-3 rounded-md px-3
       transition-colors duration-100 hover:bg-fill-2 {current ? 'bg-fill-1' : ''}"
     class:no-album={!showAlbum}
+    class:has-note={!!note}
     onclick={(e) => !(e.target as HTMLElement).closest("button, a") && (current ? player.toggle() : onplay())}
     onkeydown={(e) => e.key === "Enter" && e.target === e.currentTarget && (current ? player.toggle() : onplay())}
     oncontextmenu={openMenu}
@@ -124,7 +125,12 @@
 {/if}
 
 <style>
-  .no-album {
+  .no-album,
+  /* A narrow content area (the queue beside it) has no room for the album column; a note stays. */
+  :global([data-narrow]) .row:not(.has-note) {
     grid-template-columns: 36px minmax(0, 1fr) 0 32px 56px 32px;
+  }
+  :global([data-narrow]) .row:not(.has-note) .album {
+    visibility: hidden;
   }
 </style>

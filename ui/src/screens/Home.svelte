@@ -307,7 +307,8 @@
       {/if}
     </EmptyState>
   {:else if page}
-    <div class="mb-12 grid grid-cols-3 gap-x-3 gap-y-2.5 px-8">
+    <!-- Narrow: two columns; a lone last tile takes the whole row. -->
+    <div class="mb-12 grid grid-cols-3 gap-x-3 gap-y-2.5 px-8 narrow:grid-cols-2 narrow:[&>:last-child:nth-child(odd)]:col-span-2">
       <button
         type="button"
         class="group flex h-14 min-w-0 items-center gap-3.5 overflow-hidden rounded-[5px] bg-white/[0.055] pr-3 text-left transition-colors hover:bg-white/[0.09]"
@@ -316,7 +317,7 @@
         <div class="grid size-14 shrink-0 place-items-center bg-white/[0.06]"><IconHeart class="size-6" /></div>
         <div class="min-w-0">
           <div class="truncate text-[14px] font-medium">{t.library.liked}</div>
-          <div class="text-[12.5px] text-ink-3">{t.count.tracks(page.likedCount)}</div>
+          <div class="truncate text-[12.5px] text-ink-3">{t.count.tracks(page.likedCount)}</div>
         </div>
       </button>
       {#each picks as tr, i (tr.id)}

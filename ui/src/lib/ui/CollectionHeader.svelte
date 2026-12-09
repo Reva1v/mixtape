@@ -5,6 +5,7 @@
   import PauseGlyph from "./PauseGlyph.svelte";
   import PlayGlyph from "./PlayGlyph.svelte";
   import { player } from "$lib/stores/player.svelte";
+  import { layout } from "$lib/stores/layout.svelte";
   import IconShuffle from "~icons/solar/shuffle-linear";
   import IconMix from "~icons/solar/radio-minimalistic-linear";
   import { t } from "$lib/i18n";
@@ -37,15 +38,19 @@
   ></div>
   <div class="pointer-events-none absolute inset-x-0 bottom-0 h-24 bg-gradient-to-b from-transparent to-panel"></div>
 
-  <div class="relative flex items-end gap-7">
-    <Cover {coverKey} size={208} rounded={round ? "full" : "lg"} class="shadow-[0_24px_60px_-20px_rgb(0_0_0/0.8)]" />
-    <div class="min-w-0 pb-1">
-      <div class="text-[12px] font-semibold tracking-wider text-ink-2 uppercase">{kind}</div>
-      <h1 class="mt-1 line-clamp-2 text-[40px] leading-[1.1] font-extrabold tracking-tight">{title}</h1>
-      {#if meta}
-        <div class="mt-3 flex flex-wrap items-center gap-x-1.5 text-[13px] text-ink-2">{@render meta()}</div>
-      {/if}
-      <div class="mt-5 flex items-center gap-2.5">
+  <!-- Narrow (the queue beside the page): a smaller cover and title, the buttons on their own row
+       under both (the text column dissolves into the grid). -->
+  <div class="relative flex items-end gap-7 narrow:grid narrow:grid-cols-[128px_minmax(0,1fr)] narrow:gap-x-5 narrow:gap-y-0">
+    <Cover {coverKey} size={layout.narrow ? 128 : 208} rounded={round ? "full" : "lg"} class="shadow-[0_24px_60px_-20px_rgb(0_0_0/0.8)]" />
+    <div class="min-w-0 pb-1 narrow:contents">
+      <div class="min-w-0 narrow:pb-1">
+        <div class="text-[12px] font-semibold tracking-wider text-ink-2 uppercase">{kind}</div>
+        <h1 class="mt-1 line-clamp-2 text-[40px] leading-[1.1] font-extrabold tracking-tight wrap-break-word narrow:text-[26px]">{title}</h1>
+        {#if meta}
+          <div class="mt-3 flex flex-wrap items-center gap-x-1.5 text-[13px] text-ink-2">{@render meta()}</div>
+        {/if}
+      </div>
+      <div class="mt-5 flex flex-wrap items-center gap-2.5 narrow:col-span-2">
         {#if onplay}
           <button
             type="button"

@@ -118,17 +118,18 @@
 </script>
 
 {#snippet row(title: string, hint: string, control: Snippet, Icon?: Component)}
-  <div class="flex items-center gap-6 px-5 py-4">
+  <div class="flex flex-wrap items-center gap-x-6 gap-y-3 px-5 py-4">
     {#if Icon}
       <div class="-mr-2 grid size-9 shrink-0 place-items-center rounded-[9px] bg-white/[0.06] text-ink-2">
         <Icon class="size-[19px]" />
       </div>
     {/if}
-    <div class="min-w-0 flex-1">
+    <!-- Narrow: the text keeps at least ~200 px, a wider control moves to its own line, right-aligned. -->
+    <div class="min-w-0 flex-1 narrow:basis-[200px]">
       <div class="text-[14.5px] font-medium">{title}</div>
-      <div class="mt-0.5 text-[13px] leading-snug text-ink-3">{hint}</div>
+      <div class="mt-0.5 text-[13px] leading-snug wrap-anywhere text-ink-3">{hint}</div>
     </div>
-    {@render control()}
+    <div class="ml-auto shrink-0">{@render control()}</div>
   </div>
 {/snippet}
 
@@ -137,7 +138,7 @@
 
   <section class="mb-8">
     <h2 class="mb-3 text-[13px] font-semibold tracking-wide text-ink-3 uppercase">{t.settings.account.title}</h2>
-    <div class="flex items-center gap-4 rounded-lg bg-white/[0.04] px-5 py-4">
+    <div class="flex flex-wrap items-center gap-x-4 gap-y-3 rounded-lg bg-white/[0.04] px-5 py-4">
       {#if account.connected}
         {@const avatar = coverUrl(account.avatar, 64)}
         <div class="grid size-[40px] shrink-0 place-items-center overflow-hidden rounded-full bg-fill-3 text-[15px] font-semibold">
@@ -153,22 +154,25 @@
             {account.lastSyncAt ? t.settings.account.lastSync(syncedAt(account.lastSyncAt)) : t.settings.account.neverSynced}
           </div>
         </div>
-        <button
-          type="button"
-          class="h-9 shrink-0 rounded-full px-4 text-[13px] font-medium text-ink-2 transition-colors hover:bg-fill-2 hover:text-ink"
-          onclick={disconnect}
-        >
-          {t.settings.account.disconnect}
-        </button>
-        <button
-          type="button"
-          class="h-9 shrink-0 rounded-full bg-fill-2 px-4 text-[13px] font-medium text-ink transition-colors hover:bg-fill-3"
-          onclick={() => router.go({ name: "downloads" })}
-        >
-          {t.settings.account.sync}
-        </button>
+        <!-- Narrow: the buttons go under the name, lined up with it (40 px avatar + 16 px gap). -->
+        <div class="flex shrink-0 items-center gap-2 narrow:basis-full narrow:pl-14">
+          <button
+            type="button"
+            class="h-9 shrink-0 rounded-full px-4 text-[13px] font-medium text-ink-2 transition-colors hover:bg-fill-2 hover:text-ink narrow:-ml-4"
+            onclick={disconnect}
+          >
+            {t.settings.account.disconnect}
+          </button>
+          <button
+            type="button"
+            class="h-9 shrink-0 rounded-full bg-fill-2 px-4 text-[13px] font-medium text-ink transition-colors hover:bg-fill-3"
+            onclick={() => router.go({ name: "downloads" })}
+          >
+            {t.settings.account.sync}
+          </button>
+        </div>
       {:else}
-        <div class="min-w-0 flex-1">
+        <div class="min-w-0 flex-1 narrow:basis-[200px]">
           <div class="text-[14.5px] font-medium">{t.settings.account.notConnected}</div>
           <div class="mt-0.5 text-[13px] leading-snug text-ink-3">
             {t.settings.account.notConnectedHint}
@@ -176,7 +180,7 @@
         </div>
         <button
           type="button"
-          class="h-9 shrink-0 rounded-full bg-ink px-4 text-[13px] font-semibold text-black transition-[background-color] hover:bg-[#dcdcdc]"
+          class="ml-auto h-9 shrink-0 rounded-full bg-ink px-4 text-[13px] font-semibold text-black transition-[background-color] hover:bg-[#dcdcdc]"
           onclick={() => (downloads.connectOpen = true)}
         >
           {t.settings.account.connect}
@@ -199,7 +203,7 @@
             <div class="mt-0.5 text-[13px] leading-snug text-ink-3">{t.transition.subtitle}</div>
           </div>
         </div>
-        <div class="mt-4 grid grid-cols-3 gap-2" role="radiogroup" aria-label={t.transition.title}>
+        <div class="mt-4 grid grid-cols-3 gap-2 narrow:grid-cols-1" role="radiogroup" aria-label={t.transition.title}>
           {#each TRANSITIONS as m (m)}
             {@const Icon = TRANSITION_ICONS[m]}
             {@const on = transition === m}
@@ -207,18 +211,21 @@
               type="button"
               role="radio"
               aria-checked={on}
-              class="flex flex-col items-start gap-2 rounded-[10px] p-3 text-left ring-1 transition-colors
+              class="flex flex-col items-start gap-2 rounded-[10px] p-3 text-left ring-1 transition-colors narrow:flex-row narrow:gap-3
                 {on ? 'bg-white/[0.08] ring-ink/70' : 'bg-white/[0.02] ring-line hover:bg-white/[0.05]'}"
               onclick={() => setTransition(m)}
             >
-              <Icon class="size-[19px] {on ? 'text-ink' : 'text-ink-3'}" />
-              <span class="flex items-center gap-1.5 text-[13.5px] font-medium {on ? 'text-ink' : 'text-ink-2'}">
-                {t.transition[m]}
-                {#if m === "smart"}
-                  <span class="rounded-full bg-white/[0.08] px-1.5 py-px text-[10.5px] font-semibold tracking-wide text-ink-3 uppercase">{t.transition.beta}</span>
-                {/if}
+              <Icon class="size-[19px] shrink-0 {on ? 'text-ink' : 'text-ink-3'}" />
+              <!-- Narrow: one column of cards, the icon beside the text. -->
+              <span class="flex flex-col gap-2 narrow:gap-0.5">
+                <span class="flex items-center gap-1.5 text-[13.5px] font-medium {on ? 'text-ink' : 'text-ink-2'}">
+                  {t.transition[m]}
+                  {#if m === "smart"}
+                    <span class="rounded-full bg-white/[0.08] px-1.5 py-px text-[10.5px] font-semibold tracking-wide text-ink-3 uppercase">{t.transition.beta}</span>
+                  {/if}
+                </span>
+                <span class="text-[12px] leading-snug text-ink-3">{t.transition[`${m}Desc`]}</span>
               </span>
-              <span class="text-[12px] leading-snug text-ink-3">{t.transition[`${m}Desc`]}</span>
             </button>
           {/each}
         </div>
