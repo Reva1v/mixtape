@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use rtrb::{Consumer, Producer, RingBuffer};
 
+use crate::gain::volume_curve;
 use crate::pipeline::FADE_MS;
 use crate::{Error, Result};
 
@@ -35,13 +36,31 @@ pub(crate) struct Shared {
     pub underruns: AtomicU64,
     /// Set by the error callback: the stream must be rebuilt.
     pub failed: AtomicBool,
+    /// Sleep fader goal, 0…1, as `f32` bits. Separate from `volume`: the user's setting is
+    /// never touched by a fade.
+    pub fade_target: AtomicU32,
+    /// Frames the fader takes to reach `fade_target`; 0 jumps there.
+    pub fade_frames: AtomicU32,
+    /// Bumped (Release) after `fade_target` and `fade_frames` are written; the callback starts
+    /// a new ramp whenever it differs from the one it last saw.
+    pub fade_gen: AtomicU32,
 }
 
 impl Shared {
     pub fn new(volume: f32) -> Arc<Self> {
         let s = Self::default();
         s.volume.store(volume.to_bits(), Ordering::Relaxed);
+        s.fade_target.store(1.0f32.to_bits(), Ordering::Relaxed);
         Arc::new(s)
+    }
+
+    /// Asks the callback to move the sleep fader to `target` (0…1) over `frames` output frames
+    /// (0 = at once). Called by the engine thread only.
+    pub fn set_fader(&self, target: f32, frames: u32) {
+        self.fade_target
+            .store(target.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        self.fade_frames.store(frames, Ordering::Relaxed);
+        self.fade_gen.fetch_add(1, Ordering::Release);
     }
 }
 
@@ -59,6 +78,13 @@ pub(crate) struct Renderer {
     /// Frames left in a flush fade-out.
     flush_left: u32,
     fade_frames: u32,
+    /// Sleep fader, 0…1 (the gain is `volume_curve(fader)`), moved linearly.
+    fader: f32,
+    fader_goal: f32,
+    fader_step: f32,
+    /// Frames left in the current fader ramp.
+    fader_left: u32,
+    fader_gen: u32,
 }
 
 impl Renderer {
@@ -77,10 +103,55 @@ impl Renderer {
             flush_seen,
             flush_left: 0,
             fade_frames,
+            fader: 1.0,
+            fader_goal: 1.0,
+            fader_step: 0.0,
+            fader_left: 0,
+            fader_gen: 0,
+        }
+    }
+
+    /// Picks up a new fader request, if the engine made one since the last callback.
+    fn poll_fader(&mut self) {
+        let generation = self.shared.fade_gen.load(Ordering::Acquire);
+        if generation == self.fader_gen {
+            return;
+        }
+        self.fader_gen = generation;
+        let goal =
+            f32::from_bits(self.shared.fade_target.load(Ordering::Relaxed)).clamp(0.0, 1.0);
+        let frames = self.shared.fade_frames.load(Ordering::Relaxed);
+        self.fader_goal = goal;
+        if frames == 0 {
+            self.fader = goal;
+            self.fader_left = 0;
+            self.fader_step = 0.0;
+        } else {
+            self.fader_left = frames;
+            self.fader_step = (goal - self.fader) / frames as f32;
+        }
+    }
+
+    /// Advances the fader by one played frame and returns its gain.
+    #[inline]
+    fn fader_gain(&mut self) -> f32 {
+        if self.fader_left > 0 {
+            self.fader_left -= 1;
+            self.fader = if self.fader_left == 0 {
+                self.fader_goal
+            } else {
+                self.fader + self.fader_step
+            };
+        }
+        if self.fader >= 1.0 {
+            1.0
+        } else {
+            volume_curve(self.fader)
         }
     }
 
     pub fn render(&mut self, data: &mut [f32]) {
+        self.poll_fader();
         let flush = self.shared.flush.load(Ordering::Acquire);
         if flush != self.flush_seen && self.flush_left == 0 {
             self.flush_seen = flush;
@@ -133,7 +204,7 @@ impl Renderer {
                 (self.level + self.step).min(1.0)
             };
             self.volume += volume_step;
-            let g = self.level * self.volume * ramp;
+            let g = self.level * self.volume * ramp * self.fader_gain();
             write_frame(frame, l * g, r * g);
         }
         self.volume = target_volume;
@@ -383,5 +454,126 @@ mod tests {
         assert_eq!(shared.flushed.load(Ordering::Acquire), 1);
         assert_eq!(shared.consumed.load(Ordering::Relaxed), 100);
         assert_eq!(out[20..], [0.0; 20]);
+    }
+
+    /// A renderer over `frames` frames of constant 1.0 (both channels).
+    fn constant(frames: usize) -> (Renderer, Arc<Shared>) {
+        let (mut tx, rx) = RingBuffer::new(8192);
+        for _ in 0..frames * 2 {
+            tx.push(1.0).unwrap();
+        }
+        let shared = Shared::new(1.0);
+        (Renderer::new(rx, shared.clone(), 2, 1000), shared)
+    }
+
+    fn left(out: &[f32]) -> Vec<f32> {
+        out.iter().step_by(2).copied().collect()
+    }
+
+    #[test]
+    fn fader_reaches_zero_after_exactly_the_asked_frames() {
+        let (mut r, shared) = constant(300);
+        shared.set_fader(0.0, 100);
+        let mut out = [9.0f32; 400];
+        r.render(&mut out);
+        let l = left(&out);
+        assert!(l[0] > 0.9, "starts near full: {}", l[0]);
+        assert!(l[98] > 0.0, "frame 99 still audible: {}", l[98]);
+        assert_eq!(l[99], 0.0, "frame 100 is the first silent one");
+        assert!(l[100..].iter().all(|v| *v == 0.0));
+        // Monotonic fall.
+        assert!(l[..100].windows(2).all(|w| w[1] <= w[0]));
+        // All 200 frames of the call were consumed even though the tail is silent.
+        assert_eq!(shared.consumed.load(Ordering::Relaxed), 200);
+    }
+
+    #[test]
+    fn fader_follows_the_volume_curve_and_leaves_the_volume_alone() {
+        let (mut r, shared) = constant(300);
+        shared.set_fader(0.0, 100);
+        let mut out = [0.0f32; 100];
+        r.render(&mut out);
+        let l = left(&out);
+        // Halfway through the linear ramp the gain is the curve of 0.5 (cubic: 0.125).
+        assert!((l[49] - volume_curve(0.5)).abs() < 0.02, "{}", l[49]);
+        assert_eq!(
+            f32::from_bits(shared.volume.load(Ordering::Relaxed)),
+            1.0,
+            "the user volume is untouched"
+        );
+    }
+
+    #[test]
+    fn volume_change_mid_fade_keeps_the_fader_course() {
+        let (mut a, sa) = constant(500);
+        let (mut b, sb) = constant(500);
+        sa.set_fader(0.0, 400);
+        sb.set_fader(0.0, 400);
+        let (mut oa, mut ob) = ([0.0f32; 200], [0.0f32; 200]);
+        a.render(&mut oa);
+        b.render(&mut ob);
+        // Halve the volume of `b` (the engine already applies its curve) and let it settle.
+        sb.volume.store(0.5f32.to_bits(), Ordering::Relaxed);
+        a.render(&mut oa);
+        b.render(&mut ob);
+        let (mut oa, mut ob) = ([0.0f32; 200], [0.0f32; 200]);
+        a.render(&mut oa);
+        b.render(&mut ob);
+        let (la, lb) = (left(&oa), left(&ob));
+        for (x, y) in la.iter().zip(&lb) {
+            assert!((y - x * 0.5).abs() < 1e-5, "{x} {y}");
+        }
+        // Frames 200..300 of 400: still falling, not yet silent.
+        assert!(la[0] > 0.0 && la.windows(2).all(|w| w[1] < w[0]));
+    }
+
+    #[test]
+    fn zero_ms_fader_is_instant_and_one_restores_instantly() {
+        let (mut r, shared) = constant(300);
+        shared.set_fader(0.0, 0);
+        let mut out = [9.0f32; 20];
+        r.render(&mut out);
+        assert!(out.iter().all(|v| *v == 0.0), "silent from the first frame");
+        shared.set_fader(1.0, 0);
+        r.render(&mut out);
+        assert!(out.iter().all(|v| *v == 1.0), "full from the first frame");
+    }
+
+    #[test]
+    fn fader_ramp_back_up_takes_the_asked_frames() {
+        let (mut r, shared) = constant(600);
+        shared.set_fader(0.0, 0);
+        let mut out = [0.0f32; 20];
+        r.render(&mut out);
+        shared.set_fader(1.0, 100);
+        let mut out = [0.0f32; 300];
+        r.render(&mut out);
+        let l = left(&out);
+        assert!(l[0] < 0.01);
+        assert!(l[50] > 0.0 && l[50] < 1.0);
+        assert_eq!(l[99], 1.0);
+        assert!(l[100..].iter().all(|v| *v == 1.0));
+    }
+
+    #[test]
+    fn a_repeated_request_with_the_same_goal_restarts_the_ramp() {
+        let (mut r, shared) = constant(600);
+        shared.set_fader(0.5, 0);
+        let mut out = [0.0f32; 4];
+        r.render(&mut out);
+        shared.set_fader(0.5, 50);
+        let mut out = [0.0f32; 200];
+        r.render(&mut out);
+        let l = left(&out);
+        assert!(l.iter().all(|v| (*v - volume_curve(0.5)).abs() < 1e-6));
+    }
+
+    #[test]
+    fn a_new_renderer_for_a_reopened_output_starts_at_full() {
+        // The engine re-applies its target after opening; the renderer itself starts at 1.
+        let (mut r, _shared) = constant(10);
+        let mut out = [0.0f32; 4];
+        r.render(&mut out);
+        assert_eq!(out, [1.0; 4]);
     }
 }

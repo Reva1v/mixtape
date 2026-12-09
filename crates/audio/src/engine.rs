@@ -126,6 +126,10 @@ enum Command {
     Toggle,
     Seek(u64),
     Volume(f32),
+    Fader {
+        level: f32,
+        ms: u32,
+    },
     Gain {
         id: String,
         db: f32,
@@ -224,6 +228,16 @@ impl Engine {
     /// User volume 0…1 (perceptual curve applied here).
     pub fn set_volume(&self, v: f32) {
         self.send(Command::Volume(v));
+    }
+
+    /// The sleep fader: moves an output level, separate from [`Engine::set_volume`] and never
+    /// changing it, to `level` (0…1, the perceptual curve applies) over `ms` milliseconds;
+    /// `ms = 0` is instant. Track changes, crossfades and gapless transitions leave it alone.
+    /// Resuming from a pause with [`Engine::play`] (and loading a track to play while paused)
+    /// puts it back to 1.0 instantly. The engine keeps the target and re-applies it when the
+    /// output device is reopened.
+    pub fn set_fader(&self, level: f32, ms: u32) {
+        self.send(Command::Fader { level, ms });
     }
 
     /// Replaces the normalisation gain of every source with this id (playing, fading out,
@@ -329,6 +343,8 @@ struct State {
     head_done: bool,
     playing: bool,
     volume: f32,
+    /// Where the sleep fader is heading (0…1); the callback owns the actual level.
+    fader: f32,
     /// Sources play at their `gain_db` (else at unity).
     normalize: bool,
     seq: u64,
@@ -378,6 +394,7 @@ impl State {
             head_done: false,
             playing: false,
             volume: 1.0,
+            fader: 1.0,
             normalize: true,
             seq: 0,
             need_next_sent: false,
@@ -541,6 +558,7 @@ impl State {
                         .store(self.volume.to_bits(), Ordering::Relaxed);
                 }
             }
+            Command::Fader { level, ms } => self.set_fader(level, ms),
             Command::Gain { id, db } => self.set_gain(&id, db),
             Command::Normalize(on) => {
                 self.normalize = on;
@@ -597,6 +615,23 @@ impl State {
         }
     }
 
+    fn set_fader(&mut self, level: f32, ms: u32) {
+        self.fader = if level.is_finite() {
+            level.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        if let Some(o) = &self.out {
+            let frames = (o.rate as u64 * ms as u64 / 1000).min(u32::MAX as u64) as u32;
+            o.shared.set_fader(self.fader, frames);
+        }
+    }
+
+    /// Back to full level at once, before audio flows again.
+    fn reset_fader(&mut self) {
+        self.set_fader(1.0, 0);
+    }
+
     /// Opens `src` at the current rate, with the normalisation setting applied.
     fn open_pipeline(&self, src: Source) -> Result<Pipeline> {
         let mut p = Pipeline::open(src, self.rate())?;
@@ -608,6 +643,11 @@ impl State {
         // A paused load (e.g. restoring the last track at startup) leaves the device closed
         // until the first Play.
         if play {
+            // Playing from a pause is a resume: it starts at the full level. A load while
+            // already playing (a skip during a sleep fade) leaves the fader alone.
+            if !self.playing {
+                self.reset_fader();
+            }
             self.ensure_output();
         }
         self.reset();
@@ -776,6 +816,9 @@ impl State {
 
     /// Resumes; after the last track ended, plays it again from the start.
     fn play(&mut self) {
+        if !self.playing {
+            self.reset_fader();
+        }
         if self.timeline.ended() && !self.slots.is_empty() {
             self.seek(0);
         }
@@ -962,6 +1005,10 @@ impl State {
         match (self.open_output)(self.volume, !self.playing) {
             Ok(out) => {
                 self.dev_rate = out.rate;
+                if self.fader != 1.0 {
+                    // A new device starts at full level: bring it to where the old one was.
+                    out.shared.set_fader(self.fader, 0);
+                }
                 self.out = Some(out);
                 self.written = 0;
                 self.underruns_seen = 0;
@@ -2480,5 +2527,161 @@ mod tests {
         assert_eq!(position(&st), Some(at));
         // Closing is not an end: the track did not report Ended.
         assert!(!rx.try_iter().any(|e| matches!(e, EngineEvent::Ended { .. })));
+    }
+
+    // ---------- the sleep fader ----------
+
+    fn peak(pcm: &[f32]) -> f32 {
+        pcm.iter().fold(0.0f32, |m, v| m.max(v.abs()))
+    }
+
+    /// Plays `ms` of audio through the fake device and returns it.
+    fn play_ms(st: &mut State, dev: &Device, ms: u64) -> Vec<f32> {
+        let mut pcm = Vec::new();
+        let want = (RATE * ms / 1000) as usize * 2;
+        while pcm.len() < want {
+            let wait = st.next_wait().unwrap().max(MIN_WAIT);
+            step(st, dev, wait, &mut pcm);
+        }
+        pcm
+    }
+
+    #[test]
+    fn fader_ramps_to_silence_and_leaves_the_volume_setting() {
+        let (mut st, _rx, dev) = engine();
+        load(&mut st, A, 0, true);
+        st.turn();
+        let before = play_ms(&mut st, &dev, 100);
+        assert!(peak(&before) > 0.05, "the fixture is audible");
+        st.handle(Command::Fader { level: 0.0, ms: 200 });
+        let during = play_ms(&mut st, &dev, 400);
+        let split = (RATE as usize * 200 / 1000) * 2;
+        let (fading, after) = during.split_at(split);
+        assert!(peak(&fading[..split / 4]) > peak(&fading[split * 3 / 4..]));
+        assert!(
+            peak(&after[RATE as usize / 100 * 2..]) < 1e-6,
+            "silent once the ramp is over"
+        );
+        let volume = st.out.as_ref().unwrap().shared.volume.load(Ordering::Relaxed);
+        assert_eq!(f32::from_bits(volume), 1.0, "the user volume is untouched");
+        assert_eq!(st.volume, 1.0);
+    }
+
+    #[test]
+    fn zero_ms_fader_is_instant() {
+        let (mut st, _rx, dev) = engine();
+        load(&mut st, A, 0, true);
+        st.turn();
+        play_ms(&mut st, &dev, 50);
+        st.handle(Command::Fader { level: 0.0, ms: 0 });
+        let mut pcm = Vec::new();
+        dev.render(RATE / 100, &mut pcm);
+        assert!(peak(&pcm) < 1e-6);
+        st.handle(Command::Fader { level: 1.0, ms: 0 });
+        let mut pcm = Vec::new();
+        dev.render(RATE / 100, &mut pcm);
+        assert!(peak(&pcm) > 0.05);
+    }
+
+    #[test]
+    fn volume_change_during_the_fade_is_respected() {
+        let (mut st, _rx, dev) = engine();
+        load(&mut st, A, 0, true);
+        st.turn();
+        play_ms(&mut st, &dev, 50);
+        st.handle(Command::Fader { level: 0.5, ms: 0 });
+        let full = peak(&play_ms(&mut st, &dev, 100));
+        st.handle(Command::Volume(0.5));
+        play_ms(&mut st, &dev, 50);
+        let half = peak(&play_ms(&mut st, &dev, 100));
+        let want = volume_curve(0.5);
+        assert!((half / full - want).abs() < 0.05, "{half} / {full} vs {want}");
+        assert_eq!(st.fader, 0.5, "the fader target kept its course");
+    }
+
+    #[test]
+    fn play_from_pause_resets_the_fader_but_a_paused_load_does_not() {
+        let (mut st, _rx, dev) = engine();
+        load(&mut st, A, 0, true);
+        st.turn();
+        play_ms(&mut st, &dev, 50);
+        st.handle(Command::Fader { level: 0.0, ms: 0 });
+        st.handle(Command::Pause);
+        st.turn();
+        let mut pcm = Vec::new();
+        step(&mut st, &dev, Duration::from_millis(30), &mut pcm);
+        assert_eq!(st.fader, 0.0, "pausing keeps the fader down");
+
+        // A load that stays paused does not touch it either.
+        load(&mut st, B, 0, false);
+        assert_eq!(st.fader, 0.0);
+
+        st.handle(Command::Play);
+        st.turn();
+        assert_eq!(st.fader, 1.0);
+        let heard = play_ms(&mut st, &dev, 150);
+        assert!(peak(&heard[RATE as usize / 100 * 2..]) > 0.05, "audible again");
+    }
+
+    #[test]
+    fn toggle_from_pause_resets_the_fader_too() {
+        let (mut st, _rx, dev) = engine();
+        load(&mut st, A, 0, true);
+        st.turn();
+        play_ms(&mut st, &dev, 50);
+        st.handle(Command::Fader { level: 0.0, ms: 0 });
+        st.handle(Command::Pause);
+        st.turn();
+        st.handle(Command::Toggle);
+        st.turn();
+        assert_eq!(st.fader, 1.0);
+        assert!(peak(&play_ms(&mut st, &dev, 100)[RATE as usize / 50 * 2..]) > 0.05);
+    }
+
+    #[test]
+    fn load_while_playing_leaves_the_fader_alone() {
+        let (mut st, _rx, dev) = engine();
+        load(&mut st, A, 0, true);
+        st.turn();
+        play_ms(&mut st, &dev, 50);
+        st.handle(Command::Fader { level: 0.0, ms: 5000 });
+        load(&mut st, B, 0, true);
+        assert_eq!(st.fader, 0.0, "a skip during the fade keeps the fade");
+        st.turn();
+        // CrossfadeTo and a queued successor do not reset it either.
+        st.handle(Command::SetNext(Some(src(A, true))));
+        st.handle(Command::CrossfadeTo { src: src(A, true), ms: 100 });
+        assert_eq!(st.fader, 0.0);
+    }
+
+    #[test]
+    fn a_reopened_output_keeps_the_fader_target() {
+        let (mut st, _rx, dev) = engine();
+        load(&mut st, A, 0, true);
+        st.turn();
+        play_ms(&mut st, &dev, 50);
+        st.handle(Command::Fader { level: 0.0, ms: 0 });
+        assert_eq!(dev.opened(), 1);
+        st.out
+            .as_ref()
+            .unwrap()
+            .shared
+            .failed
+            .store(true, Ordering::Release);
+        st.turn();
+        assert_eq!(dev.opened(), 2, "rebuilt after the device error");
+        let heard = play_ms(&mut st, &dev, 100);
+        assert!(peak(&heard) < 1e-6, "the new device starts at the old target");
+    }
+
+    #[test]
+    fn fader_level_is_clamped_and_nan_means_full() {
+        let (mut st, _rx, _dev) = engine();
+        st.handle(Command::Fader { level: -3.0, ms: 0 });
+        assert_eq!(st.fader, 0.0);
+        st.handle(Command::Fader { level: 7.0, ms: 0 });
+        assert_eq!(st.fader, 1.0);
+        st.handle(Command::Fader { level: f32::NAN, ms: 0 });
+        assert_eq!(st.fader, 1.0);
     }
 }
