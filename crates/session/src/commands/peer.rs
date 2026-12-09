@@ -93,7 +93,13 @@ struct Inner {
     code: Option<PairCode>,
     server: Option<Server>,
     firewall: Option<Firewall>,
+    /// A failed bind waits for its retry (Droplet Island may still hold the port for a moment
+    /// after Mixtape starts, or keep it while it owns the music).
+    retry: bool,
 }
+
+/// How long a failed bind waits before the next try.
+const BIND_RETRY: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The PC side of the phone sync, in [`Session`].
 #[derive(Default)]
@@ -183,7 +189,42 @@ fn reconcile(st: &Arc<Session>) {
             tracing::info!(port = PORT, "phone sync server listening");
             inner.server = Some(server);
         }
-        Err(e) => tracing::warn!(error = %e, port = PORT, "phone sync server not started"),
+        Err(e) => {
+            if !inner.retry {
+                inner.retry = true;
+                tracing::warn!(error = %e, port = PORT, "phone sync server not started, retrying");
+                let st = st.clone();
+                tauri::async_runtime::spawn(async move {
+                    loop {
+                        tokio::time::sleep(BIND_RETRY).await;
+                        let paired = pairing(&st).is_some();
+                        let pending = {
+                            let mut inner = st.peer.lock();
+                            let wanted = inner.code.is_some() || paired;
+                            if inner.server.is_some() || !wanted {
+                                inner.retry = false;
+                                false
+                            } else {
+                                true
+                            }
+                        };
+                        if !pending {
+                            return;
+                        }
+                        let mut inner = st.peer.lock();
+                        match start_server(&st) {
+                            Ok(server) => {
+                                tracing::info!(port = PORT, "phone sync server listening after a retry");
+                                inner.server = Some(server);
+                                inner.retry = false;
+                                return;
+                            }
+                            Err(e) => tracing::debug!(error = %e, "phone sync server bind retry failed"),
+                        }
+                    }
+                });
+            }
+        }
     }
 }
 
