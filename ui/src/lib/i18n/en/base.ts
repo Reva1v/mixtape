@@ -60,6 +60,8 @@ export const base = {
     openArtist: "Go to artist",
     download: "Download",
     remove: "Remove from library",
+    useClip: "Use the music video",
+    useAudio: "Use the audio version",
   },
   albumType: { album: "Album", ep: "EP", single: "Single" },
   language: {
@@ -71,6 +73,7 @@ export const base = {
     retry: "Retry",
     cancel: "Cancel",
     ok: "Done",
+    undo: "Undo",
   },
   // Mixtape inside Droplet Island (lib/ipc/embed.ts).
   island: {

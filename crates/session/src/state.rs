@@ -9,12 +9,13 @@ use mixtape_library::views::ViewCache;
 use mixtape_library::{DataPaths, Db};
 use mixtape_player::analyzer::AnalyzerHooks;
 use mixtape_player::{Analyzer, PlaybackState, Player};
+use mixtape_sync::audio_source::{AudioMap, Checker, MappedResolver};
 use mixtape_sync::downloader::{Downloader, DownloadsProgress};
 use mixtape_sync::lyrics::Lrclib;
 use mixtape_yt::chain::ChainResolver;
 use mixtape_yt::direct::{DEFAULT_CLIENTS, DirectResolver, parse_clients};
 use mixtape_yt::innertube::InnerTube;
-use mixtape_yt::resolver::StreamResolver;
+use mixtape_yt::resolver::{Resolve, StreamResolver};
 use mixtape_yt::visitor::{VisitedDirect, Visitor};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -51,6 +52,13 @@ pub struct Session {
     pub resolver: Arc<StreamResolver>,
     /// Stream links: direct clients first, yt-dlp (`resolver`) for the rest.
     pub streams: Arc<ChainResolver>,
+    /// Clip → the audio version it plays as (spec 008); shared by the resolver below, the
+    /// streaming and the checker.
+    pub audio: AudioMap,
+    /// `streams` behind the audio map: what playback and the downloader resolve through.
+    pub mapped: Arc<dyn Resolve>,
+    /// Looks for the audio versions of clips in the background.
+    pub checker: Arc<Checker<InnerTube>>,
     pub account: crate::account::AccountHealth,
     pub catalog_pages: crate::commands::catalog::CatalogPages,
     /// Catalog search: the result cache and the gate that cancels a superseded search.
@@ -133,14 +141,23 @@ impl Session {
         });
         let streams = build_chain(&resolver)?;
         streams.set_mode(crate::commands::settings::Prefs::stored_stream_links(&db).into());
+        let audio = AudioMap::load(&db)?;
+        let mapped: Arc<dyn Resolve> = Arc::new(MappedResolver::new(streams.clone(), audio.clone()));
+        let checker = Arc::new(Checker::new(
+            yt.clone(),
+            db.clone(),
+            covers.clone(),
+            audio.clone(),
+        ));
         let downloads = Downloader::start(
             tauri::async_runtime::handle().inner(),
             db.clone(),
-            streams.clone(),
+            mapped.clone(),
             yt.http().clone(),
             paths.root.clone(),
             crate::downloads::AppHooks::new(app),
         );
+        downloads.set_checker(checker.clone());
         Ok(Self {
             app: app.clone(),
             host,
@@ -156,6 +173,9 @@ impl Session {
             yt,
             resolver,
             streams,
+            audio,
+            mapped,
+            checker,
             account: Default::default(),
             catalog_pages: Default::default(),
             search: Default::default(),
@@ -231,7 +251,8 @@ impl Session {
             tauri::async_runtime::handle().inner().clone(),
             self.db.clone(),
             self.paths.root.clone(),
-            self.streams.clone(),
+            self.mapped.clone(),
+            self.audio.clone(),
             self.yt.clone(),
         );
         let handle = self.app.clone();

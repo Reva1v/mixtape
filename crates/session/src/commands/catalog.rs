@@ -318,15 +318,29 @@ pub async fn catalog_download(state: St<'_>, kind: DownloadKind, id: String) -> 
             DownloadKind::Artist => {
                 catalog::download_artist(yt, http, &st.db, &st.covers, &ArtistId(id)).await
             }
-            DownloadKind::Playlist => sources::import_link(
-                yt,
-                http,
-                &st.db,
-                &st.covers,
-                url_import::Link::Playlist(PlaylistId(id)),
-            )
-            .await
-            .map(|r| r.track_count as usize),
+            DownloadKind::Playlist => {
+                let playlist = PlaylistId(id);
+                let res = sources::import_link(
+                    yt,
+                    http,
+                    &st.db,
+                    &st.covers,
+                    url_import::Link::Playlist(playlist.clone()),
+                )
+                .await
+                .map(|r| r.track_count as usize);
+                // The button is the user asking: tracks removed from the library come back too
+                // (a link import alone leaves them out, like a sync).
+                if res.is_ok() {
+                    let tracks = st.db.read(|c| repo::playlist_track_ids(c, &playlist));
+                    if let Ok(tracks) = tracks
+                        && let Err(e) = super::audio::download_removed(&st.db, &tracks)
+                    {
+                        tracing::warn!(error = %e, "removed tracks of the playlist not queued");
+                    }
+                }
+                res
+            }
         };
         match res {
             Ok(n) => {

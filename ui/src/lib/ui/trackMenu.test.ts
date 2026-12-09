@@ -1,0 +1,206 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { Track } from "$lib/ipc/bindings/Track";
+import { invoke } from "$lib/ipc";
+import { t } from "$lib/i18n";
+import { audioVersions } from "$lib/stores/audioVersions.svelte";
+import { toasts, type MenuItem } from "$lib/stores/overlay.svelte";
+import { UNDO_MS, canRemove, removeFromLibrary, trackMenu, versionSwitch } from "./trackMenu";
+
+vi.mock("$lib/ipc", async (original) => ({
+  ...(await original<typeof import("$lib/ipc")>()),
+  invoke: vi.fn(),
+}));
+
+const track = (over: Partial<Track> = {}): Track =>
+  ({
+    id: "aaaaaaaaaaa",
+    title: "Song",
+    artists: [],
+    durationMs: 200_000,
+    state: "remote",
+    liked: false,
+    ...over,
+  }) as Track;
+
+type Item = Exclude<MenuItem, "separator">;
+const items = (menu: MenuItem[]): Item[] => menu.filter((i): i is Item => i !== "separator");
+const item = (menu: MenuItem[], label: string) => items(menu).find((i) => i.label === label);
+
+beforeEach(() => {
+  vi.mocked(invoke).mockReset();
+  toasts.list = [];
+  audioVersions.set([]);
+});
+
+describe("canRemove", () => {
+  it("is for downloaded and broken tracks", () => {
+    expect(canRemove(track({ state: "downloaded" }))).toBe(true);
+    expect(canRemove(track({ state: "broken" }))).toBe(true);
+  });
+  it("is not for tracks that are not in the library as files", () => {
+    expect(canRemove(track({ state: "remote" }))).toBe(false);
+    expect(canRemove(track({ state: "cached" }))).toBe(false);
+  });
+  it("is not for local imports", () => {
+    expect(canRemove(track({ id: "local0000000001", state: "downloaded" }))).toBe(false);
+    expect(canRemove(track({ id: "local0000000001", state: "broken" }))).toBe(false);
+  });
+});
+
+describe("the remove item", () => {
+  it("is active for a downloaded track", () => {
+    const remove = item(trackMenu(track({ state: "downloaded" })), t.track.remove)!;
+    expect(remove.disabled).toBe(false);
+    expect(remove.danger).toBe(true);
+  });
+
+  it("is active for a broken track", () => {
+    expect(item(trackMenu(track({ state: "broken" })), t.track.remove)!.disabled).toBe(false);
+  });
+
+  it("is inactive for a local import", () => {
+    const menu = trackMenu(track({ id: "local0000000001", state: "downloaded" }));
+    expect(item(menu, t.track.remove)!.disabled).toBe(true);
+  });
+
+  it("is replaced by Download for a remote track", () => {
+    const menu = trackMenu(track({ state: "remote" }));
+    expect(item(menu, t.track.remove)).toBeUndefined();
+    expect(item(menu, t.track.download)).toBeDefined();
+  });
+
+  it("calls library_remove and offers Undo for the length of the undo window", async () => {
+    vi.mocked(invoke).mockResolvedValue(true);
+    item(trackMenu(track({ state: "downloaded" })), t.track.remove)!.action();
+    await vi.waitFor(() => expect(toasts.list).toHaveLength(1));
+    expect(invoke).toHaveBeenCalledWith("library_remove", { id: "aaaaaaaaaaa" });
+    expect(toasts.list[0].text).toBe(t.trackMenu.removed);
+    expect(toasts.list[0].action?.label).toBe(t.common.undo);
+    expect(UNDO_MS).toBe(8000);
+  });
+
+  it("offers no Undo when no file could be kept", async () => {
+    vi.mocked(invoke).mockResolvedValue(false);
+    await removeFromLibrary(track({ state: "broken" }));
+    expect(toasts.list[0].text).toBe(t.trackMenu.removed);
+    expect(toasts.list[0].action).toBeUndefined();
+  });
+
+  it("shows an error and no Undo when the removal fails", async () => {
+    vi.mocked(invoke).mockRejectedValue(new Error("disk is busy"));
+    await removeFromLibrary(track({ state: "downloaded" }));
+    expect(toasts.list).toHaveLength(1);
+    expect(toasts.list[0].level).toBe("error");
+    expect(toasts.list[0].text).toBe("disk is busy");
+    expect(toasts.list[0].action).toBeUndefined();
+  });
+
+  it("falls back to its own message for an error with no text", async () => {
+    vi.mocked(invoke).mockRejectedValue("nope");
+    await removeFromLibrary(track({ state: "downloaded" }));
+    expect(toasts.list[0].text).toBe(t.trackMenu.removeFailed);
+  });
+});
+
+describe("Undo", () => {
+  it("calls library_restore for the same track", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce(true).mockResolvedValueOnce(true);
+    await removeFromLibrary(track({ state: "downloaded" }));
+    toasts.list[0].action!.run();
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
+    expect(invoke).toHaveBeenLastCalledWith("library_restore", { id: "aaaaaaaaaaa" });
+    expect(toasts.list.filter((x) => x.level === "error")).toHaveLength(0);
+  });
+
+  it("says it is too late when the core cannot restore", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    await removeFromLibrary(track({ state: "downloaded" }));
+    toasts.list[0].action!.run();
+    await vi.waitFor(() =>
+      expect(toasts.list.some((x) => x.text === t.trackMenu.restoreExpired)).toBe(true),
+    );
+    expect(toasts.list.find((x) => x.text === t.trackMenu.restoreExpired)!.level).toBe("error");
+  });
+
+  it("shows the error when the restore call itself fails", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce(true).mockRejectedValueOnce(new Error("x"));
+    await removeFromLibrary(track({ state: "downloaded" }));
+    toasts.list[0].action!.run();
+    await vi.waitFor(() => expect(toasts.list.some((x) => x.text === "x" && x.level === "error")).toBe(true));
+  });
+});
+
+describe("the version switch", () => {
+  it("offers nothing for a track with no audio version", () => {
+    const menu = trackMenu(track());
+    expect(item(menu, t.track.useClip)).toBeUndefined();
+    expect(item(menu, t.track.useAudio)).toBeUndefined();
+    expect(versionSwitch(undefined)).toBeNull();
+  });
+
+  it("offers the music video for a track that plays its audio version", () => {
+    audioVersions.set([["aaaaaaaaaaa", "audio"]]);
+    const menu = trackMenu(track());
+    expect(item(menu, t.track.useClip)).toBeDefined();
+    expect(item(menu, t.track.useAudio)).toBeUndefined();
+    expect(versionSwitch("audio")).toEqual({ to: "clip", label: t.track.useClip });
+  });
+
+  it("offers the audio version for a track switched to the clip", () => {
+    audioVersions.set([["aaaaaaaaaaa", "clip"]]);
+    const menu = trackMenu(track());
+    expect(item(menu, t.track.useAudio)).toBeDefined();
+    expect(item(menu, t.track.useClip)).toBeUndefined();
+    expect(versionSwitch("clip")).toEqual({ to: "audio", label: t.track.useAudio });
+  });
+
+  it("is per track", () => {
+    audioVersions.set([["bbbbbbbbbbb", "audio"]]);
+    expect(item(trackMenu(track()), t.track.useClip)).toBeUndefined();
+    expect(item(trackMenu(track({ id: "bbbbbbbbbbb" })), t.track.useClip)).toBeDefined();
+  });
+
+  it("calls track_set_audio_version with the other version", async () => {
+    vi.mocked(invoke).mockResolvedValue(null);
+    audioVersions.set([["aaaaaaaaaaa", "audio"]]);
+    item(trackMenu(track()), t.track.useClip)!.action();
+    await vi.waitFor(() => expect(toasts.list).toHaveLength(1));
+    expect(invoke).toHaveBeenCalledWith("track_set_audio_version", {
+      id: "aaaaaaaaaaa",
+      version: "clip",
+    });
+    expect(toasts.list[0].text).toBe(t.trackMenu.usingClip);
+  });
+
+  it("shows an error when the switch fails", async () => {
+    vi.mocked(invoke).mockRejectedValue(new Error("db is locked"));
+    audioVersions.set([["aaaaaaaaaaa", "clip"]]);
+    item(trackMenu(track()), t.track.useAudio)!.action();
+    await vi.waitFor(() => expect(toasts.list).toHaveLength(1));
+    expect(toasts.list[0]).toMatchObject({ text: "db is locked", level: "error" });
+  });
+});
+
+describe("the audioVersions store", () => {
+  it("keeps only what the core last said", () => {
+    audioVersions.set([
+      ["a", "audio"],
+      ["b", "clip"],
+    ]);
+    expect(audioVersions.of("a")).toBe("audio");
+    expect(audioVersions.of("b")).toBe("clip");
+    audioVersions.set([["b", "audio"]]);
+    expect(audioVersions.of("a")).toBeUndefined();
+    expect(audioVersions.of("b")).toBe("audio");
+    expect(audioVersions.of("never")).toBeUndefined();
+  });
+
+  it("loads from audio_versions and survives a failing core", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce([["z", "clip"]]);
+    await audioVersions.load();
+    expect(audioVersions.of("z")).toBe("clip");
+    vi.mocked(invoke).mockRejectedValueOnce(new Error("no core"));
+    await audioVersions.load();
+    expect(audioVersions.of("z")).toBe("clip");
+  });
+});

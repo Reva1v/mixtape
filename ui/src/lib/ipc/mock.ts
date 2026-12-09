@@ -13,6 +13,7 @@ import { emit } from "@tauri-apps/api/event";
 import type { Channel } from "@tauri-apps/api/core";
 import type { AccountStatus, DownloadsProgress, FailedJob, SyncPreview } from "./sync";
 import type { Album } from "./bindings/Album";
+import type { AudioVersion } from "./bindings/AudioVersion";
 import type { HomePage } from "./bindings/HomePage";
 import type { HomeShelf } from "./bindings/HomeShelf";
 import type { Lang } from "./bindings/Lang";
@@ -320,6 +321,11 @@ function armSleep(req: SleepRequest): SleepView {
 }
 
 let startedMix: string | undefined;
+
+// Audio versions (spec 008): the first demo tracks are clips that play as their audio version.
+const versions = new Map<string, AudioVersion>(allTracks.slice(0, 2).map((t) => [t.id, "audio"]));
+// Tracks removed from the library, until the undo window is over.
+const trash = new Map<string, Track["state"]>();
 // The mix running in the demo: the second "My Mix" card on Home.
 const queue: QueueView = {
   mixSource: "RDTMAKdemo2",
@@ -607,6 +613,29 @@ mockIPC(
         return null;
       case "track_get":
         return allTracks.find((t) => t.id === a.id) ?? null;
+      case "audio_versions":
+        return [...versions];
+      case "track_set_audio_version":
+        versions.set(a.id as string, a.version as AudioVersion);
+        void emit("audio:versions", null);
+        return null;
+      case "library_remove": {
+        const track = allTracks.find((t) => t.id === a.id);
+        if (!track || (track.state !== "downloaded" && track.state !== "broken")) throw { kind: "invalid", message: "mock: cannot remove" };
+        trash.set(track.id, track.state);
+        track.state = "remote";
+        void emit("library:changed", { kinds: ["tracks", "liked", "albums", "artists", "playlists"] });
+        return trash.get(track.id) === "downloaded";
+      }
+      case "library_restore": {
+        const track = allTracks.find((t) => t.id === a.id);
+        const was = trash.get(a.id as string);
+        if (!track || was === undefined) return false;
+        trash.delete(track.id);
+        track.state = was;
+        void emit("library:changed", { kinds: ["tracks", "liked", "albums", "artists", "playlists"] });
+        return true;
+      }
       case "mix_start_playlist":
         queue.mixSource = startedMix = a.playlistId as string;
         void emit("queue:changed", null);

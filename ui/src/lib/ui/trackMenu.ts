@@ -1,12 +1,14 @@
 // Context menu for a track (US1, scenario 3).
 
 import type { Track } from "$lib/ipc/bindings/Track";
+import type { AudioVersion } from "$lib/ipc/bindings/AudioVersion";
 import { invoke } from "$lib/ipc";
 import { t } from "$lib/i18n";
 import { player } from "$lib/stores/player.svelte";
 import { router } from "$lib/stores/router.svelte";
 import { toasts, type MenuItem } from "$lib/stores/overlay.svelte";
 import { playlistPicker } from "$lib/stores/playlistPicker.svelte";
+import { audioVersions, otherVersion } from "$lib/stores/audioVersions.svelte";
 import { isYtmTrack, share } from "./share";
 import IconMix from "~icons/solar/radio-minimalistic-linear";
 import IconNext from "~icons/solar/list-arrow-up-linear";
@@ -19,6 +21,25 @@ import IconArtist from "~icons/solar/microphone-3-linear";
 import IconShare from "~icons/solar/share-linear";
 import IconDownload from "~icons/solar/download-minimalistic-linear";
 import IconTrash from "~icons/solar/trash-bin-minimalistic-linear";
+import IconClip from "~icons/solar/videocamera-linear";
+import IconAudio from "~icons/solar/music-note-2-linear";
+
+/** Undo of «Remove from library» stays on screen this long (the core keeps the file longer). */
+export const UNDO_MS = 8000;
+
+/** «Remove from library» is offered for a track whose audio file is in the library (or is
+ * broken), never for a local import: the core refuses those. */
+export function canRemove(track: Pick<Track, "id" | "state">): boolean {
+  return (track.state === "downloaded" || track.state === "broken") && !track.id.startsWith("local");
+}
+
+/** The switch between a clip and its audio version: the version to go to and the label, `null`
+ * for a track that has no audio version. */
+export function versionSwitch(current: AudioVersion | undefined): { to: AudioVersion; label: string } | null {
+  const to = otherVersion(current);
+  if (!to) return null;
+  return { to, label: to === "clip" ? t.track.useClip : t.track.useAudio };
+}
 
 export function setLiked(track: Track, liked: boolean, announce = false) {
   return invoke("track_set_liked", { id: track.id, liked }).then(
@@ -41,10 +62,44 @@ function download(track: Track) {
   );
 }
 
+export async function setAudioVersion(track: Pick<Track, "id">, version: AudioVersion) {
+  try {
+    await invoke("track_set_audio_version", { id: track.id, version });
+    toasts.push(version === "clip" ? t.trackMenu.usingClip : t.trackMenu.usingAudio);
+  } catch (e) {
+    toasts.push(e instanceof Error && e.message ? e.message : t.trackMenu.failed, "error");
+  }
+}
+
+async function restore(track: Pick<Track, "id">) {
+  try {
+    const ok = await invoke<boolean>("library_restore", { id: track.id });
+    if (!ok) toasts.push(t.trackMenu.restoreExpired, "error");
+  } catch (e) {
+    toasts.push(e instanceof Error && e.message ? e.message : t.trackMenu.restoreExpired, "error");
+  }
+}
+
+/** Removes the track from the library; the toast offers «Undo» when a file can come back. */
+export async function removeFromLibrary(track: Pick<Track, "id">) {
+  try {
+    const undoable = await invoke<boolean>("library_remove", { id: track.id });
+    toasts.push(
+      t.trackMenu.removed,
+      "info",
+      UNDO_MS,
+      undoable ? { label: t.common.undo, run: () => void restore(track) } : undefined,
+    );
+  } catch (e) {
+    toasts.push(e instanceof Error && e.message ? e.message : t.trackMenu.removeFailed, "error");
+  }
+}
+
 export function trackMenu(track: Track, extra: MenuItem[] = []): MenuItem[] {
   const artist = track.artists.find((a) => a.id);
   const owned = track.state === "downloaded" || track.state === "broken";
   if (owned) downloading.delete(track.id);
+  const version = versionSwitch(audioVersions.of(track.id));
   return [
     { label: t.track.mix, icon: IconMix, action: () => void player.mix(track.id) },
     "separator",
@@ -79,10 +134,25 @@ export function trackMenu(track: Track, extra: MenuItem[] = []): MenuItem[] {
     ...(isYtmTrack(track.id)
       ? [{ label: t.share.track, icon: IconShare, action: () => void share("track", track.id) }]
       : []),
+    ...(version
+      ? [
+          {
+            label: version.label,
+            icon: version.to === "clip" ? IconClip : IconAudio,
+            action: () => void setAudioVersion(track, version.to),
+          },
+        ]
+      : []),
     ...extra,
     "separator",
     owned
-      ? { label: t.track.remove, icon: IconTrash, danger: true, disabled: true, action: () => {} }
+      ? {
+          label: t.track.remove,
+          icon: IconTrash,
+          danger: true,
+          disabled: !canRemove(track),
+          action: () => void removeFromLibrary(track),
+        }
       : downloading.has(track.id)
         ? { label: t.trackMenu.downloading, icon: IconDownload, disabled: true, action: () => {} }
         : { label: t.track.download, icon: IconDownload, action: () => download(track) },

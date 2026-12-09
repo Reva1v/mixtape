@@ -81,12 +81,49 @@ pub fn spawn(st: Arc<Session>) {
     commands::mix::flush_likes(&st);
     spawn_keep_alive(st.clone());
     spawn_likes_check(st.clone());
+    wire_audio_versions(&st);
+    purge_trash_in_background(st.clone());
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(START_DELAY).await;
         if st.yt.is_authenticated() && st.online.load(Ordering::SeqCst) {
             fetch_artist_pictures(&st).await;
         }
+        sweep_audio_versions(&st);
         clean_covers_in_background(st);
+    });
+}
+
+/// What the app does when the checker finds an audio version for a clip.
+fn wire_audio_versions(st: &Arc<Session>) {
+    let app = Arc::downgrade(st);
+    st.checker.set_on_change(move |applied| {
+        if let Some(st) = app.upgrade() {
+            commands::audio::source_changed(&st, &applied.clip, &applied.change, &applied.followup);
+        }
+    });
+}
+
+/// Looks for the audio versions of clips in the background (at most 100 a run, paced; one run at
+/// a time). Called a minute after start and after every sync.
+pub fn sweep_audio_versions(st: &Arc<Session>) {
+    if !st.online.load(Ordering::SeqCst) {
+        return;
+    }
+    let st = st.clone();
+    tauri::async_runtime::spawn(async move {
+        st.checker.sweep(mixtape_sync::audio_source::SWEEP_LIMIT).await;
+    });
+}
+
+/// A restart ends the undo window of «Remove from library»: the trash is emptied (the
+/// tombstones stay). Off the start path: a folder of a few files at most.
+fn purge_trash_in_background(st: Arc<Session>) {
+    tauri::async_runtime::spawn_blocking(move || {
+        match commands::audio::purge_old_trash(&st.db, &st.paths.root, 0) {
+            Ok(n) if n > 0 => tracing::info!(files = n, "trash emptied"),
+            Ok(_) => {}
+            Err(e) => tracing::warn!(error = %e, "trash purge failed"),
+        }
     });
 }
 

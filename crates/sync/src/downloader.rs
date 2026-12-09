@@ -2,19 +2,21 @@
 //! the audio into `library/`, measures it and records it — at most two at a time, paced
 //! so YouTube does not throttle the account.
 
+use crate::audio_source::InlineCheck;
 use crate::disk;
 use crate::fetch::{self, Cancel, FetchError};
 use mixtape_core::{TrackId, trf};
+use mixtape_library::cache_lru::Promote;
 use mixtape_library::repo::{self, FileLocation, MediaFile};
-use mixtape_library::{Db, jobs};
+use mixtape_library::{Db, audio_source, jobs, removal};
 use mixtape_yt::YtError;
 use mixtape_yt::limits::{Outcome, Pacer};
 use mixtape_yt::resolver::{BATCH_SIZE, Resolve, ResolvedStream};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 use ts_rs::TS;
@@ -118,6 +120,10 @@ struct Inner {
     /// A send is scheduled and will read the latest state.
     emit_queued: AtomicBool,
     sync: Mutex<Option<SyncStatus>>,
+    /// Asks YouTube whether a clip has an audio version before its job resolves (set by the app).
+    checker: OnceLock<Arc<dyn InlineCheck>>,
+    /// Jobs stopped because their track was removed: their `.part` is deleted, not resumed.
+    dropped: Mutex<HashSet<i64>>,
 }
 
 struct Active {
@@ -179,11 +185,28 @@ impl Downloader {
             last_sent: Mutex::new(None),
             emit_queued: AtomicBool::new(false),
             sync: Mutex::new(None),
+            checker: OnceLock::new(),
+            dropped: Mutex::new(HashSet::new()),
         });
         for _ in 0..WORKERS {
             rt.spawn(worker(inner.clone()));
         }
         Self { inner }
+    }
+
+    /// Plugs in the audio check a job runs for an unchecked clip before it resolves (once).
+    pub fn set_checker(&self, checker: Arc<dyn InlineCheck>) {
+        let _ = self.inner.checker.set(checker);
+    }
+
+    /// Stops the running job of `track` (it was removed from the library): the partial file is
+    /// deleted and the job dropped. Queued jobs are dropped by the removal itself.
+    pub fn cancel_track(&self, track: &TrackId) {
+        let active = self.inner.active.lock().unwrap_or_else(|e| e.into_inner());
+        for (job, a) in active.iter().filter(|(_, a)| &a.track_id == track) {
+            self.inner.dropped.lock().unwrap_or_else(|e| e.into_inner()).insert(*job);
+            a.cancel.cancel();
+        }
     }
 
     /// New jobs were queued.
@@ -341,9 +364,20 @@ async fn worker(inner: Arc<Inner>) {
                 continue;
             }
         };
+        // A track removed from the library while its job waited is not downloaded.
+        let tid = job.track_id.clone();
+        if let Ok(true) = inner.db_read(move |c| removal::is_removed(c, &tid)).await {
+            drop_job(&inner, job.id).await;
+            continue;
+        }
+        // A clip nobody looked at yet may have an audio version: ask first, so the file is the
+        // right one the first time (the checker paces itself and gives up during a backoff).
+        if let Some(checker) = inner.checker.get() {
+            checker.check_now(&job.track_id).await;
+        }
         // Already streamed into the cache: move it into the library instead of downloading.
         let (root, tid) = (inner.root.clone(), job.track_id.clone());
-        if let Ok(true) = inner.db_write(move |t| mixtape_library::cache_lru::promote(t, &root, &tid)).await {
+        if let Ok(true) = inner.db_write(move |t| mixtape_library::cache_lru::promote_for(t, &root, &tid, Promote::Download)).await {
             let _ = inner.db_write(move |t| jobs::mark_done(t, job.id)).await;
             inner.hooks.finished(&job.track_id);
             inner.emit(true);
@@ -383,6 +417,16 @@ async fn download(inner: &Arc<Inner>, job: i64, id: TrackId) -> Outcome {
     let fail = |reason: String| async move {
         let _ = inner.db_write(move |t| jobs::mark_failed(t, job, &reason)).await;
     };
+    // The video this track plays as now (its audio version, else itself); the resolver maps the
+    // id the same way, this is for the file's name and record.
+    let source = {
+        let own = id.clone();
+        inner.db_read(move |c| audio_source::current_source(c, &own)).await.unwrap_or_else(|_| id.clone())
+    };
+    if !source.is_safe() {
+        fail(format!("invalid video id {:?}", source.as_str())).await;
+        return Outcome::OtherError;
+    }
     let mut stream = match resolve_with_lookahead(inner, &id).await {
         Ok(s) => s,
         Err(YtError::RateLimited) => {
@@ -401,7 +445,8 @@ async fn download(inner: &Arc<Inner>, job: i64, id: TrackId) -> Outcome {
         }
     };
 
-    let rel = format!("library/{}.{}", id, stream.container.as_str());
+    // The file is named after the video it comes from (the audio version of a clip, or the track).
+    let rel = library_name(&id, &source, stream.container.as_str());
     let path = inner.root.join(&rel);
     let part = fetch::part_path(&path);
     let mut refreshed = false;
@@ -424,7 +469,13 @@ async fn download(inner: &Arc<Inner>, job: i64, id: TrackId) -> Outcome {
                     }
                 }
             }
-            Err(FetchError::Cancelled) => return Outcome::Ok,
+            Err(FetchError::Cancelled) => {
+                if inner.dropped.lock().unwrap_or_else(|e| e.into_inner()).remove(&job) {
+                    let _ = std::fs::remove_file(&part);
+                    drop_job(inner, job).await;
+                }
+                return Outcome::Ok;
+            }
             Err(e) => {
                 fail(e.to_string()).await;
                 return Outcome::OtherError;
@@ -448,18 +499,32 @@ async fn download(inner: &Arc<Inner>, job: i64, id: TrackId) -> Outcome {
         sample_rate: analysis.sample_rate,
         location: FileLocation::Library,
     };
+    let from = source.clone();
     let saved = inner
         .db_write(move |t| {
+            // Removed while it downloaded: the file is not kept.
+            if removal::is_removed(t, &media.track_id)? {
+                jobs::mark_done(t, job)?;
+                return Ok(Saved::Removed);
+            }
             let replaced = store_download(t, &media)?;
+            audio_source::set_file_source(t, &media.track_id, &from)?;
             if let (Some(lufs), Some(peak)) = (analysis.lufs, analysis.true_peak) {
                 repo::set_loudness(t, &media.track_id, lufs, peak)?;
             }
             jobs::mark_done(t, job)?;
-            Ok(replaced)
+            // The source may have moved while this downloaded (the user's choice, a check):
+            // queue the replacement; this file keeps playing until then.
+            audio_source::apply_source_change(t, &media.track_id)?;
+            Ok(Saved::Stored(replaced))
         })
         .await;
     match saved {
-        Ok(replaced) => {
+        Ok(Saved::Removed) => {
+            let _ = std::fs::remove_file(&path);
+            Outcome::Ok
+        }
+        Ok(Saved::Stored(replaced)) => {
             if let Some(old) = replaced
                 && let Err(e) = std::fs::remove_file(inner.root.join(&old))
                 && e.kind() != std::io::ErrorKind::NotFound
@@ -479,6 +544,35 @@ async fn download(inner: &Arc<Inner>, job: i64, id: TrackId) -> Outcome {
             Outcome::OtherError
         }
     }
+}
+
+/// How the commit of a finished download ended.
+enum Saved {
+    /// Recorded; the path of the file it replaces, to delete.
+    Stored(Option<String>),
+    /// The track was removed from the library meanwhile: nothing recorded.
+    Removed,
+}
+
+/// `library/{id}.{ext}`, or `library/{id}~{source}.{ext}` when the file is the audio version of
+/// a clip, so a file of one version never overwrites the other's.
+fn library_name(id: &TrackId, source: &TrackId, ext: &str) -> String {
+    if source == id {
+        format!("library/{id}.{ext}")
+    } else {
+        format!("library/{id}~{source}.{ext}")
+    }
+}
+
+/// Deletes a job whose track is gone from the library.
+async fn drop_job(inner: &Arc<Inner>, job: i64) {
+    let _ = inner
+        .db_write(move |t| {
+            t.execute("DELETE FROM download_jobs WHERE id = ?1", [job])?;
+            Ok(())
+        })
+        .await;
+    inner.emit(true);
 }
 
 /// Records a finished download. Returns the path of the file it replaces (a cached copy
@@ -651,3 +745,7 @@ mod tests {
         assert_eq!(hooks.sent(2), hooks.sent(0));
     }
 }
+
+#[cfg(test)]
+#[path = "downloader_audio_tests.rs"]
+mod audio_tests;

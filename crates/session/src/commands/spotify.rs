@@ -8,7 +8,7 @@ use crate::commands::library::emit_changed;
 use crate::state::Session;
 use mixtape_core::{AppError, ErrorKind, PlaylistId, TrackState, tr};
 use mixtape_library::views::ViewKind;
-use mixtape_library::{cache_lru, jobs, repo};
+use mixtape_library::{cache_lru, jobs, removal, repo};
 use mixtape_sync::spotify::import::{self, MatchError, SpotifyCut, SpotifyImportResult};
 use mixtape_sync::spotify::{self, page};
 use serde::{Deserialize, Serialize};
@@ -197,6 +197,10 @@ pub async fn spotify_download(state: St<'_>, id: PlaylistId) -> CmdResult<u32> {
         Ok(st2.db.write(move |t| {
             let (mut queued, mut promoted) = (0u32, 0u32);
             for track in repo::playlist_track_ids(t, &id)? {
+                // The button asks for the whole playlist: a removed track comes back with it.
+                if removal::is_removed(t, &track)? {
+                    removal::clear(t, std::slice::from_ref(&track))?;
+                }
                 if cache_lru::promote(t, &root, &track)? {
                     promoted += 1;
                 } else if !matches!(

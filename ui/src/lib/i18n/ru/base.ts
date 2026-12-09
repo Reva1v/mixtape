@@ -60,6 +60,8 @@ export const base: typeof en = {
     openArtist: "Перейти к исполнителю",
     download: "Скачать",
     remove: "Удалить из библиотеки",
+    useClip: "Использовать клип",
+    useAudio: "Использовать аудио-версию",
   },
   albumType: { album: "Альбом", ep: "EP", single: "Сингл" },
   language: {
@@ -71,6 +73,7 @@ export const base: typeof en = {
     retry: "Повторить",
     cancel: "Отмена",
     ok: "Готово",
+    undo: "Отменить",
   },
   // Mixtape inside Droplet Island (lib/ipc/embed.ts).
   island: {

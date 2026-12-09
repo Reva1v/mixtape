@@ -12,6 +12,11 @@ export const ui: typeof en = {
     downloadStarted: "Завантажується — з'явиться в бібліотеці, щойно завантажиться",
     downloadFailed: "Не вдалося завантажити",
     failed: "Не вийшло",
+    removed: "Видалено з бібліотеки",
+    removeFailed: "Не вдалося видалити трек",
+    restoreExpired: "Скасувати вже не можна: файлу більше немає",
+    usingClip: "Грає кліп",
+    usingAudio: "Грає аудіоверсія",
   },
   collectionMenu: {
     openPlaylist: "Відкрити плейлист",
