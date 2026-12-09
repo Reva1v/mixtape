@@ -10,10 +10,15 @@
 >
   {#each toasts.list as toast (toast.id)}
     {@const tone = toast.level === "error" ? "bg-danger text-white" : "bg-raised text-ink"}
+    <!-- A leaving toast is taken out of the flow (position: absolute, its size pinned) so the rest can
+         slide; the outer box gets that treatment, the inner one the pop. On one box the last toast
+         broke on exit: the emptied column shrank to 0, `max-w-full` squeezed the toast to 0 wide
+         (the text wrapped word by word), and the pop's transform replaced the offset that keeps it
+         in place. Width needs no cap here: a column item already stays within the column. -->
+    <div class="min-w-0" animate:flip={{ duration: 260, easing: (t) => 1 - (1 - t) ** 3 }}>
     <div
-      animate:flip={{ duration: 260, easing: (t) => 1 - (1 - t) ** 3 }}
       transition:pop={{ y: 14, scale: 0.9 }}
-      class="pointer-events-auto flex max-w-full items-center rounded-[18px] text-[13px] shadow-pop {tone}"
+      class="pointer-events-auto flex items-center rounded-[18px] text-[13px] shadow-pop {tone}"
     >
       <button
         type="button"
@@ -37,6 +42,7 @@
           {toast.action.label}
         </button>
       {/if}
+    </div>
     </div>
   {/each}
 </div>
