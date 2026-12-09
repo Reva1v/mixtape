@@ -6,13 +6,14 @@ use crate::listen::{Listen, Listens};
 use crate::mix::{MixPage, MixSession, MoreRequest};
 use crate::prefetch::{self, StreamProvider};
 use crate::queue::{Queue, QueueContext, Repeat};
+use crate::sleep::{EndDecision, RESTORE_MS, SleepAction, SleepRequest, SleepTimer, SleepView};
 use crate::state::{PlaybackState, QueueEntry, QueueView, Status};
 use mixtape_audio::{Engine, EngineEvent, Source, TrackAnalysis};
 use mixtape_core::{AppError, AppResult, ErrorKind, Track, TrackId, tr, trf};
 use mixtape_library::{Db, analysis, repo, settings, stats};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 /// Notifications for the shell (Tauri) to forward to the UI and to Windows.
@@ -86,9 +87,77 @@ fn restore(snapshot: Option<Snapshot>, pos: Option<PlaybackPos>) -> (Queue, u64,
     (queue, position_ms, volume, mix)
 }
 
+/// Wakes the `player-sleep` thread: when the timer changes, and when the player goes away.
+#[derive(Default)]
+struct SleepWake {
+    state: Mutex<WakeState>,
+    cv: Condvar,
+}
+
+#[derive(Default)]
+struct WakeState {
+    /// Bumped on every poke, so a poke that lands while the thread works is not lost.
+    pokes: u64,
+    closed: bool,
+}
+
+impl SleepWake {
+    fn lock(&self) -> MutexGuard<'_, WakeState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn generation(&self) -> u64 {
+        self.lock().pokes
+    }
+
+    fn poke(&self) {
+        self.lock().pokes += 1;
+        self.cv.notify_all();
+    }
+
+    fn close(&self) {
+        self.lock().closed = true;
+        self.cv.notify_all();
+    }
+
+    /// Waits for a poke after `seen`, for `wait` at most (for ever when `None`). `false`
+    /// once the player is gone.
+    fn sleep(&self, seen: u64, wait: Option<Duration>) -> bool {
+        let keep_waiting = |s: &mut WakeState| !s.closed && s.pokes == seen;
+        let guard = self.lock();
+        let guard = match wait {
+            Some(d) => self.cv.wait_timeout_while(guard, d, keep_waiting).unwrap_or_else(|e| e.into_inner()).0,
+            None => self.cv.wait_while(guard, keep_waiting).unwrap_or_else(|e| e.into_inner()),
+        };
+        !guard.closed
+    }
+}
+
+/// The `player-sleep` thread: ticks the timer while one is armed, otherwise waits to be
+/// poked (no wake-ups without a timer). Holds the player only while it works, so dropping
+/// the player ends it.
+fn sleep_loop(player: Weak<Player>, wake: Arc<SleepWake>) {
+    loop {
+        let seen = wake.generation();
+        let wait = match player.upgrade() {
+            Some(p) => p.sleep_step(),
+            None => return,
+        };
+        if !wake.sleep(seen, wait) {
+            return;
+        }
+    }
+}
+
+/// The successor to line up: none while «until end of track» is armed.
+fn successor_for<T>(blocks: bool, next: Option<T>) -> Option<T> {
+    if blocks { None } else { next }
+}
+
 pub struct Player {
     me: Weak<Player>,
     inner: Mutex<Inner>,
+    sleep_wake: Arc<SleepWake>,
     streams: Option<Arc<dyn StreamProvider>>,
     engine: Engine,
     db: Db,
@@ -129,6 +198,8 @@ struct Inner {
     failed_next: Option<TrackId>,
     /// Listening time of the plays in progress, for the statistics log.
     listens: Listens,
+    /// The sleep timer; its view is mirrored in `state.sleep`.
+    sleep: SleepTimer,
 }
 
 impl Inner {
@@ -224,7 +295,9 @@ impl Player {
                 next_request: None,
                 failed_next: None,
                 listens: Listens::default(),
+                sleep: SleepTimer::new(),
             }),
+            sleep_wake: Arc::new(SleepWake::default()),
             engine,
             db,
             data_root,
@@ -246,6 +319,11 @@ impl Player {
                     p.on_engine(ev);
                 }
             })
+            .map_err(|e| err(ErrorKind::Internal, e.to_string()))?;
+        let (weak, wake) = (Arc::downgrade(&player), player.sleep_wake.clone());
+        std::thread::Builder::new()
+            .name("player-sleep".into())
+            .spawn(move || sleep_loop(weak, wake))
             .map_err(|e| err(ErrorKind::Internal, e.to_string()))?;
         Ok(player)
     }
@@ -363,18 +441,26 @@ impl Player {
             }
         };
         let streamed = src.is_none();
-        let seq = {
+        let (seq, was_playing) = {
             let mut inner = self.lock();
+            let was_playing = matches!(inner.state.status, Status::Playing | Status::Buffering | Status::Loading);
             inner.load_seq += 1;
             inner.deferred = None;
             inner.next_request = None;
             inner.failed_next = None;
             // A new track: let the provider hear about the window again (retries failures).
             inner.last_prefetch = None;
-            inner.load_seq
+            (inner.load_seq, was_playing)
         };
         match src {
-            Some(src) => self.engine_load(src, start_ms, play),
+            Some(src) => {
+                self.engine_load(src, start_ms, play);
+                // Playing from a pause puts the audio fader back to full: a sleep fade that is
+                // still running starts again from there over the time that is left.
+                if play && !was_playing {
+                    self.refade_after_play();
+                }
+            }
             None => {
                 // Silence the old track while the new one resolves.
                 self.engine.stop();
@@ -438,11 +524,17 @@ impl Player {
                 match res {
                     Ok(mut src) => {
                         // Under the lock, so a `refresh_gain` cannot slip in between.
-                        let inner = p.lock();
+                        let mut inner = p.lock();
                         src.gain_db = p.track_gain(&id2);
                         src.analysis = p.track_analysis(&id2);
                         let at = inner.live_position().max(start_ms);
                         p.engine.load(src, at, true);
+                        // The engine was stopped for this load, so its fader is back at full.
+                        if let Some(SleepAction::Refade { ms }) = inner.sleep.on_play(now_ms()) {
+                            p.engine.set_fader(0.0, ms);
+                            inner.state.sleep = inner.sleep.view();
+                            p.emit_state(&mut inner);
+                        }
                     }
                     Err(message) => p.on_engine(EngineEvent::Error { id: id2.0, message }),
                 }
@@ -640,6 +732,14 @@ impl Player {
         }
         self.engine.play();
         let mut inner = self.lock();
+        // The engine put its fader back to full on this Play (when it was paused).
+        let was_playing = matches!(inner.state.status, Status::Playing | Status::Buffering | Status::Loading);
+        let refade = if was_playing { None } else { inner.sleep.on_play(now_ms()) };
+        if let Some(SleepAction::Refade { ms }) = refade {
+            self.engine.set_fader(0.0, ms);
+            inner.state.sleep = inner.sleep.view();
+            self.emit_state(&mut inner);
+        }
         if inner.state.status != Status::Playing {
             inner.set_status(Status::Playing);
             self.emit_state(&mut inner);
@@ -804,7 +904,9 @@ impl Player {
     fn refresh_next(&self) {
         let next = {
             let inner = self.lock();
-            inner.queue.peek_next(true).map(|i| i.track_id.clone()).filter(|id| inner.failed_next.as_ref() != Some(id))
+            let next =
+                inner.queue.peek_next(true).map(|i| i.track_id.clone()).filter(|id| inner.failed_next.as_ref() != Some(id));
+            successor_for(inner.sleep.blocks_successor(), next)
         };
         let mut src = None;
         if let Some(id) = &next {
@@ -855,6 +957,7 @@ impl Player {
                 let Ok(mut src) = res else { return };
                 let mut inner = p.lock();
                 let still_next = inner.next_request.as_ref() == Some(&id2)
+                    && !inner.sleep.blocks_successor()
                     && inner.queue.peek_next(true).map(|i| &i.track_id) == Some(&id2);
                 if !still_next {
                     return;
@@ -934,7 +1037,7 @@ impl Player {
             EngineEvent::NeedNext { .. } => self.refresh_next(),
             EngineEvent::Ended { id, played_ms, completed } => {
                 let id = TrackId(id);
-                let (full, last, stalled, listened) = {
+                let (full, last, stalled, stop_on_next, listened) = {
                     let mut inner = self.lock();
                     let listened = inner.listens.end(id.as_str(), Some(played_ms));
                     let dur = inner.state.duration_ms.max(1);
@@ -942,12 +1045,21 @@ impl Player {
                     let ahead = inner.queue.peek_next(true).is_some();
                     let current = inner.state.track_id.as_ref() == Some(&id);
                     let last = completed && inner.pending_next.is_none() && !ahead;
+                    // «Until end of track»: the track ended by itself with nothing lined up.
+                    let unqueued = inner.pending_next.is_none();
+                    let stop = inner.sleep.on_track_end(completed, current && unqueued) == EndDecision::StopOnNext;
+                    if stop {
+                        inner.state.sleep = None;
+                    }
                     // The successor was still resolving when this track ran out.
-                    let stalled = completed && current && inner.pending_next.is_none() && ahead;
-                    (full, last, stalled, listened)
+                    let stalled = !stop && completed && current && inner.pending_next.is_none() && ahead;
+                    (full, last, stalled, stop && ahead, listened)
                 };
                 self.count_play(&id, full);
                 self.log_listens(listened.into_iter().collect());
+                if stop_on_next {
+                    self.stop_on_next();
+                }
                 if stalled {
                     self.lock().queue.advance(true);
                     (self.sink)(PlayerEvent::QueueChanged);
@@ -1087,6 +1199,142 @@ impl Player {
         }
     }
 
+    // ---------- sleep timer ----------
+
+    /// Arms the sleep timer, replacing a running one. «After N minutes» (1 to 720) fades the
+    /// sound out over its last 30 seconds and pauses; «end of track» lets the playing track
+    /// finish without blending into the next one and then stops on the next queue item.
+    /// Pausing and playing by hand keep the timer; a restart, [`Player::shutdown`] and a
+    /// hand-off end it. The new state goes out in `PlaybackState::sleep`.
+    pub fn set_sleep(&self, req: SleepRequest) -> AppResult<SleepView> {
+        let (view, restore, reline) = {
+            let mut inner = self.lock();
+            let had_block = inner.sleep.blocks_successor();
+            let has_track = inner.state.track_id.is_some();
+            let (view, restore) = inner.sleep.arm(req, now_ms(), has_track)?;
+            inner.state.sleep = Some(view);
+            (view, restore, had_block != inner.sleep.blocks_successor())
+        };
+        if let Some(action) = restore {
+            self.apply_sleep(action);
+        }
+        if reline {
+            // Arming clears a lined-up successor; replacing «end of track» lines it up again.
+            self.refresh_next();
+        }
+        {
+            let mut inner = self.lock();
+            self.emit_state(&mut inner);
+        }
+        self.sleep_wake.poke();
+        Ok(view)
+    }
+
+    /// Turns the sleep timer off; a running fade comes back to full volume within a second.
+    /// Nothing happens without a timer.
+    pub fn cancel_sleep(&self) {
+        let (had, restore, reline) = {
+            let mut inner = self.lock();
+            let had = inner.sleep.is_armed();
+            let had_block = inner.sleep.blocks_successor();
+            let restore = inner.sleep.cancel();
+            inner.state.sleep = None;
+            (had, restore, had_block)
+        };
+        if !had {
+            return;
+        }
+        if let Some(action) = restore {
+            self.apply_sleep(action);
+        }
+        if reline {
+            self.refresh_next();
+        }
+        {
+            let mut inner = self.lock();
+            self.emit_state(&mut inner);
+        }
+        self.sleep_wake.poke();
+    }
+
+    /// The running sleep timer, if any (also in [`Player::state`]).
+    pub fn sleep(&self) -> Option<SleepView> {
+        self.lock().sleep.view()
+    }
+
+    /// One step of the `player-sleep` thread: ticks the timer, applies what it answers and
+    /// returns how long to sleep (`None`: until poked).
+    fn sleep_step(&self) -> Option<Duration> {
+        let now = now_ms();
+        let (actions, wait) = {
+            let mut inner = self.lock();
+            if !inner.sleep.is_armed() {
+                return None;
+            }
+            let playing = matches!(inner.state.status, Status::Playing | Status::Buffering | Status::Loading);
+            let actions = inner.sleep.tick(now, playing);
+            if !actions.is_empty() {
+                inner.state.sleep = inner.sleep.view();
+            }
+            (actions, inner.sleep.wait(now))
+        };
+        for action in actions {
+            self.apply_sleep(action);
+        }
+        wait
+    }
+
+    /// Carries out a timer decision. The timer's own state (and `state.sleep`) is already
+    /// updated by the caller.
+    fn apply_sleep(&self, action: SleepAction) {
+        match action {
+            SleepAction::StartFade { ms } | SleepAction::Refade { ms } => {
+                self.engine.set_fader(0.0, ms);
+                let mut inner = self.lock();
+                self.emit_state(&mut inner);
+            }
+            SleepAction::Restore => self.engine.set_fader(1.0, RESTORE_MS),
+            // The fader stays down until the next Play puts it back, so the pause ramp never
+            // blips at full volume. `pause` emits the state without a timer.
+            SleepAction::Pause | SleepAction::PauseNow => self.pause(),
+            SleepAction::Clear => {
+                let mut inner = self.lock();
+                self.emit_state(&mut inner);
+            }
+        }
+    }
+
+    /// After a play from a pause: a running fade starts again from full over what is left.
+    fn refade_after_play(&self) {
+        let mut inner = self.lock();
+        if let Some(SleepAction::Refade { ms }) = inner.sleep.on_play(now_ms()) {
+            self.engine.set_fader(0.0, ms);
+            inner.state.sleep = inner.sleep.view();
+            self.emit_state(&mut inner);
+        }
+    }
+
+    /// «Until end of track» fired and a queue item follows: move to it and wait there, paused
+    /// at its start, so Play continues the queue. The timer is already cleared.
+    fn stop_on_next(&self) {
+        let next = {
+            let mut inner = self.lock();
+            let next = inner.queue.advance(true).map(|i| i.track_id.clone());
+            inner.queue_dirty = true;
+            next
+        };
+        (self.sink)(PlayerEvent::QueueChanged);
+        if let Some(id) = next {
+            self.load_track(&id, 0, false);
+            // The timer is gone, so the successor of the new current track can be lined up.
+            self.refresh_next();
+        }
+        let mut inner = self.lock();
+        self.emit_state(&mut inner);
+        drop(inner);
+        self.save_snapshot(true);
+    }
+
     // ---------- hand-off and release ----------
 
     /// The queue, live position, volume and mix, and whether it is playing: what a hand-off
@@ -1152,6 +1400,9 @@ impl Player {
                 inner.set_status(Status::Paused);
                 inner.position_dirty = true;
             }
+            // A parked player keeps no timer.
+            inner.sleep.cancel();
+            inner.state.sleep = None;
         }
         self.engine.pause();
         self.finish_listens();
@@ -1162,6 +1413,12 @@ impl Player {
     /// [`Player::shutdown`] ran (or the engine thread ended).
     pub fn is_shut_down(&self) -> bool {
         !self.engine.is_running()
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        self.sleep_wake.close();
     }
 }
 
@@ -1226,5 +1483,343 @@ mod tests {
         let (q, at, volume, mix) = restore(Some(s), None);
         assert_eq!((q.items().len(), at, volume, mix.is_none()), (2, 42_000, 0.5, true));
         assert_eq!(restore(None, None).1, 0);
+    }
+
+    // ---------- sleep timer ----------
+
+    use crate::sleep::{SleepKind, SleepTimer};
+    use mixtape_library::repo::{self as lib_repo, TrackMeta};
+
+    type Events = Arc<Mutex<Vec<PlayerEvent>>>;
+
+    /// A player over a temporary library of `n` tracks (all with the fixture as audio), the
+    /// first loaded paused as current. The audio device is never opened: nothing plays.
+    fn library_player(n: usize) -> (tempfile::TempDir, Arc<Player>, Events) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        std::fs::create_dir_all(dir.path().join("music")).unwrap();
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../audio/tests/fixtures/sine_opus.webm");
+        std::fs::copy(fixture, dir.path().join("music/a.webm")).unwrap();
+        let ids: Vec<String> = (0..n).map(|i| format!("t{i}")).collect();
+        let rows = ids.clone();
+        db.write(move |t| {
+            for id in &rows {
+                lib_repo::upsert_track(
+                    t,
+                    &TrackMeta {
+                        id: TrackId::from(id.as_str()),
+                        title: id.clone(),
+                        artists: vec![],
+                        album: None,
+                        track_no: None,
+                        duration_ms: 2000,
+                        cover_key: None,
+                    },
+                )?;
+                t.execute(
+                    "INSERT INTO media_files(track_id, path, container, size_bytes, last_access, location)
+                     VALUES (?1, 'music/a.webm', 'webm', 1, 0, 'library')",
+                    [id],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let events: Events = Arc::default();
+        let sink: EventSink = {
+            let events = events.clone();
+            Arc::new(move |e| events.lock().unwrap().push(e))
+        };
+        let player = Player::start(db, dir.path().to_path_buf(), sink, None).unwrap();
+        if n > 0 {
+            let ids: Vec<TrackId> = ids.iter().map(|s| TrackId::from(s.as_str())).collect();
+            player.lock().queue.set(ids.clone(), 0, QueueContext::None);
+            assert!(player.load_track(&ids[0], 0, false));
+        }
+        events.lock().unwrap().clear();
+        (dir, player, events)
+    }
+
+    fn states(events: &Events) -> Vec<PlaybackState> {
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match e {
+                PlayerEvent::State(s) => Some(s.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Arms a timer whose "now" was `ago_ms` earlier, as if it ran that long already.
+    fn arm_ago(player: &Player, req: SleepRequest, ago_ms: u64) {
+        let mut inner = player.lock();
+        let mut t = SleepTimer::new();
+        let (view, _) = t.arm(req, now_ms() - ago_ms, true).unwrap();
+        inner.sleep = t;
+        inner.state.sleep = Some(view);
+    }
+
+    fn set_status(player: &Player, status: Status) {
+        player.lock().state.status = status;
+    }
+
+    #[test]
+    fn successor_for_is_none_while_blocked() {
+        assert_eq!(successor_for(true, Some("t1")), None);
+        assert_eq!(successor_for(false, Some("t1")), Some("t1"));
+        assert_eq!(successor_for::<&str>(false, None), None);
+        assert_eq!(successor_for::<&str>(true, None), None);
+    }
+
+    #[test]
+    fn the_sleep_thread_ends_when_the_player_is_dropped() {
+        let (_dir, player, _events) = library_player(0);
+        let wake = player.sleep_wake.clone();
+        // The player, the thread and the test hold it; after the drop only the test does.
+        assert_eq!(Arc::strong_count(&wake), 3);
+        player.set_sleep(SleepRequest::After { minutes: 10 }).unwrap();
+        drop(player);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Arc::strong_count(&wake) > 1 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(Arc::strong_count(&wake), 1, "the player-sleep thread is gone");
+    }
+
+    #[test]
+    fn set_sleep_refuses_bad_minutes_and_end_of_track_without_a_track() {
+        let (_dir, player, events) = library_player(0);
+        for minutes in [0, 721] {
+            let e = player.set_sleep(SleepRequest::After { minutes }).unwrap_err();
+            assert_eq!(e.kind, ErrorKind::Invalid);
+        }
+        let e = player.set_sleep(SleepRequest::EndOfTrack).unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Invalid);
+        assert_eq!(player.sleep(), None);
+        assert!(states(&events).is_empty(), "a refused request changes nothing");
+        // Bounds that are fine.
+        assert!(player.set_sleep(SleepRequest::After { minutes: 1 }).is_ok());
+        assert!(player.set_sleep(SleepRequest::After { minutes: 720 }).is_ok());
+    }
+
+    #[test]
+    fn arm_and_cancel_show_in_the_state_and_emit_once_each() {
+        let (_dir, player, events) = library_player(2);
+        assert_eq!(player.state().sleep, None);
+        let view = player.set_sleep(SleepRequest::After { minutes: 30 }).unwrap();
+        assert_eq!(player.state().sleep, Some(view));
+        assert_eq!(player.sleep(), Some(view));
+        let seen = states(&events);
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].sleep, Some(view));
+        player.cancel_sleep();
+        assert_eq!(player.state().sleep, None);
+        assert_eq!(states(&events).len(), 2);
+        assert_eq!(states(&events)[1].sleep, None);
+        // Cancelling without a timer is a no-op, not even an event.
+        player.cancel_sleep();
+        assert_eq!(states(&events).len(), 2);
+        // Replacing emits the new view.
+        player.set_sleep(SleepRequest::After { minutes: 15 }).unwrap();
+        let v2 = player.set_sleep(SleepRequest::After { minutes: 45 }).unwrap();
+        assert_eq!(v2.minutes, Some(45));
+        assert_eq!(player.sleep().unwrap().minutes, Some(45));
+    }
+
+    #[test]
+    fn no_successor_is_lined_up_while_end_of_track_is_armed() {
+        let (_dir, player, _events) = library_player(2);
+        player.refresh_next();
+        assert_eq!(player.lock().pending_next, Some(TrackId::from("t1")));
+        let view = player.set_sleep(SleepRequest::EndOfTrack).unwrap();
+        assert_eq!(view.kind, SleepKind::EndOfTrack);
+        assert_eq!(player.lock().pending_next, None, "arming clears the lined-up successor");
+        // The engine asking for the next track gets nothing either.
+        player.on_engine(EngineEvent::NeedNext { id: "t0".into() });
+        assert_eq!(player.lock().pending_next, None);
+        player.refresh_next();
+        assert_eq!(player.lock().pending_next, None);
+        // A time timer does not block it, and neither does cancelling.
+        player.set_sleep(SleepRequest::After { minutes: 10 }).unwrap();
+        assert_eq!(player.lock().pending_next, Some(TrackId::from("t1")), "replaced: lined up again");
+        player.set_sleep(SleepRequest::EndOfTrack).unwrap();
+        assert_eq!(player.lock().pending_next, None);
+        player.cancel_sleep();
+        assert_eq!(player.lock().pending_next, Some(TrackId::from("t1")));
+    }
+
+    #[test]
+    fn a_natural_end_under_end_of_track_pauses_on_the_next_item() {
+        let (_dir, player, events) = library_player(3);
+        set_status(&player, Status::Playing);
+        player.set_sleep(SleepRequest::EndOfTrack).unwrap();
+        events.lock().unwrap().clear();
+
+        player.on_engine(EngineEvent::Ended { id: "t0".into(), played_ms: 2000, completed: true });
+        let st = player.state();
+        assert_eq!(st.track_id, Some(TrackId::from("t1")), "moved to the next item");
+        assert_eq!(st.status, Status::Paused);
+        assert_eq!(st.position_ms, 0);
+        assert_eq!(st.sleep, None, "the timer is spent");
+        assert_eq!(player.sleep(), None);
+        assert_eq!(player.lock().queue.current().unwrap().track_id.as_str(), "t1");
+        let queue_changed = events.lock().unwrap().iter().any(|e| matches!(e, PlayerEvent::QueueChanged));
+        assert!(queue_changed);
+        assert_eq!(states(&events).last().unwrap().sleep, None);
+        // The queue is saved at the new position.
+        let snap: Snapshot = settings::get(&player.db, SNAPSHOT_KEY).unwrap().unwrap();
+        assert_eq!(snap.queue.current().unwrap().track_id.as_str(), "t1");
+        // With the timer gone the successor of t1 is lined up again.
+        assert_eq!(player.lock().pending_next, Some(TrackId::from("t2")));
+    }
+
+    #[test]
+    fn a_skip_or_error_end_keeps_end_of_track_armed() {
+        let (_dir, player, _events) = library_player(3);
+        set_status(&player, Status::Playing);
+        player.set_sleep(SleepRequest::EndOfTrack).unwrap();
+        player.on_engine(EngineEvent::Ended { id: "t0".into(), played_ms: 700, completed: false });
+        assert!(player.sleep().is_some());
+        assert_eq!(player.state().track_id, Some(TrackId::from("t0")));
+        // An end of a track that is not the current one is not ours either.
+        player.on_engine(EngineEvent::Ended { id: "old".into(), played_ms: 2000, completed: true });
+        assert!(player.sleep().is_some());
+        assert_eq!(player.lock().queue.current().unwrap().track_id.as_str(), "t0");
+    }
+
+    #[test]
+    fn end_of_track_on_the_last_item_ends_the_queue_as_usual() {
+        let (_dir, player, _events) = library_player(1);
+        set_status(&player, Status::Playing);
+        player.set_sleep(SleepRequest::EndOfTrack).unwrap();
+        player.on_engine(EngineEvent::Ended { id: "t0".into(), played_ms: 2000, completed: true });
+        let st = player.state();
+        assert_eq!(st.status, Status::Idle);
+        assert_eq!(st.sleep, None);
+        assert_eq!(player.sleep(), None);
+    }
+
+    #[test]
+    fn end_of_track_with_repeat_one_stops_after_the_current_play() {
+        let (_dir, player, _events) = library_player(2);
+        player.set_repeat(Repeat::One);
+        set_status(&player, Status::Playing);
+        player.set_sleep(SleepRequest::EndOfTrack).unwrap();
+        player.on_engine(EngineEvent::Ended { id: "t0".into(), played_ms: 2000, completed: true });
+        let st = player.state();
+        assert_eq!(st.track_id, Some(TrackId::from("t0")), "the same track, waiting at its start");
+        assert_eq!(st.status, Status::Paused);
+        assert_eq!(st.sleep, None);
+    }
+
+    #[test]
+    fn a_time_timer_does_not_react_to_a_track_end() {
+        let (_dir, player, _events) = library_player(2);
+        set_status(&player, Status::Playing);
+        player.set_sleep(SleepRequest::After { minutes: 10 }).unwrap();
+        player.on_engine(EngineEvent::Ended { id: "t0".into(), played_ms: 2000, completed: true });
+        assert!(player.sleep().is_some());
+    }
+
+    #[test]
+    fn the_tick_starts_the_fade_once_and_pauses_at_the_deadline() {
+        let (_dir, player, events) = library_player(2);
+        set_status(&player, Status::Playing);
+        // A 15 minute timer that ran 14:40: inside the fade window.
+        arm_ago(&player, SleepRequest::After { minutes: 15 }, 14 * 60_000 + 40_000);
+        let wait = player.sleep_step().unwrap();
+        assert!(wait <= crate::sleep::TICK_MAX);
+        let fading = states(&events);
+        assert_eq!(fading.len(), 1);
+        assert!(fading[0].sleep.unwrap().fading);
+        assert!(player.sleep_step().is_some());
+        assert_eq!(states(&events).len(), 1, "the fade is announced once");
+        assert_eq!(player.state().status, Status::Playing);
+
+        // The deadline arrives: paused, timer gone, one state with no timer.
+        arm_ago(&player, SleepRequest::After { minutes: 1 }, 61_000);
+        assert_eq!(player.sleep_step(), None, "nothing left to wait for");
+        let st = player.state();
+        assert_eq!(st.status, Status::Paused);
+        assert_eq!(st.sleep, None);
+        assert_eq!(player.sleep(), None);
+        let last = states(&events).pop().unwrap();
+        assert_eq!(last.status, Status::Paused);
+        assert!(last.sleep.is_none());
+        // The volume setting is untouched by all of it.
+        assert_eq!(st.volume, 0.8);
+    }
+
+    #[test]
+    fn a_pc_that_slept_is_paused_at_once() {
+        let (_dir, player, _events) = library_player(1);
+        set_status(&player, Status::Playing);
+        arm_ago(&player, SleepRequest::After { minutes: 15 }, 15 * 60_000 + 6_000);
+        assert_eq!(player.sleep_step(), None);
+        assert_eq!(player.state().status, Status::Paused);
+        assert_eq!(player.sleep(), None);
+    }
+
+    #[test]
+    fn a_deadline_while_paused_just_clears_the_timer() {
+        let (_dir, player, events) = library_player(1);
+        assert_eq!(player.state().status, Status::Paused);
+        arm_ago(&player, SleepRequest::After { minutes: 15 }, 15 * 60_000 + 100);
+        assert_eq!(player.sleep_step(), None);
+        assert_eq!(player.state().status, Status::Paused);
+        assert_eq!(player.state().sleep, None);
+        let seen = states(&events);
+        assert_eq!(seen.len(), 1, "one state tells the interface");
+        assert_eq!(seen[0].sleep, None);
+    }
+
+    #[test]
+    fn a_manual_pause_keeps_the_timer_counting() {
+        let (_dir, player, _events) = library_player(1);
+        set_status(&player, Status::Playing);
+        let view = player.set_sleep(SleepRequest::After { minutes: 15 }).unwrap();
+        player.pause();
+        assert_eq!(player.sleep(), Some(view));
+        assert!(player.sleep_step().is_some(), "still ticking");
+        assert_eq!(player.state().sleep, Some(view));
+    }
+
+    #[test]
+    fn no_wakeups_without_a_timer_or_under_end_of_track() {
+        let (_dir, player, _events) = library_player(1);
+        assert_eq!(player.sleep_step(), None);
+        player.set_sleep(SleepRequest::EndOfTrack).unwrap();
+        assert_eq!(player.sleep_step(), None);
+        player.set_sleep(SleepRequest::After { minutes: 5 }).unwrap();
+        assert!(player.sleep_step().is_some());
+        player.cancel_sleep();
+        assert_eq!(player.sleep_step(), None);
+    }
+
+    #[test]
+    fn shutdown_drops_the_timer() {
+        let (_dir, player, _events) = library_player(1);
+        player.set_sleep(SleepRequest::After { minutes: 5 }).unwrap();
+        player.shutdown();
+        assert_eq!(player.sleep(), None);
+        assert_eq!(player.state().sleep, None);
+    }
+
+    #[test]
+    fn wake_signal_is_not_lost_and_close_ends_the_wait() {
+        let wake = SleepWake::default();
+        let seen = wake.generation();
+        wake.poke();
+        // A poke that landed before the wait makes it return at once.
+        let t = Instant::now();
+        assert!(wake.sleep(seen, None));
+        assert!(t.elapsed() < Duration::from_secs(1));
+        // A timeout returns true after the wait.
+        let seen = wake.generation();
+        assert!(wake.sleep(seen, Some(Duration::from_millis(20))));
+        wake.close();
+        assert!(!wake.sleep(wake.generation(), None));
     }
 }

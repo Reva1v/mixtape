@@ -1,6 +1,7 @@
 //! Types the player exposes to the UI.
 
 use crate::queue::Repeat;
+use crate::sleep::SleepView;
 use mixtape_core::{AlbumId, ArtistId, PlaylistId, TrackId};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -36,6 +37,11 @@ pub struct PlaybackState {
     /// Unix ms when `position_ms` was sampled.
     #[ts(type = "number")]
     pub timestamp_ms: u64,
+    /// The sleep timer, while one runs. Changes only when it is armed, cancelled, starts
+    /// fading or ends; the interface counts the time left itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sleep: Option<SleepView>,
 }
 
 /// What the user asked to play.
@@ -87,4 +93,42 @@ pub struct QueueView {
     /// Present while a mix is running.
     #[ts(optional)]
     pub chips: Option<Vec<Chip>>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sleep::SleepKind;
+
+    #[test]
+    fn old_state_json_without_sleep_reads_none() {
+        let json = r#"{"status":"paused","positionMs":5,"durationMs":9,"volume":0.5,
+            "repeat":"off","shuffle":false,"timestampMs":1}"#;
+        let s: PlaybackState = serde_json::from_str(json).unwrap();
+        assert_eq!(s.sleep, None);
+        assert_eq!(s.position_ms, 5);
+    }
+
+    #[test]
+    fn a_missing_sleep_is_not_serialized() {
+        let json = serde_json::to_value(PlaybackState::default()).unwrap();
+        assert!(json.get("sleep").is_none(), "{json}");
+    }
+
+    #[test]
+    fn sleep_round_trips_in_the_state() {
+        let view = SleepView {
+            kind: SleepKind::After,
+            minutes: Some(30),
+            deadline_ms: Some(1_800_000_000_000),
+            fade_start_ms: Some(1_799_999_970_000),
+            fading: true,
+        };
+        let state = PlaybackState { sleep: Some(view), ..Default::default() };
+        let json = serde_json::to_string(&state).unwrap();
+        assert!(json.contains(r#""sleep":{"kind":"after","minutes":30"#), "{json}");
+        let back: PlaybackState = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.sleep, Some(view));
+        assert_eq!(back, state);
+    }
 }

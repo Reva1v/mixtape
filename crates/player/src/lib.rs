@@ -6,6 +6,7 @@ pub mod mix;
 pub mod player;
 pub mod prefetch;
 pub mod queue;
+pub mod sleep;
 pub mod state;
 
 pub use analyzer::Analyzer;
@@ -14,4 +15,7 @@ pub use mix::{MixChip, MixPage, MixSession, MoreRequest};
 pub use player::{EventSink, Player, PlayerEvent, Snapshot};
 pub use prefetch::{Opened, StreamProvider};
 pub use queue::{Origin, Queue, QueueContext, QueueItem, Repeat};
+pub use sleep::{
+    EndDecision, SleepAction, SleepKind, SleepRequest, SleepTimer, SleepView,
+};
 pub use state::{Chip, PlaySource, PlaybackState, QueueEntry, QueueView, Status};
