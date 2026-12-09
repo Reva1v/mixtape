@@ -58,28 +58,28 @@ Lanes (disjoint files): **A** = `crates/library` + `crates/yt`,
 
 ## Phase 5: US1 wiring (lane C, after A is merged)
 
-- [ ] T015 [C] [US1] `crates/sync/src/audio_source.rs`: `AudioMap`, `MappedResolver`; tests with a fake `Resolve`:
+- [x] T015 [C] [US1] `crates/sync/src/audio_source.rs`: `AudioMap`, `MappedResolver`; tests with a fake `Resolve`:
   `resolve_one`, `resolve_batch` (mixed mapped and plain ids), `cached`, `invalidate`, results keyed by original ids
-- [ ] T016 [C] [US1] same file: `decide` (pure), `Lookup` trait, `check` and `Checker` (own `Pacer`, cap 100, one
+- [x] T016 [C] [US1] same file: `decide` (pure), `Lookup` trait, `check` and `Checker` (own `Pacer`, cap 100, one
   sweep at a time, 429 stops the run); tests with a fake `Lookup` on a test database: paired, search hit, live/remix
   lookalike miss, other artist miss, seed is audio, network error and 429 write nothing (and back the pacer off),
   found audio row stored as `remote`, sweep stops at 100; `decide` covers at least the 8 SC-001 cases
-- [ ] T017 [C] [US1] `crates/sync/src/sources.rs`: `set_kind` on save; test: a sync save re-run after
+- [x] T017 [C] [US1] `crates/sync/src/sources.rs`: `set_kind` on save; test: a sync save re-run after
   `set_pref(clip)` and after `set_found` keeps both, and a `Unknown` kind does not erase a known one
-- [ ] T018 [C] [US1, US2] `crates/sync/src/downloader.rs`: inline `check_now` for unchecked candidates, file name
+- [x] T018 [C] [US1, US2] `crates/sync/src/downloader.rs`: inline `check_now` for unchecked candidates, file name
   `library/{id}~{source}.{ext}` + `set_file_source`, replacement keeps the old file until commit, `promote_for(..,
   Download)`, `cancel_track`; tests with a fake `Resolve` and fake `Lookup`: order check → resolve, names, old file deleted only after
   commit, cancelled job leaves no `.part`, tombstoned cached track not promoted
-- [ ] T019 [C] [US1, US2] `crates/session`: construct `AudioMap`/`MappedResolver`/`Checker` (`state.rs`,
+- [x] T019 [C] [US1, US2] `crates/session`: construct `AudioMap`/`MappedResolver`/`Checker` (`state.rs`,
   `background.rs`: purge trash at start, sweep 60 s after start and after each sync), `streaming.rs` loudness through
   the map, commands `track_set_audio_version`, `audio_versions`, `library_remove`, `library_restore` (+ `lib.rs`,
   `build.rs`), `track_download`/`catalog_download`/`track_set_liked`/`autosave` per plan Rules; tests for the pure
   parts (which promote reason and tombstone rule each path uses) where they can run without Tauri
-- [ ] T020 [C] [US1, US2] UI: `lib/stores/audioVersions.svelte.ts`; `trackMenu.ts` remove (`canRemove`), undo toast,
+- [x] T020 [C] [US1, US2] UI: `lib/stores/audioVersions.svelte.ts`; `trackMenu.ts` remove (`canRemove`), undo toast,
   version items; i18n en/uk/ru keys from plan (en is the reference shape); dev mock answers the new commands; vitest:
   menu for owned, broken, local, remote, audio and clip versions; undo calls `library_restore`; expired undo shows
   `restoreExpired`
-- [ ] T021 [C] Lane C gates: `cargo test -p mixtape-sync -p mixtape-session`, clippy, `pnpm -C ui check`, `pnpm -C ui test`, commit
+- [x] T021 [C] Lane C gates: `cargo test -p mixtape-sync -p mixtape-session`, clippy, `pnpm -C ui check`, `pnpm -C ui test`, commit
 
 ## Phase 6: Merge and checks (orchestrator)
 

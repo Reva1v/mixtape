@@ -60,15 +60,15 @@ Crates `mixtape-sync`, `mixtape-player`, `mixtape-library` only.
 
 ## Phase 4: PC UI — `ui/` (US1, US2, US3, US4)
 
-- [ ] T031 [P] [US1] `ui/src/lib/ipc/carry.ts` (invoke wrappers + event listeners) and the mock in `ui/src/lib/ipc/mock.ts` for dev without Rust
-- [ ] T032 [P] [US1] Pure `ui/src/lib/stores/carryView.ts`: `button(status, queueEmpty) -> { visible, disabled, label, reason }` («Продолжить на <имя>», «Телефон не на связи: откройте Mixtape на телефоне», «Обновите Mixtape на телефоне», sending), `showHint(hint, { visibleSince, hiddenFor, playing, dismissed })` (cold start or hidden ≥ 5 min; within 15 s of that a late hint still shows)
-- [ ] T033 [US1] Vitest `ui/src/lib/stores/carryView.test.ts`: every status combination of `button` (not paired → hidden, empty queue, unreachable, outdated, sending, ready); `showHint` at 4:59 vs 5:00 hidden, late hint at 14 s vs 16 s, local playing, dismissed stamp
-- [ ] T034 [US1] `ui/src/lib/stores/carry.svelte.ts`: status/hint/sending state from events; `send()` with toasts on `carry:result` («Играет на <имя>» / reason)
-- [ ] T035 [US1] New `ui/src/lib/ui/ContinueButton.svelte` (phone icon, tooltip with the reason when disabled, spinner while sending, focusable) in `ui/src/lib/ui/MiniPlayer.svelte` next to the queue button and in `ui/src/screens/FullscreenPlayer.svelte`; keep `MiniPlayer.test.ts` / `FullscreenPlayer.test.ts` green and add a case that the button renders only when paired
-- [ ] T036 [US3] New `ui/src/lib/ui/ContinueHint.svelte` above the mini player in `ui/src/App.svelte`: cover, «Играло на <имя> — продолжить?», title and `m:ss`, «Продолжить» / ✕, enter/leave transition; hides on local play
-- [ ] T037 [US1] `ui/src/lib/trayMenu/TrayMenu.svelte`: «Продолжить на телефоне» item (disabled with reason from the snapshot)
-- [ ] T038 [US1] Shortcut: pick a free combination in `ui/src/lib/stores/hotkeys.ts` (check the existing list), add it to `ui/src/lib/ui/Shortcuts.svelte`
-- [ ] T039 [US1] Strings ru/uk/en in `ui/src/lib/i18n/{ru,uk,en}/` (new `carry.ts` + tray entry) with skill `i18n-keys`
+- [x] T031 [P] [US1] `ui/src/lib/ipc/carry.ts` (invoke wrappers + event listeners) and the mock in `ui/src/lib/ipc/mock.ts` for dev without Rust
+- [x] T032 [P] [US1] Pure `ui/src/lib/stores/carryView.ts`: `button(status, queueEmpty) -> { visible, disabled, label, reason }` («Продолжить на <имя>», «Телефон не на связи: откройте Mixtape на телефоне», «Обновите Mixtape на телефоне», sending), `showHint(hint, { visibleSince, hiddenFor, playing, dismissed })` (cold start or hidden ≥ 5 min; within 15 s of that a late hint still shows)
+- [x] T033 [US1] Vitest `ui/src/lib/stores/carryView.test.ts`: every status combination of `button` (not paired → hidden, empty queue, unreachable, outdated, sending, ready); `showHint` at 4:59 vs 5:00 hidden, late hint at 14 s vs 16 s, local playing, dismissed stamp
+- [x] T034 [US1] `ui/src/lib/stores/carry.svelte.ts`: status/hint/sending state from events; `send()` with toasts on `carry:result` («Играет на <имя>» / reason)
+- [x] T035 [US1] New `ui/src/lib/ui/ContinueButton.svelte` (phone icon, tooltip with the reason when disabled, spinner while sending, focusable) in `ui/src/lib/ui/MiniPlayer.svelte` next to the queue button and in `ui/src/screens/FullscreenPlayer.svelte`; keep `MiniPlayer.test.ts` / `FullscreenPlayer.test.ts` green and add a case that the button renders only when paired
+- [x] T036 [US3] New `ui/src/lib/ui/ContinueHint.svelte` above the mini player in `ui/src/App.svelte`: cover, «Играло на <имя> — продолжить?», title and `m:ss`, «Продолжить» / ✕, enter/leave transition; hides on local play
+- [x] T037 [US1] `ui/src/lib/trayMenu/TrayMenu.svelte`: «Продолжить на телефоне» item (disabled with reason from the snapshot)
+- [x] T038 [US1] Shortcut: pick a free combination in `ui/src/lib/stores/hotkeys.ts` (check the existing list), add it to `ui/src/lib/ui/Shortcuts.svelte`
+- [x] T039 [US1] Strings ru/uk/en in `ui/src/lib/i18n/{ru,uk,en}/` (new `carry.ts` + tray entry) with skill `i18n-keys`
 - [ ] T040 `pnpm -C ui check` and `pnpm -C ui test` green
 
 ---
