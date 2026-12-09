@@ -85,11 +85,11 @@ Starts after T020. Paths are relative to `../mixtape-android`.
 - [x] T046 [US2] Command `carry_send`: with a link → as the PC; without → dial on demand (all addresses, any network, 8 s budget, `watch` then transfer, close afterwards unless `want_link`); the phone pauses only after the PC was reached and the transfer is sent, resumes on failure; texts «ПК не найден: запустите Mixtape на компьютере», «Обновите Mixtape на ПК», «ПК не ответил»
 - [x] T047 [US3] Commands `carry_status`, `carry_hint`, `carry_accept_hint`, `carry_dismiss_hint` (as the PC); register all in `lib.rs`
 - [x] T048 [US1] Tests in `src-tauri/src/carry.rs`: send with a fake PC over duplex (ok / refused / timeout → resume), dial-on-demand failure keeps playing, take-over in background path calls the player once, `Outdated` maps to the update text
-- [ ] T049 [P] [US1] `src/lib/carry.svelte.ts` + pure view helper with vitest (same cases as T033, phone wording «Продолжить на ПК», «ПК не найден…»)
-- [ ] T050 [US1] New `src/components/ContinueButton.svelte` in `src/components/PlayerSheet.svelte` (top bar) and an entry in the player's ⋯ menu; spinner while dialling
-- [ ] T051 [US3] New `src/components/ContinueHint.svelte` above `src/components/MiniPlayer.svelte` in `src/App.svelte` (cold start / resume after ≥ 5 min)
-- [ ] T052 [US1] Strings ru/uk/en in the phone's `src/lib/i18n/` (`i18n-keys`); Rust texts via `tr`
-- [ ] T053 Phone gates: `cargo test` and `cargo clippy` in `src-tauri`, `svelte-check`, vitest, Kotlin build per that repo's docs; update `docs/STATUS.md` stage table with the tag
+- [x] T049 [P] [US1] `src/lib/carry.svelte.ts` + pure view helper with vitest (same cases as T033, phone wording «Продолжить на ПК», «ПК не найден…»)
+- [x] T050 [US1] New `src/components/ContinueButton.svelte` in `src/components/PlayerSheet.svelte` (top bar) and an entry in the player's ⋯ menu; spinner while dialling
+- [x] T051 [US3] New `src/components/ContinueHint.svelte` above `src/components/MiniPlayer.svelte` in `src/App.svelte` (cold start / resume after ≥ 5 min)
+- [x] T052 [US1] Strings ru/uk/en in the phone's `src/lib/i18n/` (`i18n-keys`); Rust texts via `tr`
+- [x] T053 Phone gates: `cargo test` and `cargo clippy` in `src-tauri`, `svelte-check`, vitest, Kotlin build per that repo's docs; update `docs/STATUS.md` stage table with the tag
 
 ---
 
@@ -99,7 +99,7 @@ Starts after T020. Paths are relative to `../mixtape-android`.
 - [ ] T055 Mutation check (skill `mutation-check`) of `carry::{validate, to_snapshot, hint, from_snapshot}`, the rev gate in `exchange.rs` and the timers in `drive`, once after the merge
 - [ ] T056 Update `specs/001-mixtape-mvp/STATUS.md`; run `clean-cache` (dry run first)
 - [ ] T057 Owner checks quickstart 1–10 (two machines, phone, battery, version mismatch), only with consent and when sound is OK; record results in quickstart.md
-- [ ] T058 Releases: PC `0.9.0` per `mixtape-release` (`scripts/release.ps1`; `-NoIsland` unless the island moves too), then the phone moves its `mixtape-*` lines from the `-android` tag to `v0.9.0` and releases its next minor via its `scripts/release.ps1`; note in both STATUS files that old/new combinations were checked (T057 step 9)
+- [x] T058 Releases: PC `0.9.0` per `mixtape-release` (`scripts/release.ps1`; `-NoIsland` unless the island moves too), then the phone moves its `mixtape-*` lines from the `-android` tag to `v0.9.0` and releases its next minor via its `scripts/release.ps1`; note in both STATUS files that old/new combinations were checked (T057 step 9)
 
 ---
 
