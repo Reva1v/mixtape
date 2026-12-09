@@ -1,0 +1,263 @@
+{
+ "responseContext": {
+  "visitorData": "CgtWaXNpdG9yRGF0YQ%3D%3D"
+ },
+ "contents": {
+  "singleColumnMusicWatchNextResultsRenderer": {
+   "tabbedRenderer": {
+    "watchNextTabbedResultsRenderer": {
+     "tabs": [
+      {
+       "tabRenderer": {
+        "content": {
+         "musicQueueRenderer": {
+          "content": {
+           "playlistPanelRenderer": {
+            "playlistId": "RDAMVMlYBUbBu4W08",
+            "contents": [
+             {
+              "playlistPanelVideoWrapperRenderer": {
+               "counterpart": [
+                {
+                 "counterpartRenderer": {
+                  "playlistPanelVideoRenderer": {
+                   "lengthText": {
+                    "runs": [
+                     {
+                      "text": "3:34"
+                     }
+                    ]
+                   },
+                   "longBylineText": {
+                    "runs": [
+                     {
+                      "text": "Rick Astley"
+                     },
+                     {
+                      "text": " • "
+                     },
+                     {
+                      "text": "1,8 млрд просмотров"
+                     },
+                     {
+                      "text": " • "
+                     },
+                     {
+                      "text": "Отметок \"Нравится\": 19 млн"
+                     }
+                    ]
+                   },
+                   "navigationEndpoint": {
+                    "watchEndpoint": {
+                     "params": "OAHyAQIIAaIDC2xZQlViQnU0VzA4kgQjUVBWb2F1cEgxTS1IeW5fLVBfdDJwWW1UVTQzUV9rbnpjazagBAU%3D",
+                     "playlistId": "RDAMVMlYBUbBu4W08",
+                     "videoId": "dQw4w9WgXcQ",
+                     "watchEndpointMusicSupportedConfigs": {
+                      "watchEndpointMusicConfig": {
+                       "hasPersistentPlaylistPanel": true,
+                       "musicVideoType": "MUSIC_VIDEO_TYPE_OMV"
+                      }
+                     }
+                    }
+                   },
+                   "selected": true,
+                   "thumbnail": {
+                    "thumbnails": [
+                     {
+                      "height": 225,
+                      "url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg?sqp=-oaymwEWCJADEOEBIAQqCggAEOADGC0guwJIWg&rs=AMzJL3lrEQLVd7aUH6RTaLjc4JkVVNINHQ",
+                      "width": 400
+                     }
+                    ]
+                   },
+                   "title": {
+                    "runs": [
+                     {
+                      "text": "Never Gonna Give You Up"
+                     }
+                    ]
+                   },
+                   "videoId": "dQw4w9WgXcQ"
+                  }
+                 }
+                }
+               ],
+               "primaryRenderer": {
+                "playlistPanelVideoRenderer": {
+                 "lengthText": {
+                  "runs": [
+                   {
+                    "text": "3:34"
+                   }
+                  ]
+                 },
+                 "longBylineText": {
+                  "runs": [
+                   {
+                    "navigationEndpoint": {
+                     "browseEndpoint": {
+                      "browseEndpointContextSupportedConfigs": {
+                       "browseEndpointContextMusicConfig": {
+                        "pageType": "MUSIC_PAGE_TYPE_ARTIST"
+                       }
+                      },
+                      "browseId": "UCwZEU0wAwIyZb4x5G_KJp2w"
+                     }
+                    },
+                    "text": "Rick Astley"
+                   },
+                   {
+                    "text": " • "
+                   },
+                   {
+                    "navigationEndpoint": {
+                     "browseEndpoint": {
+                      "browseEndpointContextSupportedConfigs": {
+                       "browseEndpointContextMusicConfig": {
+                        "pageType": "MUSIC_PAGE_TYPE_ALBUM"
+                       }
+                      },
+                      "browseId": "MPREb_dcYZhAh5urI"
+                     }
+                    },
+                    "text": "Whenever You Need Somebody"
+                   },
+                   {
+                    "text": " • "
+                   },
+                   {
+                    "text": "1987"
+                   }
+                  ]
+                 },
+                 "navigationEndpoint": {
+                  "watchEndpoint": {
+                   "index": 0,
+                   "params": "OAHyAQIIAZIEI1FQVm9hdXBIMU0tSHluXy1QX3QycFltVFU0M1Ffa256Y2s2",
+                   "playlistId": "RDAMVMlYBUbBu4W08",
+                   "videoId": "lYBUbBu4W08",
+                   "watchEndpointMusicSupportedConfigs": {
+                    "watchEndpointMusicConfig": {
+                     "hasPersistentPlaylistPanel": true,
+                     "musicVideoType": "MUSIC_VIDEO_TYPE_ATV"
+                    }
+                   }
+                  }
+                 },
+                 "selected": true,
+                 "thumbnail": {
+                  "thumbnails": [
+                   {
+                    "height": 60,
+                    "url": "https://yt3.googleusercontent.com/eC9DfRcYSk4FE-fvDCJSu_4xsKdVMKxwmFTYFZwP8OqB7R4TKxAjKoR-Kp1lXeRi2WddPFYulSte4eW-=w60-h60-l90-rj",
+                    "width": 60
+                   }
+                  ]
+                 },
+                 "title": {
+                  "runs": [
+                   {
+                    "text": "Never Gonna Give You Up"
+                   }
+                  ]
+                 },
+                 "videoId": "lYBUbBu4W08"
+                }
+               }
+              }
+             },
+             {
+              "playlistPanelVideoRenderer": {
+               "lengthText": {
+                "runs": [
+                 {
+                  "text": "2:59"
+                 }
+                ]
+               },
+               "longBylineText": {
+                "runs": [
+                 {
+                  "navigationEndpoint": {
+                   "browseEndpoint": {
+                    "browseEndpointContextSupportedConfigs": {
+                     "browseEndpointContextMusicConfig": {
+                      "pageType": "MUSIC_PAGE_TYPE_ARTIST"
+                     }
+                    },
+                    "browseId": "UCTDgytuSjhRmw-8llQ2vnhA"
+                   }
+                  },
+                  "text": "Paul Engemann"
+                 },
+                 {
+                  "text": " • "
+                 },
+                 {
+                  "navigationEndpoint": {
+                   "browseEndpoint": {
+                    "browseEndpointContextSupportedConfigs": {
+                     "browseEndpointContextMusicConfig": {
+                      "pageType": "MUSIC_PAGE_TYPE_ALBUM"
+                     }
+                    },
+                    "browseId": "MPREb_sVplxZ95nCs"
+                   }
+                  },
+                  "text": "Scarface (Expanded Motion Picture Soundtrack)"
+                 },
+                 {
+                  "text": " • "
+                 },
+                 {
+                  "text": "2022"
+                 }
+                ]
+               },
+               "navigationEndpoint": {
+                "watchEndpoint": {
+                 "index": 2,
+                 "params": "OAHyAQIIAZIEI1FQVm9hdXBIMU0tSHluXy1QX3QycFltVFU0M1Ffa256Y2s2",
+                 "playlistId": "RDAMVMlYBUbBu4W08",
+                 "videoId": "TgHi0LxiPfg",
+                 "watchEndpointMusicSupportedConfigs": {
+                  "watchEndpointMusicConfig": {
+                   "hasPersistentPlaylistPanel": true,
+                   "musicVideoType": "MUSIC_VIDEO_TYPE_ATV"
+                  }
+                 }
+                }
+               },
+               "selected": false,
+               "thumbnail": {
+                "thumbnails": [
+                 {
+                  "height": 60,
+                  "url": "https://yt3.googleusercontent.com/p7cvCZewVJk-UfrRmANGtRSz-BbEBhLlTC4_M9KgAI8EKmTCWtSLdXqBWjWxu5OJsiOBgqwBup1c7B6b=w60-h60-l90-rj",
+                  "width": 60
+                 }
+                ]
+               },
+               "title": {
+                "runs": [
+                 {
+                  "text": "Scarface (Push It To The Limit)"
+                 }
+                ]
+               },
+               "videoId": "TgHi0LxiPfg"
+              }
+             }
+            ]
+           }
+          }
+         }
+        }
+       }
+      }
+     ]
+    }
+   }
+  }
+ }
+}
