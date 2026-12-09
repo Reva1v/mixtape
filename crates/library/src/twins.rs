@@ -55,6 +55,8 @@ const VIDEO_WORDS: &[&str] = &[
     "explicit",
     "full",
     "song",
+    "bonus",
+    "track",
     "клип",
     "кліп",
     "видео",
@@ -266,7 +268,8 @@ pub fn same_artist(a: &str, b: &str) -> bool {
     !a.is_empty() && a == b
 }
 
-/// Drops a leading «Artist - » that uploads without an art track put into the title.
+/// Drops a leading «Artist - » (or a longer credit line holding the artist) that uploads
+/// without an art track put into the title.
 fn without_artist_prefix(title: &str, artist: &str) -> String {
     let t = normalize(title);
     let a = normalize(artist);
@@ -275,6 +278,24 @@ fn without_artist_prefix(title: &str, artist: &str) -> String {
             let prefix = format!("{a}{sep}");
             if let Some(rest) = t.strip_prefix(&prefix)
                 && !rest.trim().is_empty()
+            {
+                return rest.to_owned();
+            }
+        }
+        // «Lil Peep & XXXTENTACION - Falling Down» by «Lil Peep»: a credit line that holds the
+        // first artist's words, before the first dash.
+        let artist_words = words(&a);
+        if let Some((i, len)) = [" - ", " – ", " — "]
+            .iter()
+            .filter_map(|sep| t.find(sep).map(|i| (i, sep.len())))
+            .min_by_key(|(i, _)| *i)
+        {
+            let (prefix, rest) = (&t[..i], &t[i + len..]);
+            if !rest.trim().is_empty()
+                && !artist_words.is_empty()
+                && words(prefix)
+                    .windows(artist_words.len())
+                    .any(|w| w == artist_words.as_slice())
             {
                 return rest.to_owned();
             }
@@ -481,6 +502,54 @@ mod tests {
         // Another song.
         assert!(!pair(studio, ("Other Song", "Band", 200), t));
         assert!(!pair(("Song Two", "Band", 200), studio, t));
+    }
+
+    #[test]
+    fn credit_line_prefix_and_bonus_track_do_not_block() {
+        let t = SEARCH_TOLERANCE_MS;
+        let clip = ("Lil Peep & XXXTENTACION - Falling Down", "LiL PEEP", 198);
+        // The real pair from the live probe 2026-12-09.
+        assert!(pair(clip, ("Falling Down (Bonus Track)", "Lil Peep", 197), t));
+        assert!(pair(
+            clip,
+            ("Lil Peep - Falling Down (Bonus Track)", "Lil Peep", 197),
+            t
+        ));
+        assert!(pair(
+            ("Artist feat. Guest - Song (Official Video)", "Artist", 200),
+            ("Song", "Artist", 200),
+            t
+        ));
+        assert_eq!(clean_title("Falling Down (Bonus Track)"), "falling down");
+        // A song named «Track» keeps its name.
+        assert_eq!(clean_title("Track"), "track");
+        // Still different: another artist, another song, no artist in the prefix.
+        assert!(!pair(clip, ("Falling Down", "Lil Tracy", 198), t));
+        assert!(!pair(clip, ("Falling Up (Bonus Track)", "Lil Peep", 198), t));
+        assert!(!pair(
+            ("Some Other Crew - Falling Down", "LiL PEEP", 198),
+            ("Falling Down", "Lil Peep", 198),
+            t
+        ));
+        // Version marks still block, with or without the credit line and the bonus mark.
+        for mark in ["Remix", "Live", "Sped Up", "Slowed", "Instrumental"] {
+            for cand in [
+                format!("Falling Down ({mark})"),
+                format!("Lil Peep - Falling Down ({mark}) (Bonus Track)"),
+                format!("Falling Down - {mark}"),
+            ] {
+                assert!(!pair(clip, (&cand, "Lil Peep", 198), t), "{cand}");
+            }
+            let marked = format!("Lil Peep & XXXTENTACION - Falling Down ({mark})");
+            assert!(
+                !pair(
+                    (&marked, "LiL PEEP", 198),
+                    ("Falling Down (Bonus Track)", "Lil Peep", 198),
+                    t
+                ),
+                "{marked}"
+            );
+        }
     }
 
     #[test]

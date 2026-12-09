@@ -3,7 +3,7 @@
 //! a broken item is skipped instead of failing the page.
 
 use crate::api::{VideoKind, YtTrack};
-use crate::innertube::InnerTube;
+use crate::innertube::{InnerTube, logged_in};
 use crate::parse::{self, find_all, find_first, text};
 use crate::{Result, YtError};
 use mixtape_core::{TrackId, tr};
@@ -162,6 +162,11 @@ pub struct SeedVersions {
     pub audio: Option<YtTrack>,
 }
 
+/// Cookies are set but YouTube answered as to a guest: the session is dead.
+fn session_lost(authenticated: bool, resp: &Value) -> bool {
+    authenticated && logged_in(resp) == Some(false)
+}
+
 /// Finds the panel row of `seed` in a `next` response (a plain row, or a wrapper with the seed
 /// as its primary or a counterpart) and reads its kind and its audio counterpart.
 pub fn seed_versions(resp: &Value, seed: &TrackId) -> SeedVersions {
@@ -284,9 +289,14 @@ impl InnerTube {
 
     /// Kind of `seed` and its paired audio version: one `next` call with the same body as
     /// [`InnerTube::radio`] (the panel's first row is the seed). A response with no queue panel
-    /// is an error, not «no audio version».
+    /// is an error, not «no audio version». So is an answer served to a guest although cookies
+    /// are set: the pairing rows are not sent then, and «no pairing» would be a false answer
+    /// (`Auth`, as for [`InnerTube::browse_signed_in`]).
     pub async fn seed_versions(&self, seed: &TrackId) -> Result<SeedVersions> {
         let resp = self.call("next", radio_body(seed)).await?;
+        if session_lost(self.is_authenticated(), &resp) {
+            return Err(YtError::Auth);
+        }
         if parse_page(&resp).is_none() {
             return Err(YtError::Unavailable(
                 tr(
@@ -560,6 +570,55 @@ mod tests {
         let v = seed_versions(&resp, &TrackId::new("Gs069dndIYk"));
         assert_eq!(v.seed_kind, VideoKind::Video);
         assert_eq!(v.audio.unwrap().id.as_str(), "OBM0DO8Xt1c");
+    }
+
+    #[test]
+    fn signed_out_queue_has_no_counterparts() {
+        // Real signed-out responses (2026-12-09, the session cookies had expired): every row is a
+        // plain renderer of the seed's own kind, and nothing in them names the other version.
+        // The audio/clip pairing has to come from elsewhere then (the songs search).
+        let resp = fixture("next_guest_clip.json");
+        assert!(find_all(&resp, "playlistPanelVideoWrapperRenderer").is_empty());
+        let v = seed_versions(&resp, &TrackId::new("N2Y2vQ-1m7M"));
+        assert_eq!(
+            v,
+            SeedVersions {
+                seed_kind: VideoKind::Video,
+                audio: None
+            }
+        );
+        let page = parse_page(&resp).unwrap();
+        assert_eq!(page.tracks[0].id.as_str(), "N2Y2vQ-1m7M");
+        assert_eq!(page.tracks[0].kind, VideoKind::Video);
+        assert_eq!(page.tracks[0].duration_ms, 178_000);
+
+        let resp = fixture("next_guest_audio.json");
+        let v = seed_versions(&resp, &TrackId::new("LXyjfMkw5zU"));
+        assert_eq!(
+            v,
+            SeedVersions {
+                seed_kind: VideoKind::Audio,
+                audio: None
+            }
+        );
+        // The clip is not in the audio seed's queue at all.
+        assert_eq!(
+            seed_versions(&resp, &TrackId::new("N2Y2vQ-1m7M")).seed_kind,
+            VideoKind::Unknown
+        );
+    }
+
+    #[test]
+    fn a_guest_answer_to_a_signed_in_client_is_a_lost_session() {
+        let answer = |flag: &str| {
+            json!({"responseContext": {"serviceTrackingParams": [
+                {"service": "GFEEDBACK", "params": [{"key": "logged_in", "value": flag}]}]}})
+        };
+        assert!(session_lost(true, &answer("0")));
+        assert!(!session_lost(true, &answer("1")));
+        // A guest client was never signed in; an answer with no flag says nothing.
+        assert!(!session_lost(false, &answer("0")));
+        assert!(!session_lost(true, &json!({})));
     }
 
     #[test]
