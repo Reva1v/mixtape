@@ -4,6 +4,7 @@
 
 pub mod api;
 pub mod auth;
+pub mod chain;
 pub mod direct;
 pub mod home;
 pub mod innertube;
