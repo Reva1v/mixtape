@@ -10,7 +10,7 @@
 
 ## Phase 1: Setup
 
-- [ ] T001 Create branch `010-continue-on-device` from `main`; agents work in worktrees off it (skill `parallel-agents`)
+- [x] T001 Create branch `010-continue-on-device` from `main`; agents work in worktrees off it (skill `parallel-agents`)
 
 ---
 
@@ -35,7 +35,7 @@ Crates `mixtape-sync`, `mixtape-player`, `mixtape-library` only.
 - [x] T016 In `carry.rs`: `trait Host` (contract), `enum Out { State(PlayState), Transfer { state, reply: oneshot::Sender<Result<(), TransferFailure>> } }`, `async fn drive(live, host, outbox)`: ping after `PING_EVERY` (30 s) of silence, close after `DEAD_AFTER` (75 s) without a frame, coalesce outgoing states (≤ 1/s, newest wins), answer `transfer` via `host.take_over` (`busy` while an own transfer waits or a take-over runs), match `transferDone` by id, `TRANSFER_TIMEOUT` (10 s) → `TransferFailure::Timeout`, `Unknown` ignored, `host.heard(..)` on `watching`/`state`/`ping` and with `link_up = false` on close
 - [x] T017 Tests for T016 over duplex with `tokio::time::pause`: states both ways; 10 states in 100 ms → at most 2 frames and the last state arrives; transfer ok; transfer refused (`nothing`) reaches the sender's reply; no answer → `Timeout` at 10 s; both sides send a transfer at once → both `busy`; ping/pong keep a quiet link up past 75 s; a silent peer → closed at 75 s and `heard(.., false)`; an `Unknown` frame doesn't close; outbox dropped → link closes cleanly
 - [x] T018 Test in `exchange.rs` or `carry.rs`: server holding a live link for device A gets a second `watch` from A → the first `drive` ends, the second works (helper `keep_newest` for the host's link slot, pure)
-- [ ] T019 `cargo test -p mixtape-sync -p mixtape-player -p mixtape-library` and `cargo clippy -p mixtape-sync -p mixtape-player -p mixtape-library --all-targets -- -D warnings` green; `cargo check -p mixtape` (desktop builds on the same crates)
+- [x] T019 `cargo test -p mixtape-sync -p mixtape-player -p mixtape-library` and `cargo clippy -p mixtape-sync -p mixtape-player -p mixtape-library --all-targets -- -D warnings` green; `cargo check -p mixtape` (desktop builds on the same crates)
 
 **Checkpoint**: contract fixed; merge to the feature branch, then T020.
 
@@ -69,7 +69,7 @@ Crates `mixtape-sync`, `mixtape-player`, `mixtape-library` only.
 - [x] T037 [US1] `ui/src/lib/trayMenu/TrayMenu.svelte`: «Продолжить на телефоне» item (disabled with reason from the snapshot)
 - [x] T038 [US1] Shortcut: pick a free combination in `ui/src/lib/stores/hotkeys.ts` (check the existing list), add it to `ui/src/lib/ui/Shortcuts.svelte`
 - [x] T039 [US1] Strings ru/uk/en in `ui/src/lib/i18n/{ru,uk,en}/` (new `carry.ts` + tray entry) with skill `i18n-keys`
-- [ ] T040 `pnpm -C ui check` and `pnpm -C ui test` green
+- [x] T040 `pnpm -C ui check` and `pnpm -C ui test` green
 
 ---
 
@@ -95,9 +95,9 @@ Starts after T020. Paths are relative to `../mixtape-android`.
 
 ## Phase 6: Polish, owner checks, releases
 
-- [ ] T054 Merge the PC agents' branches into `010-continue-on-device`; full `cargo build`, `cargo clippy --workspace -- -D warnings`, `cargo test --workspace`, `pnpm -C ui check`, `pnpm -C ui test` (one run, after the merge)
+- [x] T054 Merge the PC agents' branches into `010-continue-on-device`; full `cargo build`, `cargo clippy --workspace -- -D warnings`, `cargo test --workspace`, `pnpm -C ui check`, `pnpm -C ui test` (one run, after the merge)
 - [ ] T055 Mutation check (skill `mutation-check`) of `carry::{validate, to_snapshot, hint, from_snapshot}`, the rev gate in `exchange.rs` and the timers in `drive`, once after the merge
-- [ ] T056 Update `specs/001-mixtape-mvp/STATUS.md`; run `clean-cache` (dry run first)
+- [x] T056 Update `specs/001-mixtape-mvp/STATUS.md`; run `clean-cache` (dry run first)
 - [ ] T057 Owner checks quickstart 1–10 (two machines, phone, battery, version mismatch), only with consent and when sound is OK; record results in quickstart.md
 - [x] T058 Releases: PC `0.9.0` per `mixtape-release` (`scripts/release.ps1`; `-NoIsland` unless the island moves too), then the phone moves its `mixtape-*` lines from the `-android` tag to `v0.9.0` and releases its next minor via its `scripts/release.ps1`; note in both STATUS files that old/new combinations were checked (T057 step 9)
 
