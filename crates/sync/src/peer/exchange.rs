@@ -65,7 +65,7 @@ pub enum Served<S> {
     Unpaired,
     /// The phone opened a live connection (revision 2); it is the caller's to run, with no
     /// time limit of its own.
-    Live(Live<S>),
+    Live(Box<Live<S>>),
 }
 
 /// Answers one connection on the PC. `code` is the pairing code on screen, if any; a
@@ -140,7 +140,7 @@ where
         Msg::Watch { state: theirs } if s.rev() >= 2 => {
             note_peer_rev(db, s.peer_rev()).await?;
             s.send(&Msg::Watching { state: state() }).await?;
-            return Ok(Served::Live(Live { session: s, peer_state: theirs }));
+            return Ok(Served::Live(Box::new(Live { session: s, peer_state: theirs })));
         }
         _ => return Err(PeerError::Protocol("expected Cursors".into())),
     };
