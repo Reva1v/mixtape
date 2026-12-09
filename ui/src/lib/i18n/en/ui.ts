@@ -129,6 +129,7 @@ export const ui = {
     backForward: "Back / forward",
     escape: "Close a panel or full screen",
     help: "This help",
+    sleepTimer: "Sleep timer",
   },
   net: {
     online: "Back online",

@@ -4,7 +4,9 @@ use super::{CmdResult, blocking};
 use crate::state::Session;
 use mixtape_core::{AppError, ErrorKind, TrackId, tr};
 use mixtape_library::repo;
-use mixtape_player::{PlaySource, PlaybackState, QueueContext, QueueView, Repeat};
+use mixtape_player::{
+    PlaySource, PlaybackState, Player, QueueContext, QueueView, Repeat, SleepRequest, SleepView,
+};
 use serde::Deserialize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -199,6 +201,30 @@ pub fn player_set_shuffle(state: St<'_>, on: bool) {
     }
 }
 
+/// Arms the sleep timer; the player checks the request (1 to 720 minutes, «end of track»
+/// needs a track) and answers `ErrorKind::Invalid` with a translated message otherwise.
+fn sleep_set(player: &Player, request: SleepRequest) -> CmdResult<SleepView> {
+    player.set_sleep(request)
+}
+
+#[tauri::command]
+pub async fn player_sleep_set(state: St<'_>, request: SleepRequest) -> CmdResult<SleepView> {
+    let st = state.inner().clone();
+    blocking(move || {
+        let player = st.player()?;
+        sleep_set(&player, request)
+    })
+    .await
+}
+
+/// Turns the sleep timer off; without a timer (or a running engine) nothing happens.
+#[tauri::command]
+pub fn player_sleep_cancel(state: St<'_>) {
+    if let Some(p) = state.running_player() {
+        p.cancel_sleep();
+    }
+}
+
 #[tauri::command]
 pub async fn queue_get(state: St<'_>) -> CmdResult<QueueView> {
     let st = state.inner().clone();
@@ -274,7 +300,62 @@ pub async fn queue_jump(state: St<'_>, uid: u64) -> CmdResult<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::PlayRequests;
+    use super::{PlayRequests, sleep_set};
+    use mixtape_core::ErrorKind;
+    use mixtape_library::Db;
+    use mixtape_player::{Player, SleepKind, SleepRequest};
+    use std::sync::Arc;
+
+    /// A player over an empty library: nothing loaded, no audio device opened.
+    fn idle_player() -> (tempfile::TempDir, Arc<Player>) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        let player = Player::start(db, dir.path().to_path_buf(), Arc::new(|_| {}), None).unwrap();
+        (dir, player)
+    }
+
+    #[test]
+    fn sleep_minutes_outside_1_to_720_are_invalid() {
+        let (_dir, p) = idle_player();
+        for minutes in [0, 721, u32::MAX] {
+            let e = sleep_set(&p, SleepRequest::After { minutes }).unwrap_err();
+            assert_eq!(e.kind, ErrorKind::Invalid, "{minutes}");
+            assert!(!e.message.is_empty());
+        }
+        assert!(p.sleep().is_none(), "a refused request arms nothing");
+        for minutes in [1, 720] {
+            let v = sleep_set(&p, SleepRequest::After { minutes }).unwrap();
+            assert_eq!((v.kind, v.minutes), (SleepKind::After, Some(minutes)));
+        }
+    }
+
+    #[test]
+    fn end_of_track_needs_a_track() {
+        let (_dir, p) = idle_player();
+        let e = sleep_set(&p, SleepRequest::EndOfTrack).unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Invalid);
+        assert!(p.sleep().is_none());
+    }
+
+    #[test]
+    fn a_refused_request_keeps_the_running_timer() {
+        let (_dir, p) = idle_player();
+        sleep_set(&p, SleepRequest::After { minutes: 15 }).unwrap();
+        assert!(sleep_set(&p, SleepRequest::After { minutes: 0 }).is_err());
+        assert_eq!(p.sleep().unwrap().minutes, Some(15));
+    }
+
+    #[test]
+    fn cancel_without_a_timer_does_nothing_and_with_one_clears_it() {
+        let (_dir, p) = idle_player();
+        p.cancel_sleep();
+        assert!(p.sleep().is_none());
+        sleep_set(&p, SleepRequest::After { minutes: 30 }).unwrap();
+        assert!(p.state().sleep.is_some());
+        p.cancel_sleep();
+        assert!(p.sleep().is_none());
+        assert!(p.state().sleep.is_none());
+    }
 
     #[test]
     fn a_newer_play_request_supersedes_an_older_one() {

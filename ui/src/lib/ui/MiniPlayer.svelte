@@ -15,6 +15,7 @@
   import ArtistLinks from "./ArtistLinks.svelte";
   import Transport from "./Transport.svelte";
   import Volume from "./Volume.svelte";
+  import SleepTimer from "./SleepTimer.svelte";
   import IconHeart from "~icons/solar/heart-bold";
   import IconHeartLine from "~icons/solar/heart-linear";
   import IconShuffle from "~icons/solar/shuffle-linear";
@@ -248,6 +249,7 @@
       compact ? "@max-[460px]:hidden" : "",
     )}
     <Volume compact />
+    <SleepTimer class={compact ? "@max-[460px]:hidden" : ""} />
     {@render capsuleButton(t.player.lyrics, IconLyrics, false, () => layout.toggleLyrics(), !track)}
     {#if !compact}
       {@render capsuleButton(t.player.fullscreen, IconExpand, false, () => (layout.fullscreen = true), !track)}
