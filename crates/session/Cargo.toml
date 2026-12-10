@@ -53,6 +53,7 @@ windows = { version = "0.62", features = [
 ] }
 
 [dev-dependencies]
+mixtape-audio = { workspace = true, features = ["no-device"] }
 tempfile = "3"
 
 [lints]

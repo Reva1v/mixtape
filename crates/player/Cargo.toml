@@ -19,5 +19,6 @@ fastrand = "2"
 workspace = true
 
 [dev-dependencies]
+mixtape-audio = { workspace = true, features = ["no-device"] }
 serde_json.workspace = true
 tempfile = "3"

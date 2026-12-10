@@ -9,6 +9,9 @@ publish.workspace = true
 [features]
 # Offline rendering hooks for the listening bench (tools/mixbench); the app does not use them.
 bench = []
+# Tests of crates that drive a real engine (player, session) never open the sound device:
+# `cfg!(test)` is only set for this crate's own tests. Enabled from their dev-dependencies.
+no-device = []
 
 [dependencies]
 symphonia = { version = "0.6.1", default-features = false, features = ["mkv", "isomp4", "aac", "ogg", "mp3"] }

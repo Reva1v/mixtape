@@ -41,6 +41,7 @@ windows = { version = "0.62", features = ["Win32_Storage_FileSystem", "Win32_Fou
 libc = "0.2"
 
 [dev-dependencies]
+mixtape-audio = { workspace = true, features = ["no-device"] }
 tempfile = "3"
 tokio = { workspace = true, features = ["net", "io-util", "test-util"] }
 
