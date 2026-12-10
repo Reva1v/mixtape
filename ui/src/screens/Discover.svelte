@@ -143,75 +143,63 @@
   </div>
 
   {#if deck.phase === "idle"}
-    <!-- The start screen: what the game is and how to play on the left, a fanned deck on the
-         right, so the page reads as a game and not as an empty form. -->
-    <div class="hero relative mx-8 max-w-[1100px] overflow-hidden rounded-2xl bg-fill-1 ring-1 ring-line">
-      <div class="relative grid grid-cols-[1fr_auto] items-center gap-10 px-12 py-12 narrow:grid-cols-1 narrow:px-8">
-        <div class="flex min-w-0 flex-col gap-7">
-          <!-- The page head already says the game's name; the card says what it gives you. -->
-          <h2 class="text-[30px] leading-tight font-bold tracking-tight">{t.discover.tagline}</h2>
+    <!-- The start screen: one centred column that fills the page, no box around it. The deck
+         says «game», the three steps say how to play, the controls sit right under them. -->
+    <div class="flex min-h-[calc(100vh-260px)] flex-col items-center justify-center gap-9 px-8 text-center">
+      <div class="deck relative h-[168px] w-[136px]" aria-hidden="true">
+        <div class="card absolute inset-0 -rotate-[11deg] rounded-2xl bg-fill-2 ring-1 ring-line"></div>
+        <div class="card absolute inset-0 rotate-[8deg] rounded-2xl bg-fill-3 ring-1 ring-line"></div>
+        <div class="card top absolute inset-0 grid place-items-center rounded-2xl ring-1 ring-line">
+          <IconCompass class="size-11 text-ink" />
+        </div>
+      </div>
 
-          <ol class="flex flex-col gap-3">
-            {#each [{ Icon: IconPlay, line: t.discover.how.listen }, { Icon: IconFind, line: t.discover.how.find }, { Icon: IconSkip, line: t.discover.how.skip }] as { Icon, line }, i (i)}
-              <li class="flex items-center gap-3.5 text-[14.5px] text-ink-2">
-                <span class="grid size-9 shrink-0 place-items-center rounded-full bg-fill-2 text-ink"><Icon class="size-[18px]" /></span>
-                {line}
-              </li>
+      <h2 class="text-[30px] leading-tight font-bold tracking-tight">{t.discover.tagline}</h2>
+
+      <ol class="grid max-w-[760px] grid-cols-3 gap-4 narrow:grid-cols-1">
+        {#each [{ Icon: IconPlay, line: t.discover.how.listen }, { Icon: IconFind, line: t.discover.how.find }, { Icon: IconSkip, line: t.discover.how.skip }] as { Icon, line }, i (i)}
+          <li class="flex flex-col items-center gap-2.5 px-2 text-[13.5px] leading-snug text-ink-2">
+            <span class="grid size-10 place-items-center rounded-full bg-fill-2 text-ink"><Icon class="size-5" /></span>
+            {line}
+          </li>
+        {/each}
+      </ol>
+
+      <div class="flex flex-col items-center gap-4">
+        <div class="flex items-center gap-3">
+          <span class="text-[13px] text-ink-3">{t.discover.roundSize}</span>
+          <div class="flex rounded-full bg-fill-2 p-1" role="radiogroup" aria-label={t.discover.roundSize}>
+            {#each ROUND_SIZES as n (n)}
+              <button
+                type="button"
+                role="radio"
+                aria-checked={discover.size === n}
+                class="h-8 min-w-11 rounded-full px-3 text-[13.5px] font-semibold tnum transition-colors {discover.size === n
+                  ? 'bg-ink text-black'
+                  : 'text-ink-2 hover:text-ink'}"
+                onclick={(e) => {
+                  discover.size = n;
+                  release(e);
+                }}
+              >
+                {n}
+              </button>
             {/each}
-          </ol>
-
-          <div class="flex flex-wrap items-center gap-x-6 gap-y-4">
-            <div class="flex items-center gap-3">
-              <span class="text-[13px] text-ink-3">{t.discover.roundSize}</span>
-              <div class="flex rounded-full bg-fill-2 p-1" role="radiogroup" aria-label={t.discover.roundSize}>
-                {#each ROUND_SIZES as n (n)}
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={discover.size === n}
-                    class="h-8 min-w-11 rounded-full px-3 text-[13.5px] font-semibold tnum transition-colors {discover.size === n
-                      ? 'bg-ink text-black'
-                      : 'text-ink-2 hover:text-ink'}"
-                    onclick={(e) => {
-                      discover.size = n;
-                      release(e);
-                    }}
-                  >
-                    {n}
-                  </button>
-                {/each}
-              </div>
-            </div>
-            {#if discover.status && discover.status.finds > 0}
-              <span class="text-[13px] text-ink-3">{t.discover.findsCount(discover.status.finds)}</span>
-            {/if}
-          </div>
-
-          <button
-            type="button"
-            class="h-12 self-start rounded-full bg-ink px-9 text-[15px] font-semibold text-black transition-opacity hover:opacity-90 disabled:pointer-events-none disabled:opacity-40"
-            disabled={!discover.online}
-            onclick={() => discover.begin()}
-            {@attach pressable()}
-          >
-            {discover.online ? t.discover.start : t.discover.needInternet}
-          </button>
-        </div>
-
-        <!-- Decorative deck: three tilted cards, the top one with the game's mark. -->
-        <div class="deck relative h-[300px] w-[240px] narrow:hidden" aria-hidden="true">
-          <div class="card absolute inset-0 -rotate-[10deg] rounded-2xl bg-fill-2 ring-1 ring-line"></div>
-          <div class="card absolute inset-0 rotate-[7deg] rounded-2xl bg-fill-3 ring-1 ring-line"></div>
-          <div class="card top absolute inset-0 grid place-items-center rounded-2xl ring-1 ring-line">
-            <div class="flex flex-col items-center gap-4 text-ink">
-              <IconCompass class="size-16" />
-              <div class="flex gap-6 text-ink-3">
-                <IconSkip class="size-7" />
-                <IconFind class="size-7" />
-              </div>
-            </div>
           </div>
         </div>
+
+        <button
+          type="button"
+          class="h-12 rounded-full bg-ink px-12 text-[15px] font-semibold text-black transition-opacity hover:opacity-90 disabled:pointer-events-none disabled:opacity-40"
+          disabled={!discover.online}
+          onclick={() => discover.begin()}
+          {@attach pressable()}
+        >
+          {discover.online ? t.discover.start : t.discover.needInternet}
+        </button>
+        {#if discover.status && discover.status.finds > 0}
+          <span class="text-[13px] text-ink-3">{t.discover.findsCount(discover.status.finds)}</span>
+        {/if}
       </div>
     </div>
   {:else if deck.phase === "loading"}
@@ -468,10 +456,6 @@
 </div>
 
 <style>
-  /* A soft light from the deck's side, white only: the app's palette has no accent colour. */
-  .hero {
-    background-image: radial-gradient(120% 140% at 85% 50%, rgb(255 255 255 / 0.07), transparent 60%);
-  }
   .deck .card {
     box-shadow: 0 24px 48px -12px rgb(0 0 0 / 0.6);
   }
