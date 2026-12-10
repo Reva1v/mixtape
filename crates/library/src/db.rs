@@ -18,6 +18,7 @@ const MIGRATIONS_SLICE: &[M<'static>] = &[
     M::up(include_str!("../migrations/009_play_events_device.sql")),
     M::up(include_str!("../migrations/010_recent_search.sql")),
     M::up(include_str!("../migrations/011_audio_source_and_tombstones.sql")),
+    M::up(include_str!("../migrations/012_discover.sql")),
 ];
 
 /// Creates `settings.device_id` (a random UUID v4, as JSON) when it is missing. Migration 009
@@ -274,5 +275,50 @@ mod tests {
         assert_eq!(count(&conn, "\"kom\""), 1);
         conn.execute("DELETE FROM tracks WHERE id = 'a'", []).unwrap();
         assert_eq!(count(&conn, "\"kom\""), 0);
+    }
+
+    #[test]
+    fn v11_database_gains_discover_verdicts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        {
+            let mut conn = Connection::open(&path).unwrap();
+            Migrations::from_slice(&MIGRATIONS_SLICE[..11]).to_latest(&mut conn).unwrap();
+            conn.execute("INSERT INTO tracks(id, title, liked) VALUES ('a', 'A', 1)", []).unwrap();
+        }
+        let conn = open_writer(&path).unwrap();
+        let liked: i64 = conn.query_row("SELECT liked FROM tracks WHERE id = 'a'", [], |r| r.get(0)).unwrap();
+        assert_eq!(liked, 1, "old rows are untouched");
+        let cols: Vec<String> = conn
+            .prepare("SELECT name FROM pragma_table_info('discover_verdicts') ORDER BY cid")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(cols, ["track_id", "verdict", "at", "device", "title", "artist", "duration_ms", "seq"]);
+        let index: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM pragma_index_list('discover_verdicts') WHERE name = 'discover_verdicts_seq'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(index, 1);
+        let insert = |verdict: &str, id: &str| {
+            conn.execute(
+                "INSERT INTO discover_verdicts(track_id, verdict, at, device, title, artist, duration_ms, seq)
+                 VALUES (?1, ?2, 1, 'd', 'T', 'A', 1000, 1)",
+                [id, verdict],
+            )
+        };
+        insert("find", "gone").unwrap();
+        assert!(insert("maybe", "x").is_err(), "only find and skip");
+        assert!(insert("skip", "gone").is_err(), "one verdict per track");
+        // No foreign key: the verdict outlives a track that was never (or is no longer) in `tracks`.
+        let n: i64 = conn.query_row("SELECT count(*) FROM discover_verdicts WHERE track_id = 'gone'", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
+        let version: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, MIGRATIONS_SLICE.len() as u32);
     }
 }
