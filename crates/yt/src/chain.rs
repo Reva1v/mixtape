@@ -1002,6 +1002,8 @@ mod tests {
     #[derive(Clone, Copy)]
     enum Fb {
         Ok(YtdlpRun),
+        /// A broadcast: the answer is an HLS playlist.
+        Live(YtdlpRun),
         Tool,
         Unavailable,
         Auth,
@@ -1044,6 +1046,15 @@ mod tests {
                             .unwrap_or(Fb::Ok(YtdlpRun::Anonymous));
                         let r = match a {
                             Fb::Ok(run) => Ok((stream(i.as_str()), run)),
+                            Fb::Live(run) => Ok((
+                                ResolvedStream {
+                                    container: Container::Hls,
+                                    itag: 234,
+                                    duration_ms: 0,
+                                    ..stream(i.as_str())
+                                },
+                                run,
+                            )),
                             Fb::Tool => Err(YtError::Tool("boom".into())),
                             Fb::Unavailable => Err(unavailable("Video removed")),
                             Fb::Auth => Err(YtError::Auth),
@@ -1136,6 +1147,20 @@ mod tests {
             })
         );
         assert!(!r.in_memo(&a));
+    }
+
+    #[tokio::test]
+    async fn a_live_id_the_direct_tier_cannot_answer_falls_through_to_ytdlp_which_answers_hls() {
+        let r = rig_with(FakeDirect::failing(Ans::NoUrl));
+        r.fallback.script("live0000001", Fb::Live(YtdlpRun::Anonymous));
+        let a = id("live0000001");
+        let s = r.chain.resolve_one(&a).await.expect("the fallback answers the broadcast");
+        assert_eq!(s.container, Container::Hls);
+        assert!(s.is_live());
+        assert_eq!(s.duration_ms, 0);
+        assert_eq!(r.direct.calls(), vec![a.to_string()]);
+        assert_eq!(r.fallback.calls(), vec![vec![a.to_string()]]);
+        assert_eq!(r.chain.way_of(&a), Some(Way::Ytdlp(YtdlpRun::Anonymous)));
     }
 
     #[tokio::test]

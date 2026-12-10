@@ -320,6 +320,22 @@ pub fn parse_player_with(v: &Value, now: u64, quality: Quality) -> Result<Resolv
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default();
+    if is_live_player(v, formats) {
+        // A broadcast has no file to range-fetch: hand over the HLS master playlist. Without one
+        // this client cannot play it; the chain asks the next tier.
+        let master = v["streamingData"]["hlsManifestUrl"]
+            .as_str()
+            .ok_or_else(no_direct_url)?
+            .to_owned();
+        return Ok(ResolvedStream {
+            expires_at: parse_expire(&master).unwrap_or(now + FALLBACK_TTL_SECS),
+            itag: 0,
+            container: Container::Hls,
+            size: None,
+            duration_ms: 0,
+            url: master,
+        });
+    }
     let audio: Vec<&Value> = formats
         .iter()
         .filter(|f| f["url"].is_string())
@@ -350,6 +366,16 @@ pub fn parse_player_with(v: &Value, now: u64, quality: Quality) -> Result<Resolv
         duration_ms,
         url,
     })
+}
+
+/// A broadcast on air: `isLive`, or live content that offers an HLS manifest and no format with
+/// a `contentLength` (a finished broadcast has files, a live one does not).
+fn is_live_player(v: &Value, formats: &[Value]) -> bool {
+    let details = &v["videoDetails"];
+    details["isLive"].as_bool() == Some(true)
+        || (details["isLiveContent"].as_bool() == Some(true)
+            && v["streamingData"]["hlsManifestUrl"].is_string()
+            && !formats.iter().any(|f| f.get("contentLength").is_some()))
 }
 
 fn container(f: &Value) -> Option<Container> {
@@ -495,5 +521,538 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert_eq!(hits.load(Ordering::SeqCst), n);
+    }
+
+    fn without_hls(mut v: Value) -> Value {
+        v["streamingData"]
+            .as_object_mut()
+            .unwrap()
+            .remove("hlsManifestUrl");
+        v
+    }
+
+    #[test]
+    fn a_live_answer_is_the_hls_master() {
+        let v = fixture("player_live.json");
+        let master = v["streamingData"]["hlsManifestUrl"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let s = parse_player(&v, 0).unwrap();
+        assert_eq!(s.container, Container::Hls);
+        assert!(s.is_live());
+        assert_eq!(s.url, master);
+        assert_eq!((s.itag, s.duration_ms, s.size), (0, 0, None));
+        assert_eq!(
+            Some(s.expires_at),
+            parse_expire(&master),
+            "from /expire/ in the master URL"
+        );
+    }
+
+    #[test]
+    fn a_live_answer_without_an_hls_manifest_is_no_direct_url() {
+        let e = parse_player(&without_hls(fixture("player_live.json")), 0).unwrap_err();
+        assert_eq!(e.to_string(), no_direct_url().to_string());
+        // Not a file either: the adaptive URLs of a broadcast must never be range-fetched.
+        assert!(matches!(e, YtError::Unavailable(_)));
+    }
+
+    #[test]
+    fn live_content_with_a_manifest_and_no_files_is_live_even_without_is_live() {
+        let mut v = fixture("player_live.json");
+        v["videoDetails"].as_object_mut().unwrap().remove("isLive");
+        v["videoDetails"]["isLiveContent"] = json!(true);
+        assert_eq!(parse_player(&v, 0).unwrap().container, Container::Hls);
+        // A broadcast that ended has files with a length: a normal answer again.
+        let mut ended = fixture("player_ok.json");
+        ended["videoDetails"]["isLiveContent"] = json!(true);
+        ended["streamingData"]["hlsManifestUrl"] =
+            json!("https://manifest.googlevideo.com/api/manifest/hls_variant/expire/1/x");
+        let s = parse_player(&ended, 0).unwrap();
+        assert_ne!(s.container, Container::Hls);
+        assert_eq!(s.itag, 251);
+    }
+
+    #[test]
+    fn a_vod_is_not_live() {
+        let s = parse_player(&fixture("player_ok.json"), 0).unwrap();
+        assert!(!s.is_live());
+    }
+
+    #[test]
+    fn every_live_fixture_of_a_client_is_hls_or_a_refusal_never_a_file() {
+        let dir = format!("{}/tests/fixtures", env!("CARGO_MANIFEST_DIR"));
+        let mut seen = 0;
+        for e in std::fs::read_dir(dir).unwrap() {
+            let name = e.unwrap().file_name().into_string().unwrap();
+            if !name.starts_with("player_live_") {
+                continue;
+            }
+            seen += 1;
+            match parse_player(&fixture(&name), 0) {
+                Ok(s) => assert_eq!(s.container, Container::Hls, "{name}"),
+                Err(e) => assert!(
+                    matches!(e, YtError::Unavailable(_) | YtError::RateLimited),
+                    "{name}: {e:?}"
+                ),
+            }
+        }
+        assert!(seen >= 3, "one fixture per client, {seen} found");
+    }
+
+    #[tokio::test]
+    async fn the_second_client_answers_hls_when_the_first_has_no_manifest() {
+        // FR-019: a client that sees the broadcast but has no `hlsManifestUrl` is not the end.
+        let (api, hits) = serve(vec![
+            without_hls(fixture("player_live.json")),
+            fixture("player_live.json"),
+        ])
+        .await;
+        let clients = parse_clients(DEFAULT_CLIENTS).unwrap();
+        let second = clients[1].name.clone();
+        let r = DirectResolver::new(reqwest::Client::new(), clients, "en", "US").with_api(api);
+        let (s, client) = r
+            .resolve_with_client(&TrackId::new("rFZHOHl-L8A"))
+            .await
+            .unwrap();
+        assert_eq!(s.container, Container::Hls);
+        assert_eq!(client, second);
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_live_answer_from_no_client_keeps_the_no_url_reason() {
+        let (api, hits) = serve(vec![without_hls(fixture("player_live.json"))]).await;
+        let clients = parse_clients(DEFAULT_CLIENTS).unwrap();
+        let n = clients.len();
+        let r = DirectResolver::new(reqwest::Client::new(), clients, "en", "US").with_api(api);
+        let e = r
+            .resolve_one(&TrackId::new("rFZHOHl-L8A"))
+            .await
+            .unwrap_err();
+        assert_eq!(e.to_string(), no_direct_url().to_string());
+        assert_eq!(hits.load(Ordering::SeqCst), n);
+    }
+
+    // --- Fixture capture for live broadcasts (feature 014, T002). Network; run by hand once. ---
+
+    /// Path keys / query keys whose values stay in a scrubbed googlevideo URL; every other value
+    /// (ip, signatures, tokens, hosts) becomes `x`. `/itag/<n>/` and `/expire/<n>/` must survive.
+    const KEEP_KEYS: [&str; 13] = [
+        "itag",
+        "expire",
+        "id",
+        "source",
+        "live",
+        "requiressl",
+        "ratebypass",
+        "playlist_type",
+        "playlist",
+        "sq",
+        "dur",
+        "file",
+        "mime",
+    ];
+
+    fn scrub_url(url: &str) -> String {
+        let (base, query) = match url.split_once('?') {
+            Some((b, q)) => (b, Some(q)),
+            None => (url, None),
+        };
+        let Some(rest) = base.strip_prefix("https://") else {
+            return url.to_owned();
+        };
+        let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+        if !host.ends_with("googlevideo.com") {
+            return url.to_owned();
+        }
+        let host = if host.starts_with("manifest.") {
+            host
+        } else {
+            "rr1---sn-example.googlevideo.com"
+        };
+        let segs: Vec<&str> = path.split('/').collect();
+        // `api/manifest/<kind>/` and `videoplayback/` precede the key/value pairs.
+        let skip = if segs.first() == Some(&"api") { 3 } else { 1 };
+        let mut out: Vec<String> = segs.iter().take(skip).map(|s| (*s).to_owned()).collect();
+        let mut i = skip;
+        while i < segs.len() {
+            let key = segs[i];
+            match segs.get(i + 1) {
+                Some(v) => {
+                    out.push(key.to_owned());
+                    out.push(if KEEP_KEYS.contains(&key) {
+                        (*v).to_owned()
+                    } else {
+                        "x".to_owned()
+                    });
+                }
+                None => out.push(key.to_owned()),
+            }
+            i += 2;
+        }
+        let mut s = format!("https://{host}/{}", out.join("/"));
+        if let Some(q) = query {
+            let q: Vec<String> = q
+                .split('&')
+                .map(|kv| match kv.split_once('=') {
+                    Some((k, v)) if KEEP_KEYS.contains(&k) => format!("{k}={v}"),
+                    Some((k, _)) => format!("{k}=x"),
+                    None => kv.to_owned(),
+                })
+                .collect();
+            s = format!("{s}?{}", q.join("&"));
+        }
+        s
+    }
+
+    /// Scrubs every googlevideo URL inside `text` (a playlist or serialized JSON).
+    fn scrub_text(text: &str) -> String {
+        let mut out = String::new();
+        let mut rest = text;
+        while let Some(i) = rest.find("https://") {
+            out.push_str(&rest[..i]);
+            let tail = &rest[i..];
+            let end = tail
+                .find(|c: char| c == '"' || c == '\\' || c.is_whitespace())
+                .unwrap_or(tail.len());
+            out.push_str(&scrub_url(&tail[..end]));
+            rest = &tail[end..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    fn scrub_value(v: &mut Value) {
+        match v {
+            Value::String(s) => *s = scrub_text(s),
+            Value::Array(a) => a.iter_mut().for_each(scrub_value),
+            Value::Object(o) => o.values_mut().for_each(scrub_value),
+            _ => {}
+        }
+    }
+
+    /// Header lines plus the last `n` segments of a media playlist; the sequence number moves up
+    /// by the dropped count and the wall-clock line goes (it would no longer match).
+    fn trim_media_playlist(text: &str, n: usize) -> String {
+        let lines: Vec<&str> = text.lines().collect();
+        let first = lines
+            .iter()
+            .position(|l| l.starts_with("#EXTINF"))
+            .expect("a segment");
+        let entries: Vec<&[&str]> = lines[first..].chunks(2).collect();
+        let dropped = entries.len().saturating_sub(n);
+        let mut out = Vec::new();
+        for l in &lines[..first] {
+            if l.starts_with("#EXT-X-PROGRAM-DATE-TIME") {
+                continue;
+            }
+            if let Some(seq) = l.strip_prefix("#EXT-X-MEDIA-SEQUENCE:") {
+                let seq: u64 = seq.trim().parse().unwrap();
+                out.push(format!("#EXT-X-MEDIA-SEQUENCE:{}", seq + dropped as u64));
+            } else {
+                out.push((*l).to_owned());
+            }
+        }
+        for e in &entries[dropped..] {
+            out.extend(e.iter().map(|l| (*l).to_owned()));
+        }
+        scrub_text(&out.join("\n")) + "\n"
+    }
+
+    fn trim_player(mut v: Value) -> Value {
+        let mut out = json!({});
+        out["playabilityStatus"] = v["playabilityStatus"].take();
+        if let Some(d) = v["videoDetails"].as_object() {
+            let keep = [
+                "videoId",
+                "title",
+                "lengthSeconds",
+                "isLive",
+                "isLiveContent",
+                "isLowLatencyLiveStream",
+                "liveChunkReadahead",
+                "author",
+                "channelId",
+            ];
+            out["videoDetails"] = Value::Object(
+                d.iter()
+                    .filter(|(k, _)| keep.contains(&k.as_str()))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect(),
+            );
+        }
+        if let Some(sd) = v["streamingData"].as_object() {
+            let mut s = json!({});
+            for k in ["expiresInSeconds", "hlsManifestUrl"] {
+                if let Some(x) = sd.get(k) {
+                    s[k] = x.clone();
+                }
+            }
+            // Audio formats and one video, without the codec/quality ladder.
+            let formats: Vec<Value> = sd
+                .get("adaptiveFormats")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    let mut video = 0;
+                    a.iter()
+                        .filter(|f| {
+                            let audio = f["mimeType"]
+                                .as_str()
+                                .is_some_and(|m| m.starts_with("audio/"));
+                            if !audio {
+                                video += 1;
+                            }
+                            audio || video == 1
+                        })
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            s["adaptiveFormats"] = Value::Array(formats);
+            out["streamingData"] = s;
+        }
+        scrub_value(&mut out);
+        out
+    }
+
+    fn write_fixture(dir: &str, name: &str, bytes: &[u8]) {
+        let path = format!(
+            "{}/{dir}/tests/fixtures/{name}",
+            env!("CARGO_MANIFEST_DIR"),
+            dir = dir
+        )
+        .replace("/crates/yt/../", "/crates/");
+        std::fs::write(&path, bytes).unwrap_or_else(|e| panic!("{path}: {e}"));
+        println!("wrote {path} ({} bytes)", bytes.len());
+    }
+
+    fn write_json(name: &str, v: &Value) {
+        let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
+        std::fs::write(&path, serde_json::to_vec_pretty(v).unwrap()).unwrap();
+        println!("wrote {path}");
+    }
+
+    async fn get_text(http: &reqwest::Client, url: &str) -> String {
+        let r = http.get(url).send().await.unwrap();
+        assert!(r.status().is_success(), "GET {url}: {}", r.status());
+        r.text().await.unwrap()
+    }
+
+    /// `MIXTAPE_LIVE_ID=<a live video id> [MIXTAPE_YTDLP=<yt-dlp exe>] cargo test -p mixtape-yt
+    /// live_capture_live_fixtures -- --ignored --nocapture`. Fetches the player answers of every
+    /// client for a live video, its HLS playlists and two audio segments, and yt-dlp's JSON;
+    /// scrubs signatures, tokens and addresses; writes the fixtures of feature 014 (T002).
+    #[tokio::test]
+    #[ignore = "needs network and a currently live broadcast"]
+    async fn live_capture_live_fixtures() {
+        let id = std::env::var("MIXTAPE_LIVE_ID").unwrap_or_else(|_| "rFZHOHl-L8A".to_owned());
+        let tid = TrackId::new(id.as_str());
+        let http = reqwest::Client::new();
+        // A visitor id from an InnerTube answer, as the app has: without it the clients are bot-checked.
+        let next: Value = http
+            .post("https://music.youtube.com/youtubei/v1/next?prettyPrint=false")
+            .json(&json!({"context": {"client": {"clientName": "WEB_REMIX", "clientVersion": "1.20250101.01.00", "hl": "en"}}, "videoId": id}))
+            .send().await.unwrap().json().await.unwrap();
+        let visitor = next["responseContext"]["visitorData"]
+            .as_str()
+            .expect("visitorData")
+            .to_owned();
+
+        let clients = parse_clients(DEFAULT_CLIENTS).unwrap();
+        let mut master_url = None;
+        for c in &clients {
+            let body = request_body(c, &tid, "en", "US", Some(&visitor));
+            let path = match c.endpoint {
+                Endpoint::Player => "player",
+                Endpoint::Reel => "reel/reel_item_watch",
+            };
+            let v: Value = http
+                .post(format!("{API}/{path}?prettyPrint=false"))
+                .header(reqwest::header::USER_AGENT, &c.user_agent)
+                .header("X-YouTube-Client-Name", c.client_id.to_string())
+                .header("X-YouTube-Client-Version", &c.client_version)
+                .header("X-Goog-Visitor-Id", &visitor)
+                .json(&body)
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let p = match c.endpoint {
+                Endpoint::Player => v,
+                Endpoint::Reel => v.get("playerResponse").cloned().unwrap_or(v),
+            };
+            let status = p["playabilityStatus"]["status"]
+                .as_str()
+                .unwrap_or("?")
+                .to_owned();
+            let hls = p["streamingData"]["hlsManifestUrl"]
+                .as_str()
+                .map(str::to_owned);
+            println!(
+                "client {:<16} status {status:<14} isLive {:?} hlsManifestUrl {}",
+                c.name,
+                p["videoDetails"]["isLive"],
+                hls.is_some()
+            );
+            let slug: String = c
+                .name
+                .to_lowercase()
+                .chars()
+                .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
+                .collect();
+            let trimmed = trim_player(p);
+            write_json(&format!("player_live_{slug}.json"), &trimmed);
+            if hls.is_some() && master_url.is_none() {
+                write_json("player_live.json", &trimmed);
+                master_url = hls;
+            }
+        }
+        let master_url = master_url.expect("no client returned hlsManifestUrl");
+
+        // Plain GETs, no headers, no cookies: what `yt.http()` does.
+        let master = get_text(&http, &master_url).await;
+        let media_uri = |text: &str, itag: &str| -> String {
+            text.lines()
+                .filter_map(|l| l.split("URI=\"").nth(1))
+                .filter_map(|r| r.split('"').next())
+                .find(|u| u.contains(&format!("/itag/{itag}/")))
+                .unwrap_or_else(|| panic!("no audio rendition {itag}"))
+                .to_owned()
+        };
+        let media_url = media_uri(&master, "234");
+        let media = get_text(&http, &media_url).await;
+        let segs: Vec<&str> = media
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.is_empty())
+            .collect();
+        assert!(segs.len() >= 6, "{} segments", segs.len());
+        std::fs::write(
+            format!(
+                "{}/../sync/tests/fixtures/live_master.m3u8",
+                env!("CARGO_MANIFEST_DIR")
+            ),
+            scrub_text(&master),
+        )
+        .unwrap();
+        std::fs::write(
+            format!(
+                "{}/../sync/tests/fixtures/live_media_234.m3u8",
+                env!("CARGO_MANIFEST_DIR")
+            ),
+            trim_media_playlist(&media, 8),
+        )
+        .unwrap();
+        for (n, seg) in [segs[segs.len() - 4], segs[segs.len() - 3]]
+            .iter()
+            .enumerate()
+        {
+            let r = http.get(*seg).send().await.unwrap();
+            assert!(r.status().is_success(), "segment: {}", r.status());
+            let bytes = r.bytes().await.unwrap();
+            println!(
+                "audio segment {n}: {} bytes, head {:02x?}",
+                bytes.len(),
+                &bytes[..4.min(bytes.len())]
+            );
+            write_fixture("../sync", &format!("live_seg_234_{n}.aac"), &bytes);
+        }
+        // The first variant's video playlist: a TS segment without audio (no muxed rendition is offered).
+        if let Some(v_url) = master
+            .lines()
+            .find(|l| l.starts_with("https://") && l.contains("/itag/229/"))
+        {
+            let vm = get_text(&http, v_url).await;
+            let vsegs: Vec<&str> = vm
+                .lines()
+                .filter(|l| !l.starts_with('#') && !l.is_empty())
+                .collect();
+            let bytes = http
+                .get(vsegs[vsegs.len() - 3])
+                .send()
+                .await
+                .unwrap()
+                .bytes()
+                .await
+                .unwrap();
+            println!(
+                "video segment: {} bytes, head {:02x?}",
+                bytes.len(),
+                &bytes[..4]
+            );
+            write_fixture("../sync", "live_seg_229_video.ts", &bytes);
+        }
+
+        // yt-dlp: `-J` with the app's format selector and `--ignore-no-formats-error`.
+        let exe = std::env::var("MIXTAPE_YTDLP").unwrap_or_else(|_| "yt-dlp".to_owned());
+        let out = std::process::Command::new(exe)
+            .args([
+                "-f",
+                "251/140/250/249/139/bestaudio[ext=webm]/bestaudio[ext=m4a]",
+                "-J",
+                "--no-warnings",
+                "--no-playlist",
+                "--ignore-no-formats-error",
+                "--encoding",
+                "utf-8",
+                "--",
+            ])
+            .arg(format!("https://www.youtube.com/watch?v={id}"))
+            .output()
+            .expect("yt-dlp");
+        let mut info: Value = serde_json::from_slice(&out.stdout).expect("yt-dlp JSON");
+        let formats: Vec<Value> = info["formats"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|f| {
+                f["protocol"]
+                    .as_str()
+                    .is_some_and(|p| p.starts_with("m3u8"))
+            })
+            .map(|f| {
+                let mut o = json!({});
+                for k in [
+                    "format_id",
+                    "format_note",
+                    "ext",
+                    "protocol",
+                    "vcodec",
+                    "acodec",
+                    "abr",
+                    "tbr",
+                    "vbr",
+                    "audio_ext",
+                    "video_ext",
+                    "resolution",
+                    "url",
+                    "manifest_url",
+                ] {
+                    if let Some(x) = f.get(k) {
+                        o[k] = x.clone();
+                    }
+                }
+                o
+            })
+            .collect();
+        let mut slim = json!({"id": info["id"], "title": "Live broadcast", "is_live": info["is_live"], "live_status": info["live_status"], "was_live": info["was_live"], "formats": formats});
+        let _ = &mut info;
+        scrub_value(&mut slim);
+        write_json("ytdlp_live.json", &slim);
+
+        // The home page: anonymous (no live card there today), plus a card built like the others
+        // with the badge YouTube Music uses for «Live» (copied from a real search result).
+        let search: Value = http
+            .post("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
+            .json(&json!({"context": {"client": {"clientName": "WEB_REMIX", "clientVersion": "1.20250101.01.00", "hl": "en"}}, "query": "lofi hip hop radio 24/7 live"}))
+            .send().await.unwrap().json().await.unwrap();
+        println!(
+            "search has liveBadgeRenderer: {}",
+            search.to_string().contains("liveBadgeRenderer")
+        );
     }
 }

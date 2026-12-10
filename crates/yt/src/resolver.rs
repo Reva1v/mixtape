@@ -46,6 +46,8 @@ pub enum Container {
     Webm,
     /// itag 140, AAC in MP4.
     M4a,
+    /// A live broadcast: `url` is an HLS playlist (master or media), not a file.
+    Hls,
 }
 
 impl Container {
@@ -53,6 +55,7 @@ impl Container {
         match self {
             Self::Webm => "webm",
             Self::M4a => "m4a",
+            Self::Hls => "hls",
         }
     }
 
@@ -83,7 +86,9 @@ pub enum YtdlpRun {
     Anonymous,
 }
 
-/// A direct, time-limited audio URL for one video.
+/// A direct, time-limited audio URL for one video. For a live broadcast ([`Container::Hls`]) the
+/// URL is an HLS playlist, `duration_ms` is 0 and `size` is `None`; `itag` is the chosen
+/// format's, 0 for a master playlist.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedStream {
     pub url: String,
@@ -97,6 +102,11 @@ pub struct ResolvedStream {
 }
 
 impl ResolvedStream {
+    /// A live broadcast: `url` is an HLS playlist to follow, not a file to fetch.
+    pub fn is_live(&self) -> bool {
+        self.container == Container::Hls
+    }
+
     /// Whether the URL is still good enough to start a download at `now` (unix seconds).
     pub fn is_fresh(&self, now: u64) -> bool {
         now + EXPIRY_MARGIN_SECS < self.expires_at
@@ -683,6 +693,8 @@ impl StreamResolver {
                 "--no-warnings",
                 "--no-playlist",
                 "--ignore-errors",
+                // A live broadcast has no format the selector names: answer it anyway (live HLS).
+                "--ignore-no-formats-error",
             ])
             .args(["--encoding", "utf-8", "--"])
             .args(
@@ -1037,7 +1049,20 @@ pub fn no_data() -> YtError {
 
 /// Builds a [`ResolvedStream`] from one `-J` object.
 fn parse_info(v: &Value, now: u64) -> Result<ResolvedStream> {
+    if is_live_info(v) {
+        return parse_live_info(v, now);
+    }
     let f = selected_format(v).ok_or_else(|| {
+        // The run passes `--ignore-no-formats-error` (a live video has no format the `-f`
+        // selector knows), so what used to be an `ERROR:` line arrives as an object with no
+        // selected format: say what the line said.
+        if v.get("formats").is_some_and(Value::is_array) {
+            return classify(if v["live_status"].as_str() == Some("is_upcoming") {
+                "This live event will begin soon"
+            } else {
+                "Requested format is not available"
+            });
+        }
         YtError::Parse(
             tr(
                 "yt-dlp picked no format",
@@ -1095,6 +1120,87 @@ fn parse_info(v: &Value, now: u64) -> Result<ResolvedStream> {
         size,
         duration_ms,
         expires_at,
+    })
+}
+
+/// yt-dlp describes a broadcast that is on air now.
+fn is_live_info(v: &Value) -> bool {
+    v["is_live"].as_bool() == Some(true) || v["live_status"].as_str() == Some("is_live")
+}
+
+fn live_unavailable() -> YtError {
+    YtError::Unavailable(
+        tr(
+            "No playable stream for this broadcast",
+            "Немає потоку для цієї трансляції",
+            "Нет потока для этой трансляции",
+        )
+        .to_owned(),
+    )
+}
+
+/// A live broadcast: its HLS format, picked by [`pick_live_format`], becomes a
+/// [`Container::Hls`] stream (a playlist to follow, no duration, no size).
+fn parse_live_info(v: &Value, now: u64) -> Result<ResolvedStream> {
+    let f =
+        pick_live_format(v.get("formats").unwrap_or(&Value::Null)).ok_or_else(live_unavailable)?;
+    let url = f["url"].as_str().ok_or_else(live_unavailable)?.to_owned();
+    let digits: String = f["format_id"]
+        .as_str()
+        .unwrap_or_default()
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    Ok(ResolvedStream {
+        expires_at: parse_expire(&url).unwrap_or(now + FALLBACK_TTL_SECS),
+        itag: digits.parse().unwrap_or(0),
+        container: Container::Hls,
+        size: None,
+        duration_ms: 0,
+        url,
+    })
+}
+
+/// The HLS format to follow for a broadcast: an audio-only one (`vcodec == "none"`) with the
+/// highest `abr`, ties (and a missing `abr`, which YouTube leaves out) to itag 234; else the
+/// `m3u8*` format with the lowest `tbr`, whose video the demuxer drops. Formats without a URL
+/// are not considered.
+pub(crate) fn pick_live_format(formats: &Value) -> Option<&Value> {
+    let hls: Vec<&Value> = formats
+        .as_array()?
+        .iter()
+        .filter(|f| f["url"].as_str().is_some())
+        .filter(|f| {
+            f["protocol"]
+                .as_str()
+                .is_some_and(|p| p.starts_with("m3u8"))
+        })
+        .collect();
+    let itag = |f: &Value| -> u32 {
+        f["format_id"]
+            .as_str()
+            .unwrap_or_default()
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect::<String>()
+            .parse()
+            .unwrap_or(0)
+    };
+    let abr = |f: &Value| f["abr"].as_f64().unwrap_or(0.0);
+    let audio = hls
+        .iter()
+        .copied()
+        .filter(|f| f["vcodec"].as_str() == Some("none"))
+        .max_by(|a, b| {
+            abr(a)
+                .total_cmp(&abr(b))
+                .then((itag(a) == 234).cmp(&(itag(b) == 234)))
+        });
+    audio.or_else(|| {
+        hls.into_iter().min_by(|a, b| {
+            let tbr = |f: &Value| f["tbr"].as_f64().unwrap_or(f64::MAX);
+            tbr(a).total_cmp(&tbr(b))
+        })
     })
 }
 
@@ -1304,6 +1410,138 @@ mod tests {
             YtError::Unavailable(s) => s,
             other => panic!("expected Unavailable, got {other:?}"),
         }
+    }
+
+    fn live_format(
+        id: &str,
+        protocol: &str,
+        vcodec: &str,
+        abr: Option<f64>,
+        tbr: Option<f64>,
+    ) -> Value {
+        let mut f = serde_json::json!({
+            "format_id": id,
+            "protocol": protocol,
+            "vcodec": vcodec,
+            "url": format!("https://manifest.googlevideo.com/api/manifest/hls_playlist/expire/1796956484/itag/{id}/playlist/index.m3u8"),
+        });
+        if let Some(a) = abr {
+            f["abr"] = a.into();
+        }
+        if let Some(t) = tbr {
+            f["tbr"] = t.into();
+        }
+        f
+    }
+
+    fn live_info(formats: Vec<Value>) -> Value {
+        serde_json::json!({ "id": "rFZHOHl-L8A", "is_live": true, "live_status": "is_live", "formats": formats })
+    }
+
+    #[test]
+    fn a_live_ytdlp_answer_becomes_an_hls_stream() {
+        let path = format!("{}/tests/fixtures/ytdlp_live.json", env!("CARGO_MANIFEST_DIR"));
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let s = parse_info(&v, NOW).unwrap();
+        assert_eq!(s.container, Container::Hls);
+        assert_eq!(s.container.as_str(), "hls");
+        assert!(s.is_live());
+        assert_eq!(
+            s.itag, 234,
+            "the audio-only rendition, whatever the selector left unselected"
+        );
+        assert_eq!(s.duration_ms, 0);
+        assert_eq!(s.size, None);
+        assert!(
+            s.url.contains("/itag/234/") && s.url.ends_with("index.m3u8"),
+            "{}",
+            s.url
+        );
+        assert_eq!(Some(s.expires_at), parse_expire(&s.url));
+        assert!(s.expires_at > 1_700_000_000);
+    }
+
+    #[test]
+    fn a_vod_is_not_live() {
+        let out = RunOutput {
+            stdout: BATCH_JSONL.to_owned(),
+            ..Default::default()
+        };
+        let res = attribute(&ids(&["dQw4w9WgXcQ"]), &out, NOW);
+        let s = res[0].1.as_ref().unwrap();
+        assert!(!s.is_live());
+        assert_ne!(s.container, Container::Hls);
+    }
+
+    #[test]
+    fn only_muxed_hls_formats_take_the_lowest_bitrate() {
+        let v = live_info(vec![
+            live_format("96", "m3u8_native", "avc1.640028", Some(0.0), Some(5000.0)),
+            live_format("94", "m3u8_native", "avc1.4D401F", Some(0.0), Some(900.0)),
+            live_format("93", "m3u8_native", "avc1.4D401E", None, Some(1500.0)),
+            live_format("251", "https", "none", Some(160.0), None),
+        ]);
+        let s = parse_info(&v, NOW).unwrap();
+        assert_eq!((s.container, s.itag), (Container::Hls, 94));
+    }
+
+    #[test]
+    fn audio_only_beats_muxed_and_234_wins_a_tie() {
+        let v = live_info(vec![
+            live_format("91", "m3u8_native", "avc1.4D400C", Some(0.0), Some(100.0)),
+            live_format("233", "m3u8_native", "none", None, None),
+            live_format("234", "m3u8_native", "none", None, None),
+        ]);
+        assert_eq!(parse_info(&v, NOW).unwrap().itag, 234);
+        // The order does not matter.
+        let v = live_info(vec![
+            live_format("234", "m3u8_native", "none", None, None),
+            live_format("233", "m3u8_native", "none", None, None),
+        ]);
+        assert_eq!(parse_info(&v, NOW).unwrap().itag, 234);
+        // A higher bitrate wins over the preferred itag.
+        let v = live_info(vec![
+            live_format("234", "m3u8_native", "none", Some(48.0), None),
+            live_format("999", "m3u8_native", "none", Some(128.0), None),
+        ]);
+        assert_eq!(parse_info(&v, NOW).unwrap().itag, 999);
+    }
+
+    #[test]
+    fn a_live_answer_without_an_hls_format_is_unavailable() {
+        let v = live_info(vec![live_format("251", "https", "none", Some(160.0), None)]);
+        let e = parse_info(&v, NOW).unwrap_err();
+        assert!(unavailable(&e).contains("broadcast"), "{e:?}");
+        // No formats at all, or an HLS format without a URL.
+        assert!(matches!(
+            parse_info(&live_info(vec![]), NOW),
+            Err(YtError::Unavailable(_))
+        ));
+        let mut f = live_format("234", "m3u8_native", "none", None, None);
+        f.as_object_mut().unwrap().remove("url");
+        assert!(matches!(
+            parse_info(&live_info(vec![f]), NOW),
+            Err(YtError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn live_status_alone_marks_a_broadcast_and_is_upcoming_keeps_its_error() {
+        let mut v = live_info(vec![live_format("234", "m3u8_native", "none", None, None)]);
+        v.as_object_mut().unwrap().remove("is_live");
+        assert_eq!(parse_info(&v, NOW).unwrap().container, Container::Hls);
+        // `--ignore-no-formats-error` lets an upcoming broadcast through without formats: today's error.
+        let up = serde_json::json!({ "id": "x", "is_live": false, "live_status": "is_upcoming", "formats": [] });
+        assert_eq!(
+            parse_info(&up, NOW).unwrap_err().to_string(),
+            classify("This live event will begin in 2 hours").to_string()
+        );
+        // A finished broadcast with no matching format: the same error as any video without one.
+        let done = serde_json::json!({ "id": "x", "is_live": false, "live_status": "post_live", "formats": [] });
+        assert_eq!(
+            parse_info(&done, NOW).unwrap_err().to_string(),
+            classify("Requested format is not available").to_string()
+        );
     }
 
     #[test]

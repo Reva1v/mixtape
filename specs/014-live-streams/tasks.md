@@ -28,7 +28,7 @@ Proposed split (≤ 10 tasks each, disjoint trees per phase):
 ## Phase 1: Setup
 
 - [ ] T001 Branch `014-live-streams` from `main` (orchestrator); agents in worktrees off it (skill `parallel-agents`)
-- [ ] T002 (agent B, blocks T007/T008) Capture fixtures with an `#[ignore] live_capture_live_fixtures` test in
+- [X] T002 (agent B, blocks T007/T008) Capture fixtures with an `#[ignore] live_capture_live_fixtures` test in
   `crates/yt/src/direct.rs` tests (network, run once; scrub URLs' signatures/tokens/cookies to placeholders that keep
   `/itag/<n>/` and `/expire/<n>/`): `crates/yt/tests/fixtures/player_live.json` (direct answer of a live video),
   `ytdlp_live.json` (one `-J` object), `browse_home_live.json` (a shelf with a live card), plus
@@ -88,22 +88,22 @@ Proposed split (≤ 10 tasks each, disjoint trees per phase):
 
 ### Agent B
 
-- [ ] T012 [P] [US1] `crates/yt/src/resolver.rs`: `Container::Hls` (`as_str "hls"`), `ResolvedStream::is_live`;
+- [X] T012 [P] [US1] `crates/yt/src/resolver.rs`: `Container::Hls` (`as_str "hls"`), `ResolvedStream::is_live`;
   fix exhaustive `match`es on `Container` in this crate (`chain.rs`, `direct.rs`)
-- [ ] T013 [US1][US3] `resolver.rs::parse_info` live branch + `pick_live_format` per plan; tests on
+- [X] T013 [US1][US3] `resolver.rs::parse_info` live branch + `pick_live_format` per plan; tests on
   `ytdlp_live.json`: `Hls`, itag 234, duration 0, expiry from `/expire/`; only muxed m3u8 → lowest `tbr`; no m3u8 →
   `Unavailable`; `live_status: is_upcoming` → today's error; `ytdlp_batch.jsonl` VODs unchanged
-- [ ] T014 [US1][US3] `direct.rs::parse_player_with` live branch per plan; tests on `player_live.json` → `Hls` with
+- [X] T014 [US1][US3] `direct.rs::parse_player_with` live branch per plan; tests on `player_live.json` → `Hls` with
   the master URL; `isLive` without `hlsManifestUrl` → `no_direct_url`; `player_ok.json` unchanged; chain test: a
   direct `no_direct_url` for a live id falls through to the yt-dlp tier answering `Hls`; `DirectResolver` with two
   fake clients (first live without `hlsManifestUrl`, second with it) answers `Hls` from the second (FR-019); if T002
   found no client with `hlsManifestUrl`, add one at the end of `crates/yt/src/clients.json` and a parse test for it
-- [ ] T015 [P] [US5] `crates/yt/src/home.rs`: `HomeItem::Live(YtTrack)` by the badge T002 found; tests on
+- [X] T015 [P] [US5] `crates/yt/src/home.rs`: `HomeItem::Live(YtTrack)` by the badge T002 found; tests on
   `browse_home_live.json` (the live card → `Live`, its neighbour stays `Track`) and `browse_home.json` (no `Live`)
-- [ ] T016 [P] [US3][US5] `crates/library/migrations/013_live_tracks.sql` + `MIGRATIONS_SLICE` entry;
+- [X] T016 [P] [US3][US5] `crates/library/migrations/013_live_tracks.sql` + `MIGRATIONS_SLICE` entry;
   `crates/library/src/live.rs` (`set_live`, `is_live`, `live_among`); tests: 12 → 13 keeps data, set true/false/true,
   `live_among` subset, unknown id false
-- [ ] T017 `cargo test -p mixtape-yt -p mixtape-library`, `cargo clippy -p mixtape-yt -p mixtape-library
+- [X] T017 `cargo test -p mixtape-yt -p mixtape-library`, `cargo clippy -p mixtape-yt -p mixtape-library
   --all-targets -- -D warnings`
 
 **Checkpoint**: merge A and B to the feature branch; Phase 3 starts.

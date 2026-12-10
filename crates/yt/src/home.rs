@@ -17,6 +17,9 @@ const MAX_HOME_PAGES: usize = 20;
 pub enum HomeItem {
     /// A song or a music video (any `VideoKind`: the caller decides what to show).
     Track(YtTrack),
+    /// A broadcast on air (a 24/7 radio, a live concert): the card carries YouTube's live badge.
+    /// A track as far as ids and names go, but it plays as a stream with no length.
+    Live(YtTrack),
     Album(YtAlbumCard),
     Playlist(YtPlaylistCard),
     Artist(YtArtistCard),
@@ -117,7 +120,13 @@ pub fn parse_page(resp: &Value) -> HomePage {
 pub fn shelf(section: &Value) -> Option<HomeShelf> {
     // A plain list shelf (chart rows) has its title on the renderer itself.
     if let Some(list) = section.get("musicShelfRenderer") {
-        let items: Vec<HomeItem> = list.get("contents").and_then(Value::as_array).into_iter().flatten().filter_map(item).collect();
+        let items: Vec<HomeItem> = list
+            .get("contents")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(item)
+            .collect();
         let title = text(list.get("title")).trim().to_owned();
         return (!items.is_empty()).then_some(HomeShelf { title, items });
     }
@@ -157,7 +166,7 @@ pub fn item(entry: &Value) -> Option<HomeItem> {
             ],
         );
         track.artists = artist_segment(runs(byline));
-        return Some(HomeItem::Track(track));
+        return Some(track_item(track, row));
     }
     let card = entry.get("musicTwoRowItemRenderer")?;
     let nav = card.get("navigationEndpoint")?;
@@ -165,7 +174,7 @@ pub fn item(entry: &Value) -> Option<HomeItem> {
     if let Some(watch) = nav.get("watchEndpoint") {
         let playlist = watch.get("playlistId").and_then(Value::as_str);
         return match (watch.get("videoId").and_then(Value::as_str), playlist) {
-            (Some(video), _) => two_row_track(card, video).map(HomeItem::Track),
+            (Some(video), _) => two_row_track(card, video).map(|t| track_item(t, card)),
             (None, Some(pl)) if pl.starts_with("RD") => Some(mix(card, pl, None)),
             _ => None,
         };
@@ -190,6 +199,31 @@ pub fn item(entry: &Value) -> Option<HomeItem> {
         playlist_card(card, &format!("VL{id}")).map(HomeItem::Playlist)
     } else {
         None
+    }
+}
+
+/// A card with a video is a track, or a broadcast when it carries the live badge.
+fn track_item(track: YtTrack, card: &Value) -> HomeItem {
+    if has_live_badge(card) {
+        HomeItem::Live(track)
+    } else {
+        HomeItem::Track(track)
+    }
+}
+
+/// Whether a card carries YouTube's live badge: a `liveBadgeRenderer` (search rows and cards),
+/// a badge with `style == "BADGE_STYLE_TYPE_LIVE_NOW"` or an icon `LIVE`, anywhere inside it.
+/// Looked up by renderer and style names, not by the localized badge text.
+pub(crate) fn has_live_badge(v: &Value) -> bool {
+    match v {
+        Value::Object(o) => o.iter().any(|(k, x)| {
+            k == "liveBadgeRenderer"
+                || (k == "style" && x.as_str() == Some("BADGE_STYLE_TYPE_LIVE_NOW"))
+                || (k == "iconType" && x.as_str() == Some("LIVE"))
+                || has_live_badge(x)
+        }),
+        Value::Array(a) => a.iter().any(has_live_badge),
+        _ => false,
     }
 }
 
@@ -276,7 +310,13 @@ pub fn categories(resp: &Value) -> Vec<CategoryGroup> {
     find_all(resp, "gridRenderer")
         .into_iter()
         .filter_map(|grid| {
-            let title = grid.get("header").and_then(|h| find_first(h, "title")).map(|t| text(Some(t))).unwrap_or_default().trim().to_owned();
+            let title = grid
+                .get("header")
+                .and_then(|h| find_first(h, "title"))
+                .map(|t| text(Some(t)))
+                .unwrap_or_default()
+                .trim()
+                .to_owned();
             let items: Vec<Category> = grid
                 .get("items")
                 .and_then(Value::as_array)
@@ -287,7 +327,11 @@ pub fn categories(resp: &Value) -> Vec<CategoryGroup> {
                     let params = at(b, &["clickCommand", "browseEndpoint", "params"])?.as_str()?;
                     let title = text(b.get("buttonText")).trim().to_owned();
                     let color = at(b, &["solid", "leftStripeColor"]).and_then(stripe_color);
-                    (!title.is_empty()).then(|| Category { title, params: params.to_owned(), color })
+                    (!title.is_empty()).then(|| Category {
+                        title,
+                        params: params.to_owned(),
+                        color,
+                    })
                 })
                 .collect();
             (!items.is_empty()).then_some(CategoryGroup { title, items })
@@ -297,14 +341,22 @@ pub fn categories(resp: &Value) -> Vec<CategoryGroup> {
 
 /// An ARGB colour as InnerTube writes it: a number, now and then a numeric string.
 fn stripe_color(v: &Value) -> Option<u32> {
-    let n = v.as_u64().or_else(|| v.as_i64().map(|n| n as u32 as u64)).or_else(|| v.as_str()?.parse().ok())?;
+    let n = v
+        .as_u64()
+        .or_else(|| v.as_i64().map(|n| n as u32 as u64))
+        .or_else(|| v.as_str()?.parse().ok())?;
     u32::try_from(n).ok()
 }
 
 impl InnerTube {
     /// Shelves of any browse page built like the home feed (charts, new releases, a mood
     /// category), following continuations up to `max_shelves`.
-    pub async fn browse_shelves(&self, browse_id: &str, params: Option<&str>, max_shelves: usize) -> Result<Vec<HomeShelf>> {
+    pub async fn browse_shelves(
+        &self,
+        browse_id: &str,
+        params: Option<&str>,
+        max_shelves: usize,
+    ) -> Result<Vec<HomeShelf>> {
         let first = match params {
             Some(p) => self.browse_params(browse_id, p).await?,
             None => self.browse(browse_id).await?,
@@ -356,7 +408,12 @@ impl InnerTube {
         shelves.truncate(max_shelves);
         if shelves.is_empty() && max_shelves > 0 {
             return Err(YtError::Parse(
-                tr("the home page has no shelves", "на головній немає жодної добірки", "на главной нет ни одной подборки").into(),
+                tr(
+                    "the home page has no shelves",
+                    "на головній немає жодної добірки",
+                    "на главной нет ни одной подборки",
+                )
+                .into(),
             ));
         }
         Ok(HomeFeed { chips, shelves })
@@ -382,6 +439,7 @@ mod tests {
             .map(|i| match i {
                 HomeItem::Track(t) if t.kind == VideoKind::Audio => "track",
                 HomeItem::Track(_) => "video",
+                HomeItem::Live(_) => "live",
                 HomeItem::Album(_) => "album",
                 HomeItem::Playlist(_) => "playlist",
                 HomeItem::Artist(_) => "artist",
@@ -437,7 +495,11 @@ mod tests {
                 { "musicNavigationButtonRenderer": { "buttonText": { "runs": [{ "text": "Пусто" }] } } }
             ]
         } }] });
-        let tile = |title: &str, params: &str, color| Category { title: title.into(), params: params.into(), color };
+        let tile = |title: &str, params: &str, color| Category {
+            title: title.into(),
+            params: params.into(),
+            color,
+        };
         assert_eq!(
             categories(&page),
             vec![CategoryGroup {
@@ -449,6 +511,80 @@ mod tests {
                 ],
             }]
         );
+    }
+
+    #[test]
+    fn a_card_with_the_live_badge_is_a_live_item_and_its_neighbour_stays_a_track() {
+        let page = parse_page(&fixture("browse_home_live.json"));
+        let items: Vec<&HomeItem> = page.shelves.iter().flat_map(|s| s.items.iter()).collect();
+        let live: Vec<&YtTrack> = items
+            .iter()
+            .filter_map(|i| {
+                if let HomeItem::Live(t) = i {
+                    Some(t)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(live.len(), 1, "{items:?}");
+        assert_eq!(live[0].id.as_str(), "rFZHOHl-L8A");
+        assert_eq!(live[0].duration_ms, 0);
+        assert!(
+            items.iter().any(|i| matches!(i, HomeItem::Track(_))),
+            "the plain card stays a track"
+        );
+    }
+
+    #[test]
+    fn the_plain_home_fixture_has_no_live_item() {
+        let page = parse_page(&fixture("browse_home.json"));
+        assert!(
+            page.shelves
+                .iter()
+                .flat_map(|s| &s.items)
+                .all(|i| !matches!(i, HomeItem::Live(_)))
+        );
+    }
+
+    #[test]
+    fn every_known_live_marker_counts_and_the_localized_text_does_not() {
+        let card = |extra: Value| {
+            let mut c = json!({ "musicTwoRowItemRenderer": {
+                "title": { "runs": [{ "text": "Радио" }] },
+                "subtitle": { "runs": [{ "text": "Live" }] },
+                "navigationEndpoint": { "watchEndpoint": { "videoId": "vid00000001",
+                    "watchEndpointMusicSupportedConfigs": { "watchEndpointMusicConfig": { "musicVideoType": "MUSIC_VIDEO_TYPE_ATV" } } } }
+            } });
+            c["musicTwoRowItemRenderer"]["subtitleBadges"] = extra;
+            c
+        };
+        let live = |c: &Value| matches!(item(c), Some(HomeItem::Live(_)));
+        assert!(live(&card(
+            json!([{ "liveBadgeRenderer": { "label": { "runs": [{ "text": "В эфире" }] } } }])
+        )));
+        assert!(live(&card(
+            json!([{ "musicInlineBadgeRenderer": { "style": "BADGE_STYLE_TYPE_LIVE_NOW" } }])
+        )));
+        assert!(live(&card(
+            json!([{ "musicInlineBadgeRenderer": { "icon": { "iconType": "LIVE" } } }])
+        )));
+        // Text alone (even the word "Live" in the subtitle) is not the badge; an explicit-content badge is not either.
+        assert!(!live(&card(json!([]))));
+        assert!(!live(&card(
+            json!([{ "musicInlineBadgeRenderer": { "icon": { "iconType": "MUSIC_EXPLICIT_BADGE" } } }])
+        )));
+        // A song row in a list shelf (search-like) with the badge.
+        let row = json!({ "musicResponsiveListItemRenderer": {
+            "badges": [{ "liveBadgeRenderer": { "label": { "runs": [{ "text": "Live" }] } } }],
+            "flexColumns": [
+                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{
+                    "text": "Radio", "navigationEndpoint": { "watchEndpoint": { "videoId": "vid00000002",
+                    "watchEndpointMusicSupportedConfigs": { "watchEndpointMusicConfig": { "musicVideoType": "MUSIC_VIDEO_TYPE_ATV" } } } } }] } } },
+                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Channel" }] } } }
+            ]
+        } });
+        assert!(live(&row));
     }
 
     #[test]
