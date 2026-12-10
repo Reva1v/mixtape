@@ -2,22 +2,22 @@
   // Sleep timer button: a moon with the time left while a timer runs. Opens a menu (15 / 30 /
   // 45 / 60 min, custom, until the end of the track, turn off). The core owns the timer; the
   // button counts the time left itself, once a second and only while a timer is armed.
-  // Two of these exist (player bar, full-screen player); «Z» opens the one that is on screen.
+  // Lives in the player bar; the full-screen player keeps the timer in its cover menu (owner,
+  // 2026-12-10) and opens the same menu on «Z» while it is up.
   import { untrack } from "svelte";
   import { player } from "$lib/stores/player.svelte";
   import { layout } from "$lib/stores/layout.svelte";
-  import { menu } from "$lib/stores/overlay.svelte";
-  import { formatCountdown, sleepMenuItems } from "$lib/stores/sleepTimer";
+  import { formatCountdown } from "$lib/stores/sleepTimer";
   import { t } from "$lib/i18n";
   import { pressable } from "$lib/motion";
-  import { startSleep, stopSleep } from "./sleepActions";
+  import { openSleepMenu } from "./sleepActions";
   import IconMoon from "~icons/solar/moon-sleep-linear";
 
   let {
     surface = "bar",
     class: cls = "",
   }: {
-    /** Where it sits: «Z» opens the full-screen one while that is up, the bar's otherwise. */
+    /** Where it sits: «Z» opens this one only while its surface is on screen. */
     surface?: "bar" | "fullscreen";
     class?: string;
   } = $props();
@@ -36,8 +36,8 @@
 
   function openMenu() {
     if (!button) return;
-    const actions = { set: startSleep, custom: () => (layout.sleepCustom = true), off: stopSleep };
-    menu.showUnder(sleepMenuItems(sleep, !!player.track, actions), button);
+    const r = button.getBoundingClientRect();
+    openSleepMenu(r.left, r.bottom + 4);
   }
 
   // «Z»: only the button the user can see reacts.
