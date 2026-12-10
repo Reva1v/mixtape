@@ -19,7 +19,38 @@ const MIGRATIONS_SLICE: &[M<'static>] = &[
     M::up(include_str!("../migrations/010_recent_search.sql")),
     M::up(include_str!("../migrations/011_audio_source_and_tombstones.sql")),
     M::up(include_str!("../migrations/012_discover.sql")),
+    M::up(include_str!("../migrations/013_schema_compat.sql")),
 ];
+
+/// For every migration, in the same order as [`MIGRATIONS_SLICE`]: the oldest schema version an
+/// app must know to work on a database that has this migration (and every one before it).
+/// `open_writer` stores the last entry in `schema_compat`; an app that finds a schema newer
+/// than it knows opens it as it is when it knows at least that floor, and refuses otherwise.
+///
+/// The rule for a new migration: add the entry in the same commit as the migration. A migration
+/// that only ADDs (a nullable or defaulted column, a table nothing else needs) repeats the
+/// previous entry. Anything else (a rebuilt table, a changed meaning of existing rows, a NOT
+/// NULL column without a default, a new rule the sync depends on) gets its own number. This list
+/// is a promise: marking a breaking migration as compatible lets old builds open the database
+/// and corrupt data. When unsure, use the migration's own number.
+///
+/// Why each floor (an app below it would lose or garble data):
+/// - 1: the initial schema. 2, 3: nullable columns.
+/// - 4: `play_events` cascades with `tracks` and twin merges move its rows; an app that does not
+///   know the table drops them. 5 (outbox), 6 (nullable column), 7 (derived analysis): ADD only.
+/// - 8: `media_files` rebuilt with wider CHECKs; older code cannot read the new containers.
+/// - 9: `play_events` rebuilt with NOT NULL `device` and `seq`; older inserts fail. 10: ADD only.
+/// - 11: tombstones and the audio version: sync carries removals, so an app that does not know
+///   them would bring removed tracks back. 12: ADD only.
+/// - 13: ADD only, but the first schema whose builds can read the floor at all. A build that
+///   knows less has the old all-or-nothing guard and refuses anything newer, so 13 is the
+///   honest floor of "must know": it is what lets a build that knows 13 open 14 and later.
+const SCHEMA_FLOORS: &[u32] = &[1, 1, 1, 4, 4, 4, 4, 8, 9, 9, 11, 11, 13];
+
+/// The floor stored in a database that has every migration of this build.
+fn newest_floor() -> u32 {
+    *SCHEMA_FLOORS.last().expect("at least one migration")
+}
 
 /// Creates `settings.device_id` (a random UUID v4, as JSON) when it is missing. Migration 009
 /// makes it the same way; this covers a row deleted by hand.
@@ -44,21 +75,57 @@ pub fn open_writer(path: &Path) -> Result<Connection> {
     conn.pragma_update(None, "temp_store", "MEMORY")?;
     conn.pragma_update(None, "cache_size", -16_000)?; // ~16 MB
     conn.busy_timeout(Duration::from_secs(5))?;
-    refuse_newer(&conn)?;
-    migrations().to_latest(&mut conn)?;
+    // A schema past the last migration this build knows comes from a newer Mixtape (another
+    // app sharing the database, or a downgrade). Compatible: use it as it is, with no migration
+    // (they would fail on a version ahead anyway). Not compatible: leave it alone and say so.
+    if !is_newer(&conn)? {
+        migrations().to_latest(&mut conn)?;
+        store_floor(&conn)?;
+    }
     conn.execute(ENSURE_DEVICE_ID, [])?;
     crate::recent::import_legacy_queries(&mut conn)?;
     Ok(conn)
 }
 
-/// A schema past the last migration this build knows comes from a newer Mixtape (another
-/// app sharing the database, or a downgrade): leave it alone and say so.
-fn refuse_newer(conn: &Connection) -> Result<()> {
+/// Whether the database's schema is newer than this build's but compatible with it. A newer
+/// schema this build cannot work with (its floor is above what it knows, or no floor is
+/// stored) is `Error::TooNew`.
+fn is_newer(conn: &Connection) -> Result<bool> {
     let found: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     let known = MIGRATIONS_SLICE.len() as u32;
-    if found > known {
-        return Err(crate::Error::TooNew { found, known });
+    if found <= known {
+        return Ok(false);
     }
+    match stored_floor(conn)? {
+        Some(floor) if floor <= known => Ok(true),
+        _ => Err(crate::Error::TooNew { found, known }),
+    }
+}
+
+/// The floor in `schema_compat`; `None` when the table or its row is missing (unknown).
+fn stored_floor(conn: &Connection) -> Result<Option<u32>> {
+    let has_table: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_compat')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_table {
+        return Ok(None);
+    }
+    // MIN: a stray second row can only make the check stricter.
+    Ok(conn.query_row("SELECT MIN(min_known) FROM schema_compat", [], |r| r.get::<_, Option<u32>>(0))?)
+}
+
+/// Records this build's newest floor, after the migrations. Not called on a newer, compatible
+/// schema: its floor belongs to the build that made it.
+fn store_floor(conn: &Connection) -> Result<()> {
+    let floor = newest_floor();
+    if stored_floor(conn)? == Some(floor) {
+        return Ok(());
+    }
+    conn.execute_batch(&format!(
+        "BEGIN; DELETE FROM schema_compat; INSERT INTO schema_compat(min_known) VALUES ({floor}); COMMIT;"
+    ))?;
     Ok(())
 }
 
@@ -100,6 +167,132 @@ mod tests {
         assert_eq!(v, known + 1, "the schema is not touched");
         let tables: i64 = c.query_row("SELECT count(*) FROM sqlite_master WHERE type = 'table'", [], |r| r.get(0)).unwrap();
         assert_eq!(tables, 0, "no migration ran");
+    }
+
+    /// A database as a newer build leaves it: this build's schema plus `extra` migrations that
+    /// only ADD, `floor` stored in `schema_compat` (`None`: the table is gone).
+    fn newer_db(path: &Path, extra: u32, floor: Option<u32>) -> u32 {
+        let known = MIGRATIONS_SLICE.len() as u32;
+        drop(open_writer(path).unwrap());
+        let c = Connection::open(path).unwrap();
+        c.execute_batch("CREATE TABLE from_the_future (id INTEGER PRIMARY KEY)").unwrap();
+        match floor {
+            Some(f) => {
+                c.execute("UPDATE schema_compat SET min_known = ?1", [f]).unwrap();
+            }
+            None => c.execute_batch("DROP TABLE schema_compat").unwrap(),
+        }
+        c.pragma_update(None, "user_version", known + extra).unwrap();
+        known + extra
+    }
+
+    fn user_version(path: &Path) -> u32 {
+        Connection::open(path).unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn a_newer_schema_with_a_known_floor_opens_without_migrating() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let known = MIGRATIONS_SLICE.len() as u32;
+        // The newer build said: an app that knows this build's schema is enough.
+        let found = newer_db(&path, 2, Some(known));
+        let conn = open_writer(&path).unwrap();
+        let tables: i64 = conn
+            .query_row("SELECT count(*) FROM sqlite_master WHERE name = 'from_the_future'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(tables, 1, "the newer table is still there");
+        drop(conn);
+        assert_eq!(user_version(&path), found, "no migration ran and the version stays");
+        let floor: u32 =
+            Connection::open(&path).unwrap().query_row("SELECT min_known FROM schema_compat", [], |r| r.get(0)).unwrap();
+        assert_eq!(floor, known, "the newer build's floor is not overwritten");
+        // Opening again, with the library working on top of it.
+        let db = open_writer(&path).unwrap();
+        db.execute("INSERT INTO tracks(id, title) VALUES ('a', 'A')", []).unwrap();
+    }
+
+    #[test]
+    fn a_newer_schema_with_a_higher_floor_is_refused_and_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let known = MIGRATIONS_SLICE.len() as u32;
+        let found = newer_db(&path, 1, Some(known + 1));
+        let err = open_writer(&path).unwrap_err();
+        assert!(matches!(err, crate::Error::TooNew { found: f, known: k } if f == found && k == known), "{err}");
+        assert_eq!(user_version(&path), found);
+        let c = Connection::open(&path).unwrap();
+        let floor: u32 = c.query_row("SELECT min_known FROM schema_compat", [], |r| r.get(0)).unwrap();
+        assert_eq!(floor, known + 1, "the floor is not touched");
+    }
+
+    #[test]
+    fn a_newer_schema_without_a_floor_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let known = MIGRATIONS_SLICE.len() as u32;
+        // No table.
+        let found = newer_db(&path, 1, None);
+        let err = open_writer(&path).unwrap_err();
+        assert!(matches!(err, crate::Error::TooNew { found: f, known: k } if f == found && k == known), "{err}");
+        assert_eq!(user_version(&path), found);
+        // A table without a row.
+        let c = Connection::open(&path).unwrap();
+        c.execute_batch("CREATE TABLE schema_compat (min_known INTEGER NOT NULL)").unwrap();
+        drop(c);
+        assert!(matches!(open_writer(&path).unwrap_err(), crate::Error::TooNew { .. }));
+        assert_eq!(user_version(&path), found);
+    }
+
+    #[test]
+    fn open_writer_stores_the_newest_floor() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        drop(open_writer(&path).unwrap());
+        let read = || -> Vec<u32> {
+            Connection::open(&path)
+                .unwrap()
+                .prepare("SELECT min_known FROM schema_compat")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        assert_eq!(read(), [newest_floor()]);
+        // A database from before the table (schema 12) gets it from the migration.
+        {
+            let mut conn = Connection::open(dir.path().join("old.db")).unwrap();
+            Migrations::from_slice(&MIGRATIONS_SLICE[..12]).to_latest(&mut conn).unwrap();
+        }
+        let old = open_writer(&dir.path().join("old.db")).unwrap();
+        let floor: u32 = old.query_row("SELECT min_known FROM schema_compat", [], |r| r.get(0)).unwrap();
+        assert_eq!(floor, newest_floor());
+        // A wrong or lost row is put right on the next open.
+        let c = Connection::open(&path).unwrap();
+        c.execute_batch("DELETE FROM schema_compat; INSERT INTO schema_compat VALUES (1), (2)").unwrap();
+        drop(c);
+        drop(open_writer(&path).unwrap());
+        assert_eq!(read(), [newest_floor()]);
+    }
+
+    #[test]
+    fn schema_floors_follow_the_migrations() {
+        assert_eq!(SCHEMA_FLOORS.len(), MIGRATIONS_SLICE.len(), "one floor per migration");
+        for (i, floor) in SCHEMA_FLOORS.iter().enumerate() {
+            let number = i as u32 + 1;
+            assert!(*floor >= 1 && *floor <= number, "migration {number}: floor {floor} is above it");
+            if i > 0 {
+                assert!(*floor >= SCHEMA_FLOORS[i - 1], "migration {number}: the floor goes down");
+            }
+        }
+        // 012 only adds a table: a build that knows 011 still works on it.
+        assert_eq!(SCHEMA_FLOORS[11], 11);
+        // The migration seeds the row with its own floor.
+        assert!(
+            include_str!("../migrations/013_schema_compat.sql")
+                .contains(&format!("VALUES ({})", SCHEMA_FLOORS[12]))
+        );
     }
 
     #[test]
