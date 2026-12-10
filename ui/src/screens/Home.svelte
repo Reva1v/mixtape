@@ -31,6 +31,7 @@
   import { albumMenu } from "$lib/ui/collectionMenu";
   import { trackMenu } from "$lib/ui/trackMenu";
   import Cover from "$lib/ui/Cover.svelte";
+  import DiscoverCard from "$lib/ui/DiscoverCard.svelte";
   import Equalizer from "$lib/ui/Equalizer.svelte";
   import Skeleton from "$lib/ui/Skeleton.svelte";
   import TrackList from "$lib/ui/TrackList.svelte";
@@ -111,8 +112,9 @@
     : { key: "night", icon: IconMoon };
 
   /** «Быстрый выбор»: smart song picks; until there is a history to pick from, albums. */
-  const picks = $derived(page?.picks ?? []);
-  const tiles = $derived(page && !picks.length ? (page.recent.length ? page.recent : page.added).slice(0, 5) : []);
+  // Nine cells: «Liked», seven picks and the discovery game, which always closes the grid.
+  const picks = $derived((page?.picks ?? []).slice(0, 7));
+  const tiles = $derived(page && !picks.length ? (page.recent.length ? page.recent : page.added).slice(0, 4) : []);
   const empty = $derived(!!page && !page.recent.length && !page.added.length && !page.likedCount);
 
   function playPick(i: number) {
@@ -353,6 +355,8 @@
           </div>
         </div>
       {/each}
+      <!-- The way into the discovery game: always the grid's last cell (owner, 2026-12-10). -->
+      <DiscoverCard />
     </div>
 
     {#if page.recent.length}

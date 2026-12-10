@@ -6,7 +6,7 @@
 
 <!-- `w-max`: a box centred with left-1/2 is otherwise only half the window wide, and wraps. -->
 <div
-  class="pointer-events-none fixed bottom-[calc(var(--player-h)+16px)] left-1/2 z-60 flex w-max max-w-[calc(100vw-32px)] -translate-x-1/2 flex-col items-center gap-2"
+  class="pointer-events-none fixed bottom-[calc(var(--player-h)+16px+var(--bar-h,0px))] left-1/2 transition-[bottom] duration-200 z-60 flex w-max max-w-[calc(100vw-32px)] -translate-x-1/2 flex-col items-center gap-2"
 >
   {#each toasts.list as toast (toast.id)}
     {@const tone = toast.level === "error" ? "bg-danger text-white" : "bg-raised text-ink"}

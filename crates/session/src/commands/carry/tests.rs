@@ -75,6 +75,7 @@ struct Fake {
     calls: Vec<&'static str>,
     sleep_cancelled: bool,
     restored: Option<(Snapshot, bool)>,
+    previewing: bool,
 }
 
 struct FakeDeck(Mutex<Fake>);
@@ -88,6 +89,7 @@ impl FakeDeck {
             calls: Vec::new(),
             sleep_cancelled: false,
             restored: None,
+            previewing: false,
         })))
     }
     fn fake(&self) -> MutexGuard<'_, Fake> {
@@ -125,6 +127,9 @@ impl Deck for FakeDeck {
     }
     fn cancel_sleep(&self) {
         self.fake().sleep_cancelled = true;
+    }
+    fn previewing(&self) -> bool {
+        self.fake().previewing
     }
 }
 
@@ -404,6 +409,32 @@ async fn send_is_rejected_before_anything_when_it_cannot_go() {
         env.results().is_empty(),
         "a rejection is an error, not a result"
     );
+}
+
+#[tokio::test]
+async fn send_is_refused_while_a_fragment_of_the_game_plays() {
+    // Paired and linked: everything else would let it go.
+    let env = playing_env();
+    let mut rx = env.linked();
+    env.deck.fake().previewing = true;
+    let e = rejected(send(&env).await);
+    assert!(!e.message.is_empty(), "the owner is told why");
+    assert!(rx.try_recv().is_err(), "nothing was sent to the phone");
+    assert!(env.deck.calls().is_empty(), "the player was not paused");
+    assert!(env.results().is_empty());
+
+    // The tray's action tells it as a failed transfer instead.
+    tray_continue(&env).await;
+    let results = env.results();
+    assert_eq!(results.len(), 1);
+    assert!(!results[0].ok);
+    assert!(matches!(results[0].reason, Some(CarryReason::Failed(_))));
+
+    // Back to normal once the game is over.
+    env.deck.fake().previewing = false;
+    let sent = answer(env.linked(), Some(Ok(())));
+    assert!(send(&env).await.unwrap().ok);
+    sent.await.unwrap();
 }
 
 #[tokio::test]

@@ -8,6 +8,8 @@ import { untrack } from "svelte";
 import { Channel, invoke, on } from "$lib/ipc";
 import { toasts } from "./overlay.svelte";
 import { prefs } from "./prefs.svelte";
+import { downloads } from "./downloads.svelte";
+import { mixNotice } from "./mixSeeds";
 import { layout } from "./layout.svelte";
 import { t } from "$lib/i18n";
 import type { Track } from "$lib/ipc/bindings/Track";
@@ -15,6 +17,7 @@ import type { Repeat } from "$lib/ipc/bindings/Repeat";
 import type { PlaybackState } from "$lib/ipc/bindings/PlaybackState";
 import type { TrackChanged } from "$lib/ipc/bindings/TrackChanged";
 import type { QueueView } from "$lib/ipc/bindings/QueueView";
+import type { MixStartReport } from "$lib/ipc/bindings/MixStartReport";
 import type { PlaySource } from "$lib/ipc/bindings/PlaySource";
 import type { SleepRequest } from "$lib/ipc/bindings/SleepRequest";
 import type { SleepView } from "$lib/ipc/bindings/SleepView";
@@ -168,6 +171,28 @@ class Player {
   /** Replaces the queue with a mix built from this track (US3). */
   mix(trackId: string) {
     return this.startMix(() => invoke("mix_start", { trackId }));
+  }
+
+  /**
+   * «Микс из выбранных»: the core plays the selected tracks at once and swaps in the blend when it
+   * is ready (spec 011). Resolves with the report, or `null` when the start failed (the error is
+   * already on screen; the caller keeps the selection). A mix that only plays the seeds is not a
+   * failure: the toast says why.
+   */
+  async mixSeeds(trackIds: string[]): Promise<MixStartReport | null> {
+    const got: { report: MixStartReport | null } = { report: null };
+    await this.startMix(async () => {
+      got.report = await invoke<MixStartReport>("mix_start_seeds", { trackIds });
+    });
+    const notice = got.report && mixNotice(got.report);
+    if (notice)
+      toasts.push(
+        notice.text,
+        notice.level,
+        notice.connect ? 12000 : 6000,
+        notice.connect ? { label: t.connect.connect, run: () => (downloads.connectOpen = true) } : undefined,
+      );
+    return got.report;
   }
 
   /** Every way of starting a mix goes through here. With «Включать полноэкранный режим»

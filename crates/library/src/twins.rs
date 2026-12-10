@@ -244,7 +244,8 @@ pub fn version_marks(title: &str) -> BTreeSet<&'static str> {
 
 /// An artist name as a comparison key: case, spaces and punctuation ignored, « - Topic»
 /// and a trailing «VEVO» / «Official» dropped. Empty when nothing is left to compare.
-fn artist_key(name: &str) -> String {
+/// Public so that maps keyed by artist (`discover`) agree with [`same_artist`] by construction.
+pub fn artist_key(name: &str) -> String {
     let normalized = normalize(name);
     let base = ["- topic", "– topic", "— topic"]
         .iter()

@@ -366,7 +366,7 @@ struct State {
 impl State {
     fn new(events: Sender<EngineEvent>) -> Self {
         let now = Instant::now();
-        let open_output: Opener = if cfg!(test) {
+        let open_output: Opener = if cfg!(any(test, feature = "no-device")) {
             // Unit tests never touch the real device.
             Box::new(|_, _| Err(Error::Output("no device in tests".into())))
         } else {

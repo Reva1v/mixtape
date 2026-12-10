@@ -21,6 +21,7 @@
   import IconYtdlp from "~icons/solar/music-library-2-linear";
   import IconImport from "~icons/solar/folder-with-files-linear";
   import IconStreamLinks from "~icons/solar/link-round-linear";
+  import IconAutoplay from "~icons/solar/playlist-minimalistic-2-linear";
   import { prefs } from "$lib/stores/prefs.svelte";
   import { LANGS, locale, t } from "$lib/i18n";
   import Select from "$lib/ui/Select.svelte";
@@ -266,6 +267,10 @@
         mixFullSwitch,
         IconFullscreen,
       )}
+      {#snippet autoplaySwitch()}
+        <Switch checked={p.autoplay} label={t.settings.playback.autoplay} onchange={(v) => prefs.update({ autoplay: v })} />
+      {/snippet}
+      {@render row(t.settings.playback.autoplay, t.settings.playback.autoplayHint, autoplaySwitch, IconAutoplay)}
       {#snippet normalizeSwitch()}
         <Switch checked={p.normalizeVolume} label={t.normalize.title} onchange={(v) => prefs.update({ normalizeVolume: v })} />
       {/snippet}

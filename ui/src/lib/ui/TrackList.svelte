@@ -3,10 +3,12 @@
   // scroll away naturally. Short lists render every row; long ones are virtualized and
   // told where they start inside the scroll container, so the visible range is right
   // even when the list sits halfway down a page.
+  import { untrack } from "svelte";
   import { Virtualizer } from "virtua/svelte";
   import type { Track } from "$lib/ipc/bindings/Track";
   import type { RowSource } from "$lib/stores/paged.svelte";
   import { layout } from "$lib/stores/layout.svelte";
+  import { selection } from "$lib/stores/selection.svelte";
   import TrackRow from "./TrackRow.svelte";
 
   interface Props {
@@ -29,6 +31,23 @@
   const virtual = $derived(rows.count > VIRTUAL_FROM);
 
   let host = $state<HTMLDivElement>();
+
+  // The selection is kept by row index in the store, not by the rows rendered here, so it
+  // survives rows leaving the virtual window. This object tells lists apart.
+  const owner = {};
+  $effect(() => selection.attach(owner, () => rows, () => host));
+  // Reloaded rows (a new source, `Paged.reset`, new `Fixed.items`) mean the indices moved on.
+  $effect(() => {
+    void rows.epoch;
+    untrack(() => selection.validate(owner, rows));
+  });
+
+  function select(i: number, intent: "toggle" | "extend" | "clear") {
+    if (intent === "toggle") selection.toggle(owner, rows, i);
+    else if (intent === "extend") selection.extend(owner, rows, i);
+    else selection.clear();
+  }
+
   let startMargin = $state(0);
 
   // Offset of the list from the top of the scroll content; re-measured when the
@@ -57,7 +76,12 @@
     {showCover}
     {showAlbum}
     note={note?.(i)}
-    onplay={() => onplay(i)}
+    selected={selection.has(owner, i)}
+    onselect={(intent) => select(i, intent)}
+    onplay={() => {
+      selection.clear();
+      onplay(i);
+    }}
   />
 {/snippet}
 

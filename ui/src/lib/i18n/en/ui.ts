@@ -103,6 +103,8 @@ export const ui = {
   },
   trackRow: {
     more: "More",
+    /** Menu item that starts a multi-select with this row (spec 011). */
+    select: "Select",
   },
   miniPlayer: {
     position: "Position",

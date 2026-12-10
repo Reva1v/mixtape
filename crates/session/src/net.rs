@@ -49,6 +49,7 @@ fn set_online(st: &Arc<Session>, online: bool) {
         crate::background::nudge_likes();
         crate::lastfm::flush(st);
         crate::commands::mix::top_up(st);
+        crate::commands::mix::autoplay_retry(st);
         st.downloads.wake();
         crate::commands::sync::nudge_auto_sync();
     } else {

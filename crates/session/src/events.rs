@@ -66,27 +66,52 @@ pub fn announce_track(st: &Session, track: Track) {
 }
 
 /// Forwards player events. Called on the player's event thread.
+///
+/// A fragment of the discovery game is not music the owner listens to: while the game holds the
+/// player, Last.fm, Discord, SMTC, the host (tray) and the carry pushes do not hear it, and an
+/// engine error of a card is not a toast (the card is replaced). The interface still gets the
+/// states, which is how the game's screen follows the fragment.
 pub fn on_player_event(app: &AppHandle, ev: PlayerEvent) {
+    use crate::commands::discover::Flow;
     let Some(st) = app.try_state::<std::sync::Arc<Session>>() else { return };
-    crate::lastfm::on_player_event(st.inner(), &ev);
-    crate::discord::on_player_event(&st, &ev);
-    crate::commands::carry::on_player_event(st.inner(), &ev);
+    let flow = crate::commands::discover::on_player_event(st.inner(), &ev);
+    match &flow {
+        Flow::Pass => {
+            crate::lastfm::on_player_event(st.inner(), &ev);
+            crate::discord::on_player_event(&st, &ev);
+            crate::commands::carry::on_player_event(st.inner(), &ev);
+        }
+        // The music that was playing is stashed paused: the outside world is told so, once.
+        Flow::Pause(s) => {
+            let paused = PlayerEvent::State((**s).clone());
+            crate::lastfm::on_player_event(st.inner(), &paused);
+            crate::discord::on_player_event(&st, &paused);
+            st.media.on_state(s);
+            st.host.on_state(app, s);
+        }
+        Flow::Mute => {}
+    }
+    let muted = flow != Flow::Pass;
     match ev {
         PlayerEvent::State(s) => {
             if let Some(ch) = st.player_channel.lock().expect("channel slot poisoned").as_ref() {
                 let _ = ch.send(s.clone());
             }
-            st.media.on_state(&s);
-            st.host.on_state(app, &s);
+            if !muted {
+                st.media.on_state(&s);
+                st.host.on_state(app, &s);
+            }
         }
         PlayerEvent::TrackChanged { track, palette } => {
-            // The analyser looks at the new current and next track (only a message: event
-            // handlers must not call into the player).
-            if let Some(e) = st.running() {
-                e.analyzer.kick();
+            if !muted {
+                // The analyser looks at the new current and next track (only a message: event
+                // handlers must not call into the player).
+                if let Some(e) = st.running() {
+                    e.analyzer.kick();
+                }
+                st.media.on_track(&st, &track);
+                st.host.on_track(app, &track);
             }
-            st.media.on_track(&st, &track);
-            st.host.on_track(app, &track);
             crate::host::emit(app, "track:changed", TrackChanged { track, palette });
         }
         PlayerEvent::QueueChanged => {
@@ -102,7 +127,15 @@ pub fn on_player_event(app: &AppHandle, ev: PlayerEvent) {
         PlayerEvent::Listened(_) => {
             crate::host::emit(app, "stats:changed", ());
         }
-        PlayerEvent::Error(msg) => toast_error(app, msg),
+        PlayerEvent::Error(msg) => {
+            if !muted {
+                toast_error(app, msg);
+            }
+        }
+        // The discovery game took it above (`discover:preview ended`).
+        PlayerEvent::PreviewEnded { .. } => {}
+        // The queue is about to end: fetch the mix that follows it (spec 013).
+        PlayerEvent::AutoplayDue(req) => crate::commands::mix::autoplay(st.inner(), req),
     }
 }
 

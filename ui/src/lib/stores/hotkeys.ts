@@ -7,6 +7,7 @@ import { router } from "./router.svelte";
 import { downloads } from "./downloads.svelte";
 import { mini } from "./mini";
 import { carry } from "./carry.svelte";
+import { selection } from "./selection.svelte";
 import { setLiked } from "$lib/ui/trackMenu";
 import { t } from "$lib/i18n";
 
@@ -14,13 +15,21 @@ let muteRestore = 0.8;
 
 function typing(e: KeyboardEvent) {
   const el = e.target as HTMLElement | null;
-  return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable);
+  return (
+    !!el &&
+    (el.tagName === "INPUT" ||
+      el.tagName === "TEXTAREA" ||
+      el.tagName === "SELECT" ||
+      el.isContentEditable)
+  );
 }
 
 /** Space on a focused control belongs to it (press a button, toggle a switch), not to play/pause. */
 function ownsSpace(e: KeyboardEvent) {
   const el = e.target as HTMLElement | null;
-  return !!el?.closest?.("button, a[href], summary, [role=button], [role=slider], [role=switch], [role=checkbox], [role=tab], [role=menuitem], [role=option]");
+  return !!el?.closest?.(
+    "button, a[href], summary, [role=button], [role=slider], [role=switch], [role=checkbox], [role=tab], [role=menuitem], [role=option]",
+  );
 }
 
 function focusSearch() {
@@ -59,6 +68,28 @@ export function shortcuts(): { group: string; items: [keys: string, action: stri
       ],
     },
     {
+      // Selecting rows (spec 011); the keys themselves live in selection.svelte.ts and TrackRow.
+      group: t.selection.keys.group,
+      items: [
+        [t.selection.keys.click("Ctrl"), t.selection.keys.toggle],
+        [t.selection.keys.click("Shift"), t.selection.keys.range],
+        ["Ctrl + A", t.selection.keys.all],
+        ["Esc", t.selection.keys.clear],
+      ],
+    },
+    {
+      // The game's own keys win over the ones above while its cards are shown (Discover.svelte).
+      group: t.discover.keys.group,
+      items: [
+        ["→", t.discover.keys.find],
+        ["←", t.discover.keys.skip],
+        ["Backspace", t.discover.keys.undo],
+        ["Esc", t.discover.keys.end],
+        [h.space, t.discover.keys.space],
+        ["L", t.discover.keys.like],
+      ],
+    },
+    {
       group: t.player.volume,
       items: [
         ["↑  /  ↓", h.volume],
@@ -91,7 +122,9 @@ export function shortcuts(): { group: string; items: [keys: string, action: stri
 function fullLayoutOnly(e: KeyboardEvent, ctrl: boolean) {
   if (e.altKey) return true;
   if (ctrl) return !e.code.startsWith("Arrow");
-  return ["KeyQ", "KeyT", "KeyZ", "KeyC", "KeyF", "Slash", "Escape"].includes(e.code) || e.key === "?";
+  return (
+    ["KeyQ", "KeyT", "KeyZ", "KeyC", "KeyF", "Slash", "Escape"].includes(e.code) || e.key === "?"
+  );
 }
 
 export function handleHotkey(e: KeyboardEvent): boolean {
@@ -105,7 +138,12 @@ export function handleHotkey(e: KeyboardEvent): boolean {
   if (ctrl && e.code === "Comma") return (router.go({ name: "settings" }), true);
   if (ctrl && e.code === "KeyL") return ((downloads.importUrl ??= ""), true);
   if (ctrl && !e.shiftKey && !e.altKey) {
-    const tabs = { Digit1: "home", Digit2: "search", Digit3: "library", Digit4: "downloads" } as const;
+    const tabs = {
+      Digit1: "home",
+      Digit2: "search",
+      Digit3: "library",
+      Digit4: "downloads",
+    } as const;
     const tab = tabs[e.code as keyof typeof tabs];
     if (tab) {
       router.go(tab === "library" ? { name: "library", tab: "tracks" } : { name: tab });
@@ -125,9 +163,13 @@ export function handleHotkey(e: KeyboardEvent): boolean {
   if ((ctrl || e.shiftKey) && e.code === "ArrowLeft") return (void player.prev(), true);
   if (ctrl && e.code === "ArrowUp") return (volumeBy(0.05), true);
   if (ctrl && e.code === "ArrowDown") return (volumeBy(-0.05), true);
+  // Ctrl+A selects the list under the pointer or holding focus; elsewhere the page keeps its own
+  // select-all. Inputs were left out above, and the mini layout never gets this far.
+  if (ctrl && !e.shiftKey && e.code === "KeyA") return selection.selectAllHere();
   if (ctrl) return false;
 
-  if (e.key === "?" || (e.shiftKey && e.code === "Slash")) return ((layout.shortcutsOpen = !layout.shortcutsOpen), true);
+  if (e.key === "?" || (e.shiftKey && e.code === "Slash"))
+    return ((layout.shortcutsOpen = !layout.shortcutsOpen), true);
   if (e.key === "/") return (focusSearch(), true);
 
   if (/^Digit\d$/.test(e.code) && player.state.durationMs) {
@@ -190,6 +232,7 @@ export function handleHotkey(e: KeyboardEvent): boolean {
       if (player.track) layout.fullscreen = !layout.fullscreen;
       return true;
     case "Escape":
+      // A selection clears itself on Esc through `escapeLayer` (selection.svelte.ts), which runs first.
       if (layout.shortcutsOpen) return ((layout.shortcutsOpen = false), true);
       if (layout.drawer) return ((layout.drawer = null), true);
       return false;

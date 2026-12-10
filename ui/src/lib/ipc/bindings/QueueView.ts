@@ -2,6 +2,7 @@
 import type { Chip } from "./Chip";
 import type { QueueContext } from "./QueueContext";
 import type { QueueEntry } from "./QueueEntry";
+import type { TrackId } from "./TrackId";
 
 /**
  * What the queue panel shows.
@@ -14,4 +15,15 @@ chips?: Array<Chip>,
 /**
  * The playlist id of the Home mix card that started the running mix.
  */
-mixSource?: string, };
+mixSource?: string, 
+/**
+ * How many seeds the running mix was made from (1 for a one-track mix, 2+ for a blend of
+ * selected tracks); `None` while no mix runs, and before a blend's radios arrive.
+ */
+mixSeedCount?: number, 
+/**
+ * The track an autoplay mix was started from (the queue's last track when it ran out):
+ * set while a mix runs in a queue that is not a mix itself, for the «Up next: mix from …»
+ * divider. Absent otherwise (spec 013).
+ */
+autoplaySeed?: TrackId, };

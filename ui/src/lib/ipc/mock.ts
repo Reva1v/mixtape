@@ -4,8 +4,11 @@
 // library. Commands it doesn't know fail the way a missing core does.
 //
 // URL switches: `lang=en|uk|ru` (interface language), `mock=off` (no account),
-// `scene=home|album|library|stats|fullscreen|queue|mini` (open that screen with a track playing),
+// `scene=home|album|library|stats|fullscreen|queue|autoplay|mini|discover` (open that screen with a track playing),
 // `peer=paired|firewall` (Settings → «Phone» paired, or not paired with the firewall rule missing).
+// `discover=offline|empty|short|guest` (the discovery game: no network, nothing new, a short round, a guest account).
+// `mix=offline|noRadio|local|failed` (the mix from selected tracks plays only the seeds: no network, no radio, local files
+// only; or one seed of the blend got no radio). Without it a mix of more than 5 tracks is spread to 5, as the core does.
 
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { APP_COMMANDS, bare } from "./route";
@@ -26,8 +29,10 @@ import type { SleepRequest } from "./bindings/SleepRequest";
 import type { SleepView } from "./bindings/SleepView";
 import type { StreamLinksStatus } from "./bindings/StreamLinksStatus";
 import type { QueueView } from "./bindings/QueueView";
+import type { MixStartReport } from "./bindings/MixStartReport";
 import type { SharedKind } from "./bindings/SharedKind";
 import type { Track } from "./bindings/Track";
+import type { Card, PreviewEvent, Reason, Round, Summary, Verdict } from "./discover";
 import type { ViewKind } from "./bindings/ViewKind";
 import { setCoverSource } from "./index";
 import { router } from "$lib/stores/router.svelte";
@@ -344,6 +349,21 @@ const queue: QueueView = {
   })),
 };
 
+// An album that ended into autoplay's mix (`scene=autoplay`): the album part, then the divider
+// «Up next: mix from …» before the mix items, with the mix's chips.
+const albumPart = albumTracks(0).slice(0, 6);
+const autoplayQueue: QueueView = {
+  items: [...albumPart, ...albumTracks(4).slice(0, 5)].map((track, uid) => ({
+    uid: 100 + uid,
+    origin: uid < albumPart.length ? "context" : "mix",
+    track,
+  })),
+  current: albumPart.length - 1,
+  context: { kind: "album", id: albums[0].id },
+  autoplaySeed: albumPart[albumPart.length - 1].id,
+  chips: queue.chips,
+};
+
 const LYRICS = [
   "Streetlights hum a slower song",
   "The avenue is warm and wide",
@@ -521,6 +541,66 @@ function carrySend(): void {
   }, 1200);
 }
 
+// ---- Discovery game (specs/012-discovery-game) ----
+// `discover=offline|empty|short|guest`. Cards are made-up tracks the demo library does not hold;
+// a fragment "plays" for a few seconds, then reports `ended`, like the core does after 30 s.
+
+const discoverMode = params.get("discover");
+const DISCOVER_REASONS: Reason[] = [
+  { kind: "likeArtist", artist: ARTISTS[0] },
+  { kind: "newRelease" },
+  { kind: "chart", rank: 12 },
+  { kind: "forYou" },
+  { kind: "popular" },
+];
+let discoverRound: { id: string; cards: Card[]; judged: { track: Track; verdict: Verdict }[]; short: boolean } | null = null;
+let discoverSeq = 0;
+let discoverFinds = 0;
+let discoverTimers: ReturnType<typeof setTimeout>[] = [];
+
+function discoverCards(n: number): Card[] {
+  const rnd = rng(hash(`discover${discoverSeq}`));
+  const pool = allTracks.filter((t) => !t.liked).sort(() => rnd() - 0.5);
+  return pool.slice(0, n).map((track, i) => ({
+    track: { ...track, liked: false },
+    reason: DISCOVER_REASONS[i % DISCOVER_REASONS.length],
+    startMs: Math.floor(track.durationMs * 0.3),
+    lenMs: 30_000,
+  }));
+}
+
+function discoverPlay(trackId: string) {
+  for (const t of discoverTimers) clearTimeout(t);
+  const say = (state: PreviewEvent["state"]) => void emit("discover:preview", { trackId, state });
+  say("loading");
+  discoverTimers = [setTimeout(() => say("playing"), 500), setTimeout(() => say("ended"), 6500)];
+}
+
+function discoverSummary(): Summary {
+  const r = discoverRound;
+  return {
+    finds: r?.judged.filter((j) => j.verdict === "find").map((j) => j.track) ?? [],
+    judged: r?.judged.length ?? 0,
+    total: r?.cards.length ?? 0,
+    playlistId: "mock-finds",
+    short: r?.short ?? false,
+  };
+}
+
+function discoverStart(size: number): Promise<Round> {
+  discoverSeq++;
+  return new Promise((resolve, reject) =>
+    setTimeout(() => {
+      if (discoverMode === "offline") return reject({ kind: "offline", message: "offline", report: [], emptyHistory: false });
+      if (discoverMode === "empty") return reject({ kind: "empty", message: "nothing new", report: [], emptyHistory: false });
+      const short = discoverMode === "short";
+      const cards = discoverCards(short ? Math.min(size, 7) : size);
+      discoverRound = { id: `round${discoverSeq}`, cards, judged: [], short };
+      resolve({ id: discoverRound.id, cards, short, emptyHistory: false });
+    }, 900),
+  );
+}
+
 // ---- Library views ----
 
 const views = new Map<number, unknown[]>();
@@ -548,7 +628,7 @@ mockIPC(
       case "app_ready":
         return null;
       case "prefs_get":
-        return { smoothBackground: true, crossfade: false, crossfadeSec: 6, mixFullscreen: false, autoUpdate: true, ytdlpAutoUpdate: true, iconStyle: "outline", language: lang, closeToTray: true, discordPresence: true, normalizeVolume: true, smartTransitions: false, streamLinks: "auto" };
+        return { smoothBackground: true, crossfade: false, crossfadeSec: 6, mixFullscreen: false, autoUpdate: true, ytdlpAutoUpdate: true, iconStyle: "outline", language: lang, closeToTray: true, discordPresence: true, normalizeVolume: true, smartTransitions: false, streamLinks: "auto", autoplay: true };
       case "prefs_set":
         streamMode = (a.prefs as { streamLinks?: StreamLinksStatus["mode"] } | undefined)?.streamLinks ?? "auto";
         return null;
@@ -613,6 +693,43 @@ mockIPC(
       case "downloads_subscribe":
         channel = a.channel as Channel<DownloadsProgress>;
         return null;
+      case "discover_status":
+        return { online: discoverMode !== "offline", guest: discoverMode === "guest", roundSize: 15, finds: discoverFinds };
+      case "discover_start":
+        return discoverStart(a.size as number);
+      case "discover_play":
+        discoverPlay(a.trackId as string);
+        return null;
+      case "discover_replay":
+      case "discover_full": {
+        const id = discoverRound?.cards.find((c) => !discoverRound?.judged.some((j) => j.track.id === c.track.id))?.track.id;
+        if (id) discoverPlay(id);
+        return null;
+      }
+      case "discover_judge": {
+        const r = discoverRound;
+        const card = r?.cards.find((c) => c.track.id === a.trackId);
+        if (r && card && !r.judged.some((j) => j.track.id === card.track.id)) {
+          r.judged.push({ track: card.track, verdict: a.verdict as Verdict });
+          if (a.verdict === "find") discoverFinds++;
+        }
+        const judged = r?.judged.length ?? 0;
+        const total = r?.cards.length ?? 0;
+        return { judged, finds: r?.judged.filter((j) => j.verdict === "find").length ?? 0, total, done: judged >= total };
+      }
+      case "discover_undo": {
+        const last = discoverRound?.judged.pop();
+        if (!last) return null;
+        if (last.verdict === "find") discoverFinds--;
+        return discoverRound?.cards.find((c) => c.track.id === last.track.id) ?? null;
+      }
+      case "discover_end":
+        return discoverSummary();
+      case "discover_close":
+      case "discover_play_finds":
+      case "discover_mix_finds":
+        for (const t of discoverTimers) clearTimeout(t);
+        return null;
       case "home_get":
         return homePage;
       case "home_shelves":
@@ -668,8 +785,29 @@ mockIPC(
         queue.mixSource = startedMix = a.playlistId as string;
         void emit("queue:changed", null);
         return null;
+      case "mix_start_seeds": {
+        // The core's answer, not its work: the queue shown stays the demo one except for the seed count.
+        const selected = (a.trackIds as string[]).length;
+        const mode = params.get("mix");
+        const seeds = Math.min(selected, 5);
+        const base = { seeds, selected, failed: 0, localOnly: false };
+        const seedsOnly = (reason: NonNullable<MixStartReport["reason"]>): MixStartReport => ({
+          ...base,
+          localOnly: reason === "localOnly",
+          outcome: "seedsOnly",
+          reason,
+        });
+        if (!account.connected) return seedsOnly("noAccount");
+        if (mode === "offline") return seedsOnly("offline");
+        if (mode === "noRadio") return seedsOnly("noRadio");
+        if (mode === "local") return seedsOnly("localOnly");
+        queue.mixSeedCount = seeds;
+        void emit("queue:changed", null);
+        const report: MixStartReport = { ...base, failed: mode === "failed" ? 1 : 0, outcome: "blend" };
+        return new Promise((r) => setTimeout(() => r(report), 600));
+      }
       case "queue_get":
-        return scene ? queue : { items: [], context: { kind: "none" }, mixSource: startedMix };
+        return scene === "autoplay" ? autoplayQueue : scene ? queue : { items: [], context: { kind: "none" }, mixSource: startedMix };
       case "lyrics_get":
         return a.trackId === NOW.id ? lyrics : null;
       case "album_get": {
@@ -787,7 +925,11 @@ switch (scene) {
   case "stats":
     router.current = { name: "stats" };
     break;
+  case "discover":
+    router.current = { name: "discover" };
+    break;
   case "queue":
+  case "autoplay":
     layout.drawer = "queue";
     break;
   case "fullscreen":

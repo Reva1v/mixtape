@@ -13,6 +13,7 @@ export type Route =
   | { name: "playlist"; id: string }
   | { name: "stats" }
   | { name: "downloads" }
+  | { name: "discover" }
   | { name: "settings" };
 
 type Entry = { route: Route; scroll: number };
@@ -20,13 +21,28 @@ type Entry = { route: Route; scroll: number };
 class Router {
   #back = $state<Entry[]>([]);
   #forward = $state<Entry[]>([]);
-  current = $state<Route>({ name: "home" });
+  #current = $state<Route>({ name: "home" });
+  #listeners = new Set<() => void>();
   /** Scroll offset to restore after `back`/`forward`; `null` for a new page (top). */
   restoreScroll: number | null = null;
   /** How the current page was reached; picks the page transition. */
   direction: "new" | "back" | "forward" = "new";
   /** Reads the main scroll offset; set by the app shell. */
   scrollSource: () => number = () => 0;
+
+  get current(): Route {
+    return this.#current;
+  }
+  set current(route: Route) {
+    this.#current = route;
+    for (const fn of this.#listeners) fn();
+  }
+
+  /** Runs after every route change (go, replace, back, forward); the returned function stops it. */
+  onChange(fn: () => void): () => void {
+    this.#listeners.add(fn);
+    return () => this.#listeners.delete(fn);
+  }
 
   get canBack() {
     return this.#back.length > 0;

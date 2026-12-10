@@ -2,10 +2,11 @@
 //! UI shows, keeps the next track lined up for gapless playback and remembers where the
 //! user stopped.
 
+use crate::autoplay::{Autoplay, AutoplayRequest, Facts, Phase};
 use crate::listen::{Listen, Listens};
-use crate::mix::{MixPage, MixSession, MoreRequest};
+use crate::mix::{MixPage, MixSession, MorePage, MoreRequest};
 use crate::prefetch::{self, StreamProvider};
-use crate::queue::{Queue, QueueContext, Repeat};
+use crate::queue::{Origin, Queue, QueueContext, Repeat};
 use crate::sleep::{EndDecision, RESTORE_MS, SleepAction, SleepRequest, SleepTimer, SleepView};
 use crate::state::{PlaybackState, QueueEntry, QueueView, Status};
 use mixtape_audio::{Engine, EngineEvent, Source, TrackAnalysis};
@@ -27,6 +28,42 @@ pub enum PlayerEvent {
     /// A play was added to the listening log (`play_events`).
     Listened(Listen),
     Error(String),
+    /// A preview ([`Player::preview`]) reached its end: the fragment's `until`, or the track's
+    /// own end. Once per play; hosts drop one whose `generation` is not the latest.
+    PreviewEnded { track_id: TrackId, generation: u64 },
+    /// The queue is about to run out: the shell fetches a radio from `seed` and hands the page
+    /// to [`Player::autoplay_accept`] (or tells [`Player::autoplay_failed`]). Once per queue,
+    /// plus at most one retry ([`Player::autoplay_retry`]); spec 013.
+    AutoplayDue(AutoplayRequest),
+}
+
+/// What [`Player::end_preview`] does with the state that was set aside.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndPreview {
+    /// Put the queue, current item and position back, paused.
+    Restore,
+    /// Forget it: something else is about to play, or the old queue no longer matters.
+    Drop,
+}
+
+/// Preview mode: a track is played as a fragment outside the queue. The queue is not touched;
+/// what is set aside is the player's state as it was, to put back afterwards. While this is set
+/// nothing is logged (plays, listens), saved (queue snapshot, position) or lined up (mix
+/// top-ups, gapless successor, prefetch), and next/previous do nothing.
+struct Preview {
+    stash: Snapshot,
+    track: TrackId,
+    from_ms: u64,
+    /// Where the fragment ends now; `None` once the track plays on to its own end.
+    until_ms: Option<u64>,
+    /// The fragment's end as asked for, so a replay stops there again.
+    fragment_until_ms: Option<u64>,
+    generation: u64,
+    /// The engine reported this load as started. Position reports before that can still belong
+    /// to a track that played earlier (even this one) and must not end the preview.
+    started: bool,
+    /// `PreviewEnded` went out for the current play.
+    ended: bool,
 }
 
 pub type EventSink = Arc<dyn Fn(PlayerEvent) + Send + Sync>;
@@ -186,6 +223,8 @@ struct Inner {
     /// Crossfade for automatic transitions, ms; 0 = gapless.
     crossfade_ms: u32,
     mix: Option<MixSession>,
+    /// What follows a finite queue when it ends; see [`crate::autoplay`].
+    autoplay: Autoplay,
     /// Bumped on every load, so a stream that resolves late does not replace a newer track.
     load_seq: u64,
     /// A streamed track restored paused at startup: loaded on the first play, so launching
@@ -202,6 +241,10 @@ struct Inner {
     sleep: SleepTimer,
     /// When the status last left Playing/Buffering/Loading; `None` before it ever did.
     left_playing: Option<Instant>,
+    /// Set while a fragment plays outside the queue (see [`Preview`]).
+    preview: Option<Preview>,
+    /// Numbers the previews, so an event of an older one is told apart.
+    preview_generation: u64,
 }
 
 /// Playing, or about to: the states `snapshot` reports as playing.
@@ -246,6 +289,27 @@ impl Inner {
 
     fn live_state(&self) -> PlaybackState {
         PlaybackState { position_ms: self.live_position(), ..self.state.clone() }
+    }
+
+    /// What the autoplay decision reads.
+    fn autoplay_facts(&self) -> Facts {
+        Facts {
+            is_mix: matches!(self.queue.context(), QueueContext::Mix(_)) || self.mix.is_some(),
+            repeat: self.queue.repeat(),
+            active: is_active(self.state.status),
+            remaining: self.queue.remaining(),
+            last: self.queue.items().last().map(|i| i.track_id.clone()),
+        }
+    }
+
+    /// The queue, mix, volume and position as they are now.
+    fn live_snapshot(&self) -> Snapshot {
+        Snapshot {
+            queue: self.queue.clone(),
+            position_ms: self.live_position(),
+            volume: self.state.volume,
+            mix: self.mix.clone(),
+        }
     }
 }
 
@@ -307,6 +371,7 @@ impl Player {
                 last_prefetch: None,
                 crossfade_ms: 0,
                 mix,
+                autoplay: Autoplay::default(),
                 load_seq: 0,
                 deferred: None,
                 next_request: None,
@@ -314,6 +379,8 @@ impl Player {
                 listens: Listens::default(),
                 sleep: SleepTimer::new(),
                 left_playing: None,
+                preview: None,
+                preview_generation: 0,
             }),
             sleep_wake: Arc::new(SleepWake::default()),
             engine,
@@ -462,6 +529,8 @@ impl Player {
         let (seq, was_playing) = {
             let mut inner = self.lock();
             let was_playing = matches!(inner.state.status, Status::Playing | Status::Buffering | Status::Loading);
+            // Another track is taken up: whatever the end of the queue waited for is moot.
+            inner.autoplay.clear_waiting();
             inner.load_seq += 1;
             inner.deferred = None;
             inner.next_request = None;
@@ -565,6 +634,11 @@ impl Player {
         let Some(streams) = &self.streams else { return };
         let (current, window) = {
             let inner = self.lock();
+            // A preview is not part of the queue; the provider would drop the work of what the
+            // host prepares for it as "outside the window".
+            if inner.preview.is_some() {
+                return;
+            }
             (inner.state.track_id.clone(), prefetch::window(&inner.queue))
         };
         let upcoming = prefetch::upcoming_remote(window, |id| self.has_audio(id));
@@ -594,7 +668,12 @@ impl Player {
     /// Callers moved the queue's current item (or replaced the queue), so the queue snapshot
     /// is saved here.
     fn start_current(&self, start_ms: u64) {
-        self.lock().queue_dirty = true;
+        {
+            let mut inner = self.lock();
+            inner.queue_dirty = true;
+            // Playing a queue item is something else starting: a preview ends.
+            inner.preview = None;
+        }
         for _ in 0..=MAX_SKIPS {
             let Some(id) = self.lock().queue.current().map(|i| i.track_id.clone()) else {
                 self.save_snapshot(false);
@@ -605,10 +684,43 @@ impl Player {
                 return;
             }
             if self.lock().queue.advance(false).is_none() {
-                break;
+                // The last item cannot play and nothing follows it.
+                self.queue_ran_out(false);
+                return;
             }
         }
         self.stop_idle();
+    }
+
+    /// The queue has nothing left to play (the last track ended, or could not be played).
+    /// While autoplay's radio is still on its way the player waits for it in `Loading` instead
+    /// of going `Idle`: the phone's foreground service stops on `Idle`, and with the screen off
+    /// it would not be there when the page lands. Otherwise it ends as it always did.
+    /// `natural`: the last track played to its end (the engine is already silent).
+    fn queue_ran_out(&self, natural: bool) {
+        let waiting = {
+            let mut inner = self.lock();
+            inner.preview.is_none() && inner.autoplay.ran_out()
+        };
+        if waiting {
+            if !natural {
+                self.engine.stop();
+            }
+            let mut inner = self.lock();
+            inner.set_status(Status::Loading);
+            self.emit_state(&mut inner);
+            drop(inner);
+            self.save_snapshot(false);
+        } else if natural {
+            let mut inner = self.lock();
+            inner.set_status(Status::Idle);
+            inner.set_position(0);
+            self.emit_state(&mut inner);
+            drop(inner);
+            self.save_snapshot(true);
+        } else {
+            self.stop_idle();
+        }
     }
 
     fn stop_idle(&self) {
@@ -631,6 +743,7 @@ impl Player {
             inner.queue.set(ids, start, context);
             inner.skips = 0;
             inner.mix = None;
+            inner.autoplay.reset();
             inner.queue_dirty = true;
         }
         (self.sink)(PlayerEvent::QueueChanged);
@@ -651,13 +764,73 @@ impl Player {
         let (session, tracks) = MixSession::start_from(seed.clone(), page, source);
         let keep_playing = {
             let mut inner = self.lock();
-            let keep = inner.state.track_id.as_ref() == Some(&seed)
+            // A preview of the seed is a fragment, not the queue's item: start it properly.
+            let was_previewing = inner.preview.take().is_some();
+            let keep = !was_previewing
+                && inner.state.track_id.as_ref() == Some(&seed)
                 && matches!(inner.state.status, Status::Playing | Status::Buffering | Status::Loading);
             inner.queue.set(tracks, 0, QueueContext::Mix(seed));
             inner.skips = 0;
             inner.mix = Some(session);
+            inner.autoplay.reset();
             inner.queue_dirty = true;
             keep
+        };
+        (self.sink)(PlayerEvent::QueueChanged);
+        if keep_playing {
+            self.refresh_next();
+        } else {
+            self.start_current(0);
+        }
+        self.save_snapshot(false);
+    }
+
+    /// Plays `seeds` at once as a queue of their own, while the mix built from them is still
+    /// being fetched ([`Player::start_blend`] swaps it in). The context is `Mix(seeds[0])`
+    /// like a mix's, but no mix session runs yet.
+    pub fn play_seeds(&self, seeds: Vec<TrackId>) {
+        let Some(first) = seeds.first().cloned() else { return };
+        self.play_tracks(seeds, 0, QueueContext::Mix(first));
+    }
+
+    /// Replaces the queue with `seeds` followed by the blend's first page, and starts the mix
+    /// session. The track that plays now stays at its place without a restart when it is one
+    /// of the seeds (the user may have moved on to seed 2 meanwhile); otherwise the queue
+    /// starts at the first seed. Tracks the user queued with «Играть далее» / «В очередь» in
+    /// the meantime go right after the current track, ahead of the other seeds and the page.
+    /// One seed is exactly [`Player::start_mix`]. `page`'s first radio belongs to `seeds[0]`.
+    pub fn start_blend(&self, seeds: Vec<TrackId>, page: MixPage) {
+        if let [seed] = seeds.as_slice() {
+            self.start_mix(seed.clone(), page);
+            return;
+        }
+        let Some((session, tracks)) = MixSession::start_seeds(seeds.clone(), page, None) else { return };
+        let keep_playing = {
+            let mut inner = self.lock();
+            let was_previewing = inner.preview.take().is_some();
+            let playing = is_active(inner.state.status) && !was_previewing;
+            // The seeds come first in `tracks`, so the first match is the seed itself.
+            let at = inner
+                .state
+                .track_id
+                .as_ref()
+                .filter(|id| playing && seeds.contains(id))
+                .and_then(|id| tracks.iter().position(|t| t == id));
+            let after = inner.queue.current_index().map_or(0, |c| c + 1);
+            let user: Vec<TrackId> = inner.queue.items()[after..]
+                .iter()
+                .filter(|i| i.origin == Origin::User)
+                .map(|i| i.track_id.clone())
+                .collect();
+            inner.queue.set(tracks, at.unwrap_or(0), QueueContext::Mix(seeds[0].clone()));
+            if !user.is_empty() {
+                inner.queue.play_next(user);
+            }
+            inner.skips = 0;
+            inner.mix = Some(session);
+            inner.autoplay.reset();
+            inner.queue_dirty = true;
+            at.is_some()
         };
         (self.sink)(PlayerEvent::QueueChanged);
         if keep_playing {
@@ -685,17 +858,22 @@ impl Player {
     /// The continuation to fetch when the mix is running low.
     pub fn mix_begin_more(&self) -> Option<MoreRequest> {
         let mut inner = self.lock();
+        // The queue is set aside while a preview plays; what it needs is not low.
+        if inner.preview.is_some() {
+            return None;
+        }
         let remaining = inner.queue.remaining();
         inner.mix.as_mut()?.begin_more(remaining)
     }
 
-    pub fn mix_accept_more(&self, generation: u64, page: MixPage) {
+    /// Takes the blended page of a [`MoreRequest`] and appends what is new to the queue.
+    pub fn mix_accept_more(&self, generation: u64, page: MorePage) {
         let added = match self.lock().mix.as_mut() {
             Some(mix) => mix.accept_more(generation, page),
             None => return,
         };
         if !added.is_empty() {
-            self.edit_queue(|q| q.append_mix(added));
+            self.edit_with(false, |q| q.append_mix(added));
         }
     }
 
@@ -726,19 +904,148 @@ impl Player {
         let added = {
             let mut inner = self.lock();
             let cur = inner.queue.current_index().unwrap_or(0);
-            let kept: Vec<TrackId> = inner.queue.items().iter().take(cur + 1).map(|i| i.track_id.clone()).collect();
+            // Everything `replace_upcoming_mix` keeps stays out of the chip's page: the played
+            // items and the current one, and also the user's and the album's items ahead.
+            let kept: Vec<TrackId> = inner
+                .queue
+                .items()
+                .iter()
+                .enumerate()
+                .filter(|(i, item)| *i <= cur || item.origin != Origin::Mix)
+                .map(|(_, item)| item.track_id.clone())
+                .collect();
             match inner.mix.as_mut() {
                 Some(mix) if mix.generation() == generation => mix.accept_chip(generation, &kept, page),
                 _ => return,
             }
         };
-        self.edit_queue(|q| q.replace_upcoming_mix(added));
+        self.edit_with(false, |q| q.replace_upcoming_mix(added));
+    }
+
+    // ---------- autoplay (spec 013) ----------
+
+    /// Takes the page of an [`PlayerEvent::AutoplayDue`] request: its tracks (minus every id the
+    /// queue already holds) go after the queue as `Origin::Mix` items and a one-seed mix session
+    /// feeds them from then on; the queue's context stays as it was. A page for an older queue
+    /// (or one that was dismissed) is dropped. A page with nothing new is a failure: the queue
+    /// ends as it would have. When the queue had already run out and the player waited for this
+    /// page, the first new track starts now (loaded paused if the owner paused meanwhile).
+    pub fn autoplay_accept(&self, generation: u64, page: MixPage) {
+        enum Then {
+            Nothing,
+            Idle,
+            Play,
+            LoadPaused,
+        }
+        let then = {
+            let mut inner = self.lock();
+            let Some(seed) = inner.autoplay.seed().filter(|_| inner.autoplay.accepts(generation)).cloned() else {
+                return;
+            };
+            let queued: Vec<TrackId> = inner.queue.items().iter().map(|i| i.track_id.clone()).collect();
+            let (session, tracks) = MixSession::continue_from(seed, page, &queued);
+            if tracks.is_empty() {
+                inner.autoplay.failed(generation, false);
+                if inner.autoplay.take_waiting() && inner.state.status == Status::Loading {
+                    Then::Idle
+                } else {
+                    Then::Nothing
+                }
+            } else {
+                inner.mix = Some(session);
+                inner.autoplay.appended();
+                let waiting = inner.autoplay.take_waiting();
+                let status = inner.state.status;
+                if waiting && matches!(status, Status::Loading | Status::Paused) {
+                    // The queue ran out: append and move on in one step, so nothing lines up
+                    // a successor for a track that has already ended.
+                    inner.queue.append_mix(tracks);
+                    inner.queue.advance(false);
+                    inner.queue_dirty = true;
+                    if status == Status::Loading { Then::Play } else { Then::LoadPaused }
+                } else {
+                    drop(inner);
+                    self.edit_with(false, |q| q.append_mix(tracks));
+                    return;
+                }
+            }
+        };
+        match then {
+            Then::Nothing => {}
+            Then::Idle => self.stop_idle(),
+            Then::Play => {
+                (self.sink)(PlayerEvent::QueueChanged);
+                self.start_current(0);
+            }
+            Then::LoadPaused => {
+                (self.sink)(PlayerEvent::QueueChanged);
+                let id = self.lock().queue.current().map(|i| i.track_id.clone());
+                if let Some(id) = id {
+                    self.load_track(&id, 0, false);
+                    self.refresh_next();
+                }
+                self.save_snapshot(false);
+            }
+        }
+    }
+
+    /// The fetch for `generation` gave nothing. `network`: the connection was down, so one retry
+    /// is allowed when it comes back ([`Player::autoplay_retry`]). Never an error to show: the
+    /// queue just ends as it would have, now at once if the player was waiting at its end.
+    pub fn autoplay_failed(&self, generation: u64, network: bool) {
+        let idle = {
+            let mut inner = self.lock();
+            if !inner.autoplay.failed(generation, network) {
+                return;
+            }
+            inner.autoplay.take_waiting() && inner.state.status == Status::Loading
+        };
+        if idle {
+            self.stop_idle();
+        }
+    }
+
+    /// The network is back: asks for autoplay's radio again if it failed for lack of it and is
+    /// still wanted (once per queue).
+    pub fn autoplay_retry(&self) {
+        let request = {
+            let mut inner = self.lock();
+            if inner.preview.is_some() {
+                return;
+            }
+            let facts = inner.autoplay_facts();
+            inner.autoplay.retry(&facts)
+        };
+        if let Some(request) = request {
+            (self.sink)(PlayerEvent::AutoplayDue(request));
+        }
+    }
+
+    /// The owner cleared the queue: no autoplay for it, and a page still on its way is dropped.
+    /// Does nothing while a mix item plays (the queue is a mix then, «Clear» keeps it feeding).
+    pub fn autoplay_dismiss(&self) {
+        let idle = {
+            let mut inner = self.lock();
+            if inner.queue.current().is_some_and(|i| i.origin == Origin::Mix) {
+                return;
+            }
+            if inner.autoplay.phase() == &Phase::Active {
+                inner.mix = None;
+            }
+            // Waiting at the end for a page that will now be dropped: nothing more is coming.
+            let waiting = inner.autoplay.take_waiting() && inner.state.status == Status::Loading;
+            inner.autoplay.dismiss();
+            waiting
+        };
+        if idle {
+            self.stop_idle();
+        }
     }
 
     pub fn toggle(&self) {
         let (status, has_track) = {
             let inner = self.lock();
-            (inner.state.status, inner.queue.current().is_some())
+            (inner.state.status, inner.queue.current().is_some() || inner.preview.is_some())
         };
         match status {
             Status::Playing | Status::Buffering | Status::Loading => self.pause(),
@@ -751,6 +1058,8 @@ impl Player {
         let deferred = self.lock().deferred.take();
         if let Some((id, at)) = deferred {
             self.load_track(&id, at, true);
+            // A restored queue that waited paused on its last tracks is listened to now.
+            self.check_autoplay();
             return;
         }
         self.engine.play();
@@ -767,6 +1076,8 @@ impl Player {
             inner.set_status(Status::Playing);
             self.emit_state(&mut inner);
         }
+        drop(inner);
+        self.check_autoplay();
     }
 
     pub fn pause(&self) {
@@ -779,6 +1090,9 @@ impl Player {
     }
 
     pub fn next(&self) {
+        if self.is_previewing() {
+            return;
+        }
         self.record_end(false);
         let moved = self.lock().queue.advance(false).is_some();
         if moved {
@@ -790,6 +1104,9 @@ impl Player {
     /// Previous track in the queue. Never restarts the current one; with nothing before
     /// it (and repeat off) it does nothing.
     pub fn prev(&self) {
+        if self.is_previewing() {
+            return;
+        }
         let moved = self.lock().queue.back().is_some();
         if moved {
             (self.sink)(PlayerEvent::QueueChanged);
@@ -838,6 +1155,8 @@ impl Player {
         drop(inner);
         self.refresh_next();
         self.save_snapshot(false);
+        // Repeat switched off on the last tracks makes autoplay due at once.
+        self.check_autoplay();
     }
 
     pub fn set_shuffle(&self, on: bool) {
@@ -850,15 +1169,58 @@ impl Player {
         (self.sink)(PlayerEvent::QueueChanged);
         self.refresh_next();
         self.save_snapshot(false);
+        // Shuffle moves the last track, and so the seed.
+        self.check_autoplay();
+    }
+
+    /// Switches autoplay on or off (the «Автопродолжение» setting). Off by default in the
+    /// core: a host that never turns it on sees no change. Turning it on near the end of a
+    /// queue asks for the radio at once.
+    pub fn set_autoplay(&self, on: bool) {
+        self.lock().autoplay.set_enabled(on);
+        self.check_autoplay();
+    }
+
+    /// Asks the shell for autoplay's radio when it is due; once per queue (the phase is the
+    /// guard). Never during a preview: the queue is set aside then and nobody listens to it.
+    fn check_autoplay(&self) {
+        let request = {
+            let mut inner = self.lock();
+            if inner.preview.is_some() {
+                return;
+            }
+            let facts = inner.autoplay_facts();
+            inner.autoplay.begin(&facts)
+        };
+        if let Some(request) = request {
+            (self.sink)(PlayerEvent::AutoplayDue(request));
+        }
     }
 
     /// Runs a queue edit, then re-lines up the gapless successor.
     pub fn edit_queue<R>(&self, f: impl FnOnce(&mut Queue) -> R) -> R {
+        self.edit_with(true, f)
+    }
+
+    /// [`Player::edit_queue`]; `by_owner` says the edit is the owner's, not a mix feeding the
+    /// queue (a chip page that turned out empty must not dismiss autoplay).
+    fn edit_with<R>(&self, by_owner: bool, f: impl FnOnce(&mut Queue) -> R) -> R {
         let (r, before, after, playing) = {
             let mut inner = self.lock();
             let before = inner.queue.current().map(|i| i.uid);
             let r = f(&mut inner.queue);
             inner.queue_dirty = true;
+            // The owner took the whole mix part out while an album track plays: no autoplay
+            // for this queue, and the session stops feeding (`top_up` would refill it).
+            if by_owner
+                && inner.autoplay.phase() == &Phase::Active
+                && !matches!(inner.queue.context(), QueueContext::Mix(_))
+                && inner.queue.current().is_some_and(|i| i.origin != Origin::Mix)
+                && inner.queue.mix_items_ahead() == 0
+            {
+                inner.mix = None;
+                inner.autoplay.dismiss();
+            }
             let after = inner.queue.current().map(|i| (i.uid, i.track_id.clone()));
             (r, before, after, matches!(inner.state.status, Status::Playing | Status::Buffering | Status::Loading))
         };
@@ -869,6 +1231,7 @@ impl Player {
             // or the old track would go on playing under the new one's name.
             (Some(was), Some((now, id))) if was != now => {
                 self.record_end(false);
+                self.lock().preview = None;
                 if playing {
                     self.start_current(0);
                 } else {
@@ -877,11 +1240,13 @@ impl Player {
             }
             (Some(_), None) => {
                 self.record_end(false);
+                self.lock().preview = None;
                 self.stop_idle();
             }
             _ => self.refresh_next(),
         }
         self.save_snapshot(false);
+        self.check_autoplay();
         r
     }
 
@@ -920,12 +1285,27 @@ impl Player {
             context: inner.queue.context().clone(),
             chips: inner.mix.as_ref().map(MixSession::chips),
             mix_source: inner.mix.as_ref().and_then(|m| m.source().map(str::to_owned)),
+            mix_seed_count: inner.mix.as_ref().map(|m| m.seeds().len() as u32),
+            autoplay_seed: inner
+                .mix
+                .as_ref()
+                .filter(|_| !matches!(inner.queue.context(), QueueContext::Mix(_)))
+                .map(|m| m.seed.clone()),
         }
     }
 
     /// Tells the engine what follows the current track (or that nothing does). A remote
     /// successor is lined up once its stream opens.
     fn refresh_next(&self) {
+        if self.lock().preview.is_some() {
+            // Nothing follows a fragment: the queue's next track must not start under it.
+            let mut inner = self.lock();
+            inner.pending_next = None;
+            inner.next_request = None;
+            drop(inner);
+            self.engine.set_next(None);
+            return;
+        }
         let next = {
             let inner = self.lock();
             let next =
@@ -981,6 +1361,7 @@ impl Player {
                 let Ok(mut src) = res else { return };
                 let mut inner = p.lock();
                 let still_next = inner.next_request.as_ref() == Some(&id2)
+                    && inner.preview.is_none()
                     && !inner.sleep.blocks_successor()
                     && inner.queue.peek_next(true).map(|i| &i.track_id) == Some(&id2);
                 if !still_next {
@@ -1001,10 +1382,15 @@ impl Player {
         match ev {
             EngineEvent::Started { id, duration_ms } => {
                 let id = TrackId(id);
+                if self.lock().preview.is_some() {
+                    self.preview_started(id, duration_ms);
+                    return;
+                }
                 let (advanced, closed) = {
                     let mut inner = self.lock();
                     inner.skips = 0;
                     inner.failed_next = None;
+                    inner.autoplay.clear_waiting();
                     // `load` clears `pending_next`, so a match here can only be the
                     // gapless successor (including the same track under repeat-one).
                     let gapless = inner.pending_next.as_ref() == Some(&id);
@@ -1034,8 +1420,12 @@ impl Player {
                 }
                 self.refresh_next();
                 self.save_snapshot(false);
+                self.check_autoplay();
             }
             EngineEvent::Position { id, ms } => {
+                if self.preview_position(&id, ms) {
+                    return;
+                }
                 let mut inner = self.lock();
                 inner.listens.position(&id, ms);
                 if inner.state.track_id.as_ref().map(|t| t.as_str()) == Some(id.as_str()) {
@@ -1061,7 +1451,11 @@ impl Player {
             EngineEvent::NeedNext { .. } => self.refresh_next(),
             EngineEvent::Ended { id, played_ms, completed } => {
                 let id = TrackId(id);
-                let (full, last, stalled, stop_on_next, listened) = {
+                if self.lock().preview.is_some() {
+                    self.preview_track_ended(&id, completed);
+                    return;
+                }
+                let (full, last, stalled, stop_on_next, listened, slept) = {
                     let mut inner = self.lock();
                     let listened = inner.listens.end(id.as_str(), Some(played_ms));
                     let dur = inner.state.duration_ms.max(1);
@@ -1077,7 +1471,7 @@ impl Player {
                     }
                     // The successor was still resolving when this track ran out.
                     let stalled = !stop && completed && current && inner.pending_next.is_none() && ahead;
-                    (full, last, stalled, stop && ahead, listened)
+                    (full, last, stalled, stop && ahead, listened, stop)
                 };
                 self.count_play(&id, full);
                 self.log_listens(listened.into_iter().collect());
@@ -1089,17 +1483,23 @@ impl Player {
                     (self.sink)(PlayerEvent::QueueChanged);
                     self.start_current(0);
                 }
-                if last {
+                if last && slept {
+                    // «Until end of track» on the last track: it stops here, no autoplay.
                     let mut inner = self.lock();
                     inner.set_status(Status::Idle);
                     inner.set_position(0);
                     self.emit_state(&mut inner);
                     drop(inner);
                     self.save_snapshot(true);
+                } else if last {
+                    self.queue_ran_out(true);
                 }
             }
             EngineEvent::Error { id, message } => {
                 tracing::warn!(%id, %message, "playback error");
+                if self.preview_failed(&id, &message) {
+                    return;
+                }
                 // The queued successor failed while the current track still plays: leave the
                 // current one alone; the successor is retried (and skipped) when it is due.
                 let successor = {
@@ -1127,14 +1527,22 @@ impl Player {
                     "Помилка відтворення: {message}",
                     "Ошибка воспроизведения: {message}",
                 )));
-                let skip = {
+                // `ran_out`: nothing follows the failed track (not: too many failures in a row).
+                let (skip, ran_out) = {
                     let mut inner = self.lock();
                     inner.skips += 1;
-                    inner.skips <= MAX_SKIPS && inner.queue.advance(false).is_some()
+                    if inner.skips > MAX_SKIPS {
+                        (false, false)
+                    } else {
+                        let moved = inner.queue.advance(false).is_some();
+                        (moved, !moved)
+                    }
                 };
                 if skip {
                     (self.sink)(PlayerEvent::QueueChanged);
                     self.start_current(0);
+                } else if ran_out {
+                    self.queue_ran_out(false);
                 } else {
                     self.stop_idle();
                 }
@@ -1146,6 +1554,9 @@ impl Player {
     fn record_end(&self, full: bool) {
         let (id, pos) = {
             let inner = self.lock();
+            if inner.preview.is_some() {
+                return;
+            }
             (inner.state.track_id.clone(), inner.live_position())
         };
         if let Some(id) = id
@@ -1156,6 +1567,9 @@ impl Player {
     }
 
     fn count_play(&self, id: &TrackId, full: bool) {
+        if self.lock().preview.is_some() {
+            return;
+        }
         let id2 = id.clone();
         if let Ok(full_plays) = self.db.write(move |t| repo::record_play(t, &id2, full)) {
             (self.sink)(PlayerEvent::Played { track_id: id.clone(), full, full_plays });
@@ -1185,6 +1599,11 @@ impl Player {
     pub fn save_snapshot(&self, force: bool) {
         let (snapshot, pos) = {
             let mut inner = self.lock();
+            // A preview must not overwrite the saved queue or position, so a crash during it
+            // brings the old queue back. `queue_dirty` stays set for after it.
+            if inner.preview.is_some() {
+                return;
+            }
             let position_ms = inner.live_position();
             let snapshot = std::mem::take(&mut inner.queue_dirty).then(|| Snapshot {
                 queue: inner.queue.clone(),
@@ -1365,14 +1784,11 @@ impl Player {
     /// to the other app carries.
     pub fn snapshot(&self) -> (Snapshot, bool) {
         let inner = self.lock();
-        let playing = matches!(inner.state.status, Status::Playing | Status::Buffering | Status::Loading);
-        let snapshot = Snapshot {
-            queue: inner.queue.clone(),
-            position_ms: inner.live_position(),
-            volume: inner.state.volume,
-            mix: inner.mix.clone(),
-        };
-        (snapshot, playing)
+        // During a preview the queue that was set aside is what the user has.
+        if let Some(p) = &inner.preview {
+            return (p.stash.clone(), false);
+        }
+        (inner.live_snapshot(), is_active(inner.state.status))
     }
 
     /// How long ago playback stopped: `None` while Playing, Buffering or Loading, and before
@@ -1385,14 +1801,10 @@ impl Player {
     /// [`Self::snapshot`] and [`Self::played_ago`] from one lock, so the three agree.
     pub fn carry_status(&self) -> (Snapshot, bool, Option<Duration>) {
         let inner = self.lock();
-        let playing = is_active(inner.state.status);
-        let snapshot = Snapshot {
-            queue: inner.queue.clone(),
-            position_ms: inner.live_position(),
-            volume: inner.state.volume,
-            mix: inner.mix.clone(),
-        };
-        (snapshot, playing, inner.played_ago())
+        if let Some(p) = &inner.preview {
+            return (p.stash.clone(), false, inner.played_ago());
+        }
+        (inner.live_snapshot(), is_active(inner.state.status), inner.played_ago())
     }
 
     /// Replaces the queue, mix, volume and position with a hand-off's and loads the current
@@ -1402,8 +1814,10 @@ impl Player {
         let current = queue.current().map(|i| i.track_id.clone());
         {
             let mut inner = self.lock();
+            inner.preview = None;
             inner.queue = queue;
             inner.mix = mix;
+            inner.autoplay.reset();
             inner.skips = 0;
             inner.queue_dirty = true;
             inner.position_dirty = true;
@@ -1427,6 +1841,205 @@ impl Player {
             }
         }
         self.save_snapshot(true);
+    }
+
+    // ---------- preview ----------
+
+    /// Plays `id` from `from_ms` as a fragment outside the queue, until `until_ms` (the
+    /// «discovery game» cards). The queue and what plays now are set aside, not changed;
+    /// while a preview runs nothing is logged or saved (see [`Preview`]), and the player
+    /// pauses itself at `until_ms` and sends [`PlayerEvent::PreviewEnded`]. A new preview
+    /// while one runs replaces it and keeps the first stash. Returns the preview's
+    /// generation, which its events carry.
+    pub fn preview(&self, id: TrackId, from_ms: u64, until_ms: u64) -> u64 {
+        self.begin_preview(id, from_ms, Some(until_ms))
+    }
+
+    fn begin_preview(&self, id: TrackId, from_ms: u64, until_ms: Option<u64>) -> u64 {
+        let (entering, active) = {
+            let inner = self.lock();
+            (inner.preview.is_none(), is_active(inner.state.status))
+        };
+        if entering {
+            // The real play ends here like with «next»: count and log it before logging goes off.
+            if active {
+                self.record_end(false);
+            }
+            let done = self.lock().listens.finish();
+            self.log_listens(done);
+        }
+        let generation = {
+            let mut inner = self.lock();
+            inner.preview_generation += 1;
+            let generation = inner.preview_generation;
+            let stash = match inner.preview.take() {
+                Some(old) => old.stash,
+                None => inner.live_snapshot(),
+            };
+            inner.skips = 0;
+            inner.preview = Some(Preview {
+                stash,
+                track: id.clone(),
+                from_ms,
+                fragment_until_ms: until_ms,
+                until_ms,
+                generation,
+                started: false,
+                ended: false,
+            });
+            generation
+        };
+        if !self.load_track(&id, from_ms, true) {
+            // `load_track` already reported the error; make sure the old sound is not left running.
+            self.engine.stop();
+            let mut inner = self.lock();
+            inner.set_status(Status::Paused);
+            self.emit_state(&mut inner);
+        }
+        generation
+    }
+
+    /// Plays the preview's fragment again from its start. `None` without a preview.
+    pub fn preview_replay(&self) -> Option<u64> {
+        let (id, from_ms, until_ms) = {
+            let inner = self.lock();
+            let p = inner.preview.as_ref()?;
+            (p.track.clone(), p.from_ms, p.fragment_until_ms)
+        };
+        // A reload, not a seek: its `Started` tells position reports of the new play from
+        // late ones of the old, which could otherwise end it at once.
+        Some(self.begin_preview(id, from_ms, until_ms))
+    }
+
+    /// Plays the previewed track from its start to its end: the fragment's end no longer
+    /// stops it. `None` without a preview.
+    pub fn preview_full(&self) -> Option<u64> {
+        let generation = {
+            let mut inner = self.lock();
+            let p = inner.preview.as_mut()?;
+            p.until_ms = None;
+            // The track's own end reports again.
+            p.ended = false;
+            p.generation
+        };
+        self.seek(0);
+        self.play();
+        Some(generation)
+    }
+
+    /// Leaves preview mode. `Restore` puts the queue, current item and position back, paused;
+    /// `Drop` forgets what was set aside and leaves the previewed track loaded and paused, for
+    /// a caller that starts something else right away.
+    pub fn end_preview(&self, how: EndPreview) {
+        let Some(preview) = self.lock().preview.take() else { return };
+        match how {
+            EndPreview::Restore => {
+                // The volume is the user's, even if they moved it during the preview.
+                let mut stash = preview.stash;
+                stash.volume = self.lock().state.volume;
+                self.restore_snapshot(stash, false);
+            }
+            EndPreview::Drop => {
+                self.engine.pause();
+                let mut inner = self.lock();
+                inner.set_status(Status::Paused);
+                self.emit_state(&mut inner);
+            }
+        }
+    }
+
+    pub fn is_previewing(&self) -> bool {
+        self.lock().preview.is_some()
+    }
+
+    /// The engine started the preview's track.
+    fn preview_started(&self, id: TrackId, duration_ms: u64) {
+        let mut inner = self.lock();
+        let Some(p) = inner.preview.as_mut() else { return };
+        if p.track != id {
+            return;
+        }
+        p.started = true;
+        inner.state.track_id = Some(id);
+        if duration_ms > 0 {
+            inner.state.duration_ms = duration_ms;
+        }
+        inner.set_status(Status::Playing);
+        self.emit_state(&mut inner);
+    }
+
+    /// A position report while previewing; `true` when it was handled here (the player is
+    /// previewing). The fragment ends once the report reaches `until`: paused, one event.
+    fn preview_position(&self, id: &str, ms: u64) -> bool {
+        let ended = {
+            let mut inner = self.lock();
+            let Some(p) = inner.preview.as_mut() else { return false };
+            if p.track.as_str() != id || !p.started {
+                return true;
+            }
+            let due = !p.ended && p.until_ms.is_some_and(|until| ms >= until);
+            let ended = due.then(|| {
+                p.ended = true;
+                (p.track.clone(), p.generation)
+            });
+            inner.set_position(ms);
+            if ended.is_some() {
+                self.engine.pause();
+                inner.set_status(Status::Paused);
+                self.emit_state(&mut inner);
+            } else if inner.last_emit.elapsed() >= STATE_EVERY {
+                self.emit_state(&mut inner);
+            }
+            ended
+        };
+        if let Some((track_id, generation)) = ended {
+            (self.sink)(PlayerEvent::PreviewEnded { track_id, generation });
+        }
+        true
+    }
+
+    /// The previewed track played to its own end (a short track, or the full play).
+    fn preview_track_ended(&self, id: &TrackId, completed: bool) {
+        let ended = {
+            let mut inner = self.lock();
+            let Some(p) = inner.preview.as_mut() else { return };
+            // The end of what played before the preview, or a cut-off, is not the preview's.
+            if &p.track != id || !completed {
+                return;
+            }
+            let ended = (!p.ended).then(|| {
+                p.ended = true;
+                (p.track.clone(), p.generation)
+            });
+            inner.set_status(Status::Paused);
+            self.emit_state(&mut inner);
+            ended
+        };
+        if let Some((track_id, generation)) = ended {
+            (self.sink)(PlayerEvent::PreviewEnded { track_id, generation });
+        }
+    }
+
+    /// An engine error while previewing; `true` when handled here. Only the preview's own
+    /// track counts. The queue is not advanced (it is set aside): the host is told through
+    /// `PlayerEvent::Error` and picks another card.
+    fn preview_failed(&self, id: &str, message: &str) -> bool {
+        {
+            let mut inner = self.lock();
+            let Some(p) = inner.preview.as_ref() else { return false };
+            if p.track.as_str() != id {
+                return true;
+            }
+            inner.set_status(Status::Paused);
+            self.emit_state(&mut inner);
+        }
+        self.engine.stop();
+        (self.sink)(PlayerEvent::Error(trf!(
+            "Playback error: {message}",
+            "Помилка відтворення: {message}",
+            "Ошибка воспроизведения: {message}",
+        )));
+        true
     }
 
     /// Releases the audio: pauses where it is, ends the listens in progress, saves the
@@ -1934,4 +2547,612 @@ mod tests {
         wake.close();
         assert!(!wake.sleep(wake.generation(), None));
     }
+
+    // ---------- blends and previews ----------
+
+    use crate::mix::{CursorUpdate, Feed, MixChip};
+    use crate::prefetch::Opened;
+
+    /// Streams that never answer: a track without audio on disk waits for its URL, so a play
+    /// starts (Loading) and nothing reaches the engine or the audio device. Records what the
+    /// player asks the provider for.
+    #[derive(Default)]
+    struct Silent {
+        opened: Mutex<Vec<String>>,
+        prefetched: Mutex<Vec<Vec<String>>>,
+    }
+
+    impl StreamProvider for Silent {
+        fn open(&self, id: &TrackId, _done: Opened) {
+            self.opened.lock().unwrap().push(id.as_str().to_owned());
+        }
+
+        fn prefetch(&self, _current: Option<&TrackId>, upcoming: &[TrackId]) {
+            self.prefetched.lock().unwrap().push(upcoming.iter().map(|t| t.as_str().to_owned()).collect());
+        }
+    }
+
+    /// A player over `n` library tracks `t0..` that are all remote (no audio on disk), with
+    /// an empty queue. Plays only ever reach `Loading`; engine events are fed by hand.
+    fn stream_player(n: usize) -> (tempfile::TempDir, Arc<Player>, Events, Arc<Silent>) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        db.write(move |t| {
+            for i in 0..n {
+                lib_repo::upsert_track(
+                    t,
+                    &TrackMeta {
+                        id: TrackId::from(format!("t{i}").as_str()),
+                        title: format!("t{i}"),
+                        artists: vec![],
+                        album: None,
+                        track_no: None,
+                        duration_ms: 200_000,
+                        cover_key: None,
+                    },
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let events: Events = Arc::default();
+        let sink: EventSink = {
+            let events = events.clone();
+            Arc::new(move |e| events.lock().unwrap().push(e))
+        };
+        let streams = Arc::new(Silent::default());
+        let player =
+            Player::start(db, dir.path().to_path_buf(), sink, Some(streams.clone() as Arc<dyn StreamProvider>)).unwrap();
+        (dir, player, events, streams)
+    }
+
+    fn tid(s: &str) -> TrackId {
+        TrackId::from(s)
+    }
+
+    fn tids(v: &[&str]) -> Vec<TrackId> {
+        v.iter().map(|s| tid(s)).collect()
+    }
+
+    /// The engine started `id`.
+    fn started(player: &Player, id: &str) {
+        player.on_engine(EngineEvent::Started { id: id.into(), duration_ms: 200_000 });
+    }
+
+    /// The engine reported a position of `id`.
+    fn at(player: &Player, id: &str, ms: u64) {
+        player.on_engine(EngineEvent::Position { id: id.into(), ms });
+    }
+
+    fn feed(seed: &str) -> Feed {
+        Feed { seed: tid(seed), playlist_id: Some(format!("RD{seed}")), continuation: Some(format!("c-{seed}")) }
+    }
+
+    /// The first page of a blend whose first radio is `tracks`; `more` are the other seeds' feeds.
+    fn blend_page(tracks: &[&str], more: &[&str]) -> MixPage {
+        MixPage {
+            tracks: tids(tracks),
+            playlist_id: Some("RDfirst".into()),
+            continuation: Some("c-first".into()),
+            more_feeds: more.iter().map(|s| feed(s)).collect(),
+            ..MixPage::default()
+        }
+    }
+
+    fn origins(player: &Player) -> Vec<Origin> {
+        player.lock().queue.items().iter().map(|i| i.origin).collect()
+    }
+
+    fn preview_ends(events: &Events) -> Vec<(String, u64)> {
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match e {
+                PlayerEvent::PreviewEnded { track_id, generation } => Some((track_id.as_str().to_owned(), *generation)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn listened(events: &Events) -> Vec<String> {
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match e {
+                PlayerEvent::Listened(l) => Some(l.track_id.as_str().to_owned()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn count(events: &Events, f: impl Fn(&PlayerEvent) -> bool) -> usize {
+        events.lock().unwrap().iter().filter(|e| f(e)).count()
+    }
+
+    fn play_event_rows(player: &Player) -> i64 {
+        player.db.read(|c| Ok(c.query_row("SELECT count(*) FROM play_events", [], |r| r.get(0))?)).unwrap()
+    }
+
+    // ----- blends -----
+
+    #[test]
+    fn start_blend_while_seed_two_plays_keeps_it_going_at_its_place() {
+        let (_dir, player, _events, _streams) = stream_player(12);
+        let seeds = tids(&["t0", "t1", "t2"]);
+        player.play_seeds(seeds.clone());
+        // The user skipped to the second seed while the radios were being fetched.
+        player.next();
+        started(&player, "t1");
+        let load_seq = player.lock().load_seq;
+
+        player.start_blend(seeds, blend_page(&["t5", "t6", "t1"], &["t1", "t2"]));
+
+        assert_eq!(player.queued_ids(), tids(&["t0", "t1", "t2", "t5", "t6"]), "seeds, then the blend, no echo of a seed");
+        let view = player.queue_view();
+        assert_eq!(view.current, Some(1), "still on seed 2");
+        assert_eq!(view.context, QueueContext::Mix(tid("t0")));
+        assert_eq!(view.mix_seed_count, Some(3));
+        assert!(view.chips.is_some_and(|c| c.is_empty()), "a blend shows no chips");
+        assert_eq!(player.lock().load_seq, load_seq, "the track was not loaded again");
+        let st = player.state();
+        assert_eq!((st.track_id, st.status), (Some(tid("t1")), Status::Playing));
+        assert!(player.mix().unwrap().is_blend());
+    }
+
+    #[test]
+    fn start_blend_starts_the_first_seed_when_nothing_plays_or_it_is_paused() {
+        let (_dir, player, _events, _streams) = stream_player(12);
+        let seeds = tids(&["t0", "t1", "t2"]);
+        // Nothing in the queue at all.
+        player.start_blend(seeds.clone(), blend_page(&["t5"], &["t1", "t2"]));
+        assert_eq!(player.queue_view().current, Some(0));
+        assert_eq!(player.state().track_id, Some(tid("t0")));
+        assert_eq!(player.state().status, Status::Loading, "playing from the first seed");
+
+        // Paused on seed 2: the blend starts over from seed 1.
+        player.play_seeds(seeds.clone());
+        player.next();
+        started(&player, "t1");
+        player.pause();
+        let load_seq = player.lock().load_seq;
+        player.start_blend(seeds, blend_page(&["t5"], &["t1", "t2"]));
+        assert_eq!(player.queue_view().current, Some(0));
+        assert_eq!(player.state().track_id, Some(tid("t0")));
+        assert!(player.lock().load_seq > load_seq);
+    }
+
+    #[test]
+    fn start_blend_restarts_when_the_playing_track_is_not_a_seed() {
+        let (_dir, player, _events, _streams) = stream_player(12);
+        player.play_tracks(tids(&["t8", "t9"]), 0, QueueContext::None);
+        started(&player, "t8");
+        let load_seq = player.lock().load_seq;
+        player.start_blend(tids(&["t0", "t1"]), blend_page(&["t5"], &["t1"]));
+        assert_eq!(player.queued_ids(), tids(&["t0", "t1", "t5"]));
+        assert_eq!(player.state().track_id, Some(tid("t0")));
+        assert!(player.lock().load_seq > load_seq);
+    }
+
+    #[test]
+    fn start_blend_with_one_seed_is_start_mix() {
+        let (_dir, player, _events, _streams) = stream_player(12);
+        let page = || MixPage {
+            tracks: tids(&["t1", "t2"]),
+            chips: vec![MixChip { id: "all".into(), title: "all".into(), playlist_id: None, params: None, selected: true }],
+            playlist_id: Some("RDx".into()),
+            continuation: Some("c1".into()),
+            ..MixPage::default()
+        };
+        player.start_mix(tid("t0"), page());
+        let via_mix = (player.queued_ids(), player.queue_view().chips.map(|c| c.len()), player.queue_view().context);
+        player.start_blend(tids(&["t0"]), page());
+        let via_blend = (player.queued_ids(), player.queue_view().chips.map(|c| c.len()), player.queue_view().context);
+        assert_eq!(via_blend, via_mix);
+        assert_eq!(via_blend.1, Some(1), "a one-seed mix keeps its chips");
+        let view = player.queue_view();
+        assert_eq!(view.mix_seed_count, Some(1));
+        assert!(!player.mix().unwrap().is_blend());
+        // Nothing queued, nothing to do.
+        player.start_blend(vec![], MixPage::default());
+        assert_eq!(player.queued_ids(), tids(&["t0", "t1", "t2"]));
+    }
+
+    #[test]
+    fn play_seeds_queues_only_the_seeds_and_starts_at_once() {
+        let (_dir, player, _events, streams) = stream_player(12);
+        player.play_seeds(tids(&["t0", "t1", "t2"]));
+        assert_eq!(player.queued_ids(), tids(&["t0", "t1", "t2"]));
+        let view = player.queue_view();
+        assert_eq!((view.current, view.context), (Some(0), QueueContext::Mix(tid("t0"))));
+        assert_eq!(view.mix_seed_count, None, "no mix yet, only the seeds");
+        assert!(player.mix().is_none());
+        assert_eq!(player.state().status, Status::Loading);
+        assert!(streams.opened.lock().unwrap().contains(&"t0".to_owned()));
+
+        // A running mix is replaced.
+        player.start_mix(tid("t0"), MixPage { tracks: tids(&["t3"]), ..MixPage::default() });
+        player.play_seeds(tids(&["t4"]));
+        assert_eq!(player.queued_ids(), tids(&["t4"]), "one seed");
+        assert!(player.mix().is_none());
+        // And none is a no-op.
+        player.play_seeds(vec![]);
+        assert_eq!(player.queued_ids(), tids(&["t4"]));
+    }
+
+    #[test]
+    fn tracks_queued_next_between_play_seeds_and_start_blend_stay_right_after_the_current_one() {
+        let (_dir, player, _events, _streams) = stream_player(12);
+        let seeds = tids(&["t0", "t1", "t2"]);
+        player.play_seeds(seeds.clone());
+        started(&player, "t0");
+        player.edit_queue(|q| q.play_next(tids(&["t8", "t9"])));
+        player.edit_queue(|q| q.add_to_queue(tids(&["t10"])));
+        assert_eq!(player.queued_ids(), tids(&["t0", "t8", "t9", "t10", "t1", "t2"]));
+
+        player.start_blend(seeds, blend_page(&["t5", "t6"], &["t1", "t2"]));
+
+        assert_eq!(player.queued_ids(), tids(&["t0", "t8", "t9", "t10", "t1", "t2", "t5", "t6"]));
+        assert_eq!(player.queue_view().current, Some(0), "t0 plays on");
+        use Origin::{Mix, User};
+        assert_eq!(origins(&player), [Mix, User, User, User, Mix, Mix, Mix, Mix]);
+    }
+
+    #[test]
+    fn mix_accept_more_appends_new_tracks_and_moves_every_cursor() {
+        let (_dir, player, _events, _streams) = stream_player(12);
+        let seeds = tids(&["t0", "t1", "t2"]);
+        player.play_seeds(seeds.clone());
+        started(&player, "t0");
+        player.start_blend(seeds, blend_page(&["t5"], &["t1", "t2"]));
+
+        let req = player.mix_begin_more().expect("few tracks left: time to continue");
+        assert_eq!(req.cursors.iter().map(|c| c.feed).collect::<Vec<_>>(), [0, 1, 2]);
+        assert!(player.mix_begin_more().is_none(), "one fetch at a time");
+        let page = MorePage {
+            tracks: tids(&["t5", "t6", "t0", "t7", "t6"]),
+            updates: vec![
+                CursorUpdate { feed: 0, playlist_id: None, continuation: Some("c-first-2".into()) },
+                CursorUpdate { feed: 1, playlist_id: None, continuation: None },
+            ],
+        };
+        player.mix_accept_more(req.generation, page);
+
+        assert_eq!(player.queued_ids(), tids(&["t0", "t1", "t2", "t5", "t6", "t7"]), "ids already handed out are skipped");
+        assert!(origins(&player)[3..].iter().all(|o| *o == Origin::Mix));
+        let next = player.mix_begin_more().unwrap();
+        let conts: Vec<(usize, &str)> = next.cursors.iter().map(|c| (c.feed, c.continuation.as_str())).collect();
+        assert_eq!(conts, [(0, "c-first-2"), (2, "c-t2")], "feed 1 ended, feed 2 kept its cursor");
+        // A page for an older generation changes nothing.
+        player.mix_accept_more(req.generation + 100, MorePage { tracks: tids(&["t11"]), updates: vec![] });
+        assert!(!player.queued_ids().contains(&tid("t11")));
+    }
+
+    #[test]
+    fn queue_view_counts_the_seeds_of_the_mix() {
+        let (_dir, player, _events, _streams) = stream_player(12);
+        assert_eq!(player.queue_view().mix_seed_count, None);
+        player.start_mix(tid("t0"), MixPage { tracks: tids(&["t1"]), ..MixPage::default() });
+        assert_eq!(player.queue_view().mix_seed_count, Some(1));
+        let seeds = tids(&["t0", "t1", "t2"]);
+        player.start_blend(seeds, blend_page(&["t5"], &["t1", "t2"]));
+        assert_eq!(player.queue_view().mix_seed_count, Some(3));
+        player.play_tracks(tids(&["t3"]), 0, QueueContext::None);
+        assert_eq!(player.queue_view().mix_seed_count, None, "another queue ends the mix");
+    }
+
+    // ----- preview -----
+
+    /// A queue `t0 t1 t2` with `t1` playing at 12 s, a mix running over it (a blend of the
+    /// three), and the saved state read back for comparison.
+    fn busy_player() -> (tempfile::TempDir, Arc<Player>, Events, Arc<Silent>) {
+        let (dir, player, events, streams) = stream_player(8);
+        let seeds = tids(&["t0", "t1", "t2"]);
+        player.play_seeds(seeds.clone());
+        player.next();
+        started(&player, "t1");
+        player.start_blend(seeds, blend_page(&["t5"], &["t1", "t2"]));
+        for ms in (1_000..=12_000).step_by(1_000) {
+            at(&player, "t1", ms);
+        }
+        player.save_snapshot(true);
+        events.lock().unwrap().clear();
+        (dir, player, events, streams)
+    }
+
+    fn saved(player: &Player) -> (Snapshot, PlaybackPos) {
+        (
+            settings::get(&player.db, SNAPSHOT_KEY).unwrap().unwrap(),
+            settings::get(&player.db, POSITION_KEY).unwrap().unwrap(),
+        )
+    }
+
+    #[test]
+    fn a_preview_logs_nothing_and_saves_nothing_however_long_it_plays() {
+        let (_dir, player, events, streams) = busy_player();
+        let before = saved(&player);
+        let plays_before = play_event_rows(&player);
+        streams.opened.lock().unwrap().clear();
+        streams.prefetched.lock().unwrap().clear();
+
+        player.preview(tid("t3"), 10_000, 40_000);
+        assert!(player.is_previewing());
+        started(&player, "t3");
+        // 40 s of the fragment and 15 s more (the host does not have to stop it).
+        for ms in (11_000..=65_000).step_by(1_000) {
+            at(&player, "t3", ms);
+        }
+        player.set_volume(0.25);
+        player.pause();
+        player.save_snapshot(true);
+
+        assert!(listened(&events).is_empty(), "no Listened");
+        assert_eq!(count(&events, |e| matches!(e, PlayerEvent::Played { .. })), 0, "no Played");
+        assert_eq!(play_event_rows(&player), plays_before, "play_events unchanged");
+        let after = saved(&player);
+        assert_eq!(after.0, before.0, "the saved queue is the old one");
+        assert_eq!(after.1.position_ms, before.1.position_ms);
+        assert_eq!(after.1.track_id, before.1.track_id);
+        assert_eq!(after.1.volume, before.1.volume, "not even the volume is written");
+        let played: i64 = player
+            .db
+            .read(|c| Ok(c.query_row("SELECT sum(play_count) FROM play_stats", [], |r| r.get::<_, Option<i64>>(0))?.unwrap_or(0)))
+            .unwrap();
+        assert_eq!(played, 0, "no play counted");
+        // Nothing of the queue is lined up or prepared behind the fragment.
+        assert_eq!(player.lock().pending_next, None);
+        player.on_engine(EngineEvent::NeedNext { id: "t3".into() });
+        assert_eq!(player.lock().pending_next, None);
+        assert_eq!(*streams.opened.lock().unwrap(), ["t3"], "only the preview's own stream was opened");
+        assert!(streams.prefetched.lock().unwrap().is_empty(), "no prefetch for the queue");
+    }
+
+    #[test]
+    fn the_play_in_progress_when_a_preview_starts_is_logged_once() {
+        let (_dir, player, events, _streams) = stream_player(4);
+        player.play_tracks(tids(&["t0", "t1"]), 0, QueueContext::None);
+        started(&player, "t0");
+        for ms in (1_000..=35_000).step_by(1_000) {
+            at(&player, "t0", ms);
+        }
+        assert!(listened(&events).is_empty(), "still playing");
+        player.preview(tid("t3"), 0, 30_000);
+        assert_eq!(listened(&events), ["t0"], "the real listen was logged when the preview took over");
+        started(&player, "t3");
+        for ms in (1_000..=60_000).step_by(1_000) {
+            at(&player, "t3", ms);
+        }
+        // The engine reports the replaced track as cut off: not a second log.
+        player.on_engine(EngineEvent::Ended { id: "t0".into(), played_ms: 35_000, completed: false });
+        assert_eq!(listened(&events), ["t0"]);
+    }
+
+    #[test]
+    fn preview_ended_comes_once_at_until_and_pauses() {
+        let (_dir, player, events, _streams) = busy_player();
+        let generation = player.preview(tid("t3"), 20_000, 50_000);
+        // A report before the engine started this load may belong to an earlier play.
+        at(&player, "t3", 50_000);
+        assert!(preview_ends(&events).is_empty(), "not started yet");
+        started(&player, "t3");
+        assert_eq!(player.state().status, Status::Playing);
+        at(&player, "t3", 49_000);
+        assert!(preview_ends(&events).is_empty());
+        at(&player, "t3", 50_000);
+        assert_eq!(preview_ends(&events), [("t3".to_owned(), generation)]);
+        assert_eq!(player.state().status, Status::Paused, "the fragment stops by itself");
+        at(&player, "t3", 51_000);
+        assert_eq!(preview_ends(&events).len(), 1, "once");
+        assert!(player.is_previewing(), "the host decides what happens next");
+    }
+
+    #[test]
+    fn a_newer_preview_hides_the_end_of_an_older_one() {
+        let (_dir, player, events, _streams) = busy_player();
+        let first = player.preview(tid("t3"), 0, 30_000);
+        started(&player, "t3");
+        let second = player.preview(tid("t4"), 0, 30_000);
+        assert!(second > first);
+        // Late reports of the first load, before and after the second one started.
+        at(&player, "t3", 31_000);
+        player.on_engine(EngineEvent::Ended { id: "t3".into(), played_ms: 31_000, completed: true });
+        started(&player, "t4");
+        at(&player, "t3", 32_000);
+        assert!(preview_ends(&events).is_empty(), "the first preview's end is not reported");
+        at(&player, "t4", 30_000);
+        assert_eq!(preview_ends(&events), [("t4".to_owned(), second)]);
+        // The first preview's stash survived the second: leaving restores the original queue.
+        player.end_preview(EndPreview::Restore);
+        assert_eq!(player.state().track_id, Some(tid("t1")));
+    }
+
+    #[test]
+    fn a_short_track_ends_the_preview_with_its_own_end() {
+        let (_dir, player, events, _streams) = busy_player();
+        let generation = player.preview(tid("t3"), 0, 60_000);
+        started(&player, "t3");
+        at(&player, "t3", 58_000);
+        player.on_engine(EngineEvent::Ended { id: "t3".into(), played_ms: 59_900, completed: true });
+        assert_eq!(preview_ends(&events), [("t3".to_owned(), generation)]);
+        assert_eq!(player.state().status, Status::Paused);
+        assert_eq!(player.queue_view().current, Some(1), "the queue did not move on");
+        assert!(player.is_previewing());
+        assert_eq!(count(&events, |e| matches!(e, PlayerEvent::Played { .. })), 0);
+    }
+
+    #[test]
+    fn preview_replay_plays_the_fragment_again_with_a_new_generation() {
+        let (_dir, player, events, _streams) = busy_player();
+        let first = player.preview(tid("t3"), 20_000, 50_000);
+        started(&player, "t3");
+        at(&player, "t3", 50_000);
+        assert_eq!(preview_ends(&events).len(), 1);
+
+        let second = player.preview_replay().unwrap();
+        assert!(second > first);
+        assert_eq!(player.state().status, Status::Loading);
+        // The old play's last report arrives after the replay began: not its end.
+        at(&player, "t3", 50_000);
+        assert_eq!(preview_ends(&events).len(), 1);
+        started(&player, "t3");
+        at(&player, "t3", 21_000);
+        at(&player, "t3", 50_000);
+        assert_eq!(preview_ends(&events)[1], ("t3".to_owned(), second));
+        // Without a preview there is nothing to replay or play in full.
+        player.end_preview(EndPreview::Drop);
+        assert_eq!(player.preview_replay(), None);
+        assert_eq!(player.preview_full(), None);
+    }
+
+    #[test]
+    fn preview_full_plays_past_until_and_reports_the_tracks_own_end() {
+        let (_dir, player, events, _streams) = busy_player();
+        let generation = player.preview(tid("t3"), 20_000, 50_000);
+        started(&player, "t3");
+        at(&player, "t3", 50_000);
+        assert_eq!(preview_ends(&events).len(), 1);
+
+        assert_eq!(player.preview_full(), Some(generation));
+        assert!(player.state().position_ms < 1_000, "from the start");
+        assert_eq!(player.state().status, Status::Playing);
+        for ms in [51_000, 90_000, 120_000] {
+            at(&player, "t3", ms);
+        }
+        assert_eq!(preview_ends(&events).len(), 1, "until no longer applies");
+        assert_eq!(player.state().status, Status::Playing);
+        player.on_engine(EngineEvent::Ended { id: "t3".into(), played_ms: 199_000, completed: true });
+        assert_eq!(preview_ends(&events), [("t3".to_owned(), generation), ("t3".to_owned(), generation)]);
+        assert!(listened(&events).is_empty());
+    }
+
+    #[test]
+    fn end_preview_restore_gives_back_the_queue_paused_at_its_position() {
+        let (_dir, player, events, _streams) = busy_player();
+        let queue_before = player.queued_ids();
+        let mix_before = player.mix();
+        player.preview(tid("t3"), 20_000, 50_000);
+        started(&player, "t3");
+        at(&player, "t3", 30_000);
+        // While previewing, a hand-off or carry sees the queue that was set aside.
+        let (snap, playing) = player.snapshot();
+        assert!(!playing);
+        assert_eq!(snap.queue.current().unwrap().track_id.as_str(), "t1");
+        assert!(snap.position_ms >= 12_000 && snap.position_ms < 14_000, "{}", snap.position_ms);
+        // The user moved the volume meanwhile; it stays theirs.
+        player.set_volume(0.25);
+        events.lock().unwrap().clear();
+
+        player.end_preview(EndPreview::Restore);
+
+        assert!(!player.is_previewing());
+        assert_eq!(player.queued_ids(), queue_before);
+        assert_eq!(player.queue_view().current, Some(1));
+        assert_eq!(player.mix(), mix_before);
+        let st = player.state();
+        assert_eq!((st.track_id, st.status), (Some(tid("t1")), Status::Paused));
+        assert!(st.position_ms >= 12_000 && st.position_ms < 14_000, "{}", st.position_ms);
+        assert_eq!(st.volume, 0.25);
+        assert!(events.lock().unwrap().iter().any(|e| matches!(e, PlayerEvent::QueueChanged)));
+        // Saved again: the queue the user had.
+        let (snap, pos) = saved(&player);
+        assert_eq!(snap.queue.current().unwrap().track_id.as_str(), "t1");
+        assert_eq!(pos.track_id, Some(tid("t1")));
+        // Logging and the mix are back.
+        assert!(player.mix_begin_more().is_some());
+        // And a second leave has nothing to do.
+        player.end_preview(EndPreview::Restore);
+        assert_eq!(player.state().track_id, Some(tid("t1")));
+    }
+
+    #[test]
+    fn end_preview_restore_with_an_empty_queue_goes_idle() {
+        let (_dir, player, _events, _streams) = stream_player(4);
+        player.preview(tid("t3"), 0, 30_000);
+        started(&player, "t3");
+        player.end_preview(EndPreview::Restore);
+        let st = player.state();
+        assert_eq!((st.track_id, st.status), (None, Status::Idle));
+        assert!(player.queued_ids().is_empty());
+    }
+
+    #[test]
+    fn end_preview_drop_keeps_nothing_and_normal_playback_logs_again() {
+        let (_dir, player, events, _streams) = busy_player();
+        player.preview(tid("t3"), 0, 30_000);
+        started(&player, "t3");
+        player.end_preview(EndPreview::Drop);
+        assert!(!player.is_previewing());
+        let st = player.state();
+        assert_eq!((st.track_id, st.status), (Some(tid("t3")), Status::Paused), "left loaded and stopped");
+        // Nothing was set aside: a Restore after it does nothing.
+        player.end_preview(EndPreview::Restore);
+        assert_eq!(player.state().track_id, Some(tid("t3")));
+
+        // The caller starts the finds; their listens count again.
+        player.play_tracks(tids(&["t0", "t1"]), 0, QueueContext::None);
+        started(&player, "t0");
+        for ms in (1_000..=35_000).step_by(1_000) {
+            at(&player, "t0", ms);
+        }
+        player.on_engine(EngineEvent::Ended { id: "t0".into(), played_ms: 35_000, completed: false });
+        assert_eq!(listened(&events), ["t0"]);
+        assert_eq!(play_event_rows(&player), 1);
+    }
+
+    #[test]
+    fn next_and_prev_do_nothing_while_previewing() {
+        let (_dir, player, events, _streams) = busy_player();
+        player.preview(tid("t3"), 0, 30_000);
+        started(&player, "t3");
+        events.lock().unwrap().clear();
+        player.next();
+        player.prev();
+        assert!(player.is_previewing());
+        assert_eq!(player.queue_view().current, Some(1));
+        assert_eq!(player.state().track_id, Some(tid("t3")));
+        assert_eq!(count(&events, |e| matches!(e, PlayerEvent::QueueChanged)), 0);
+        // Play/pause still reach the preview.
+        player.toggle();
+        assert_eq!(player.state().status, Status::Paused);
+        player.toggle();
+        assert_eq!(player.state().status, Status::Playing);
+    }
+
+    #[test]
+    fn something_else_starting_ends_the_preview() {
+        for how in 0..3 {
+            let (_dir, player, _events, _streams) = busy_player();
+            player.preview(tid("t3"), 0, 30_000);
+            started(&player, "t3");
+            match how {
+                0 => player.play_tracks(tids(&["t4"]), 0, QueueContext::None),
+                1 => player.play_seeds(tids(&["t3", "t4"])),
+                // A mix seeded with the previewed track starts it properly instead of
+                // carrying the fragment on as the queue's first item.
+                _ => player.start_blend(tids(&["t3", "t4"]), blend_page(&["t6"], &["t4"])),
+            }
+            assert!(!player.is_previewing(), "case {how}");
+            let st = player.state();
+            assert_eq!(st.status, Status::Loading, "case {how}: loaded as the queue's item");
+            assert_eq!(player.queue_view().current, Some(0), "case {how}");
+        }
+    }
+
+    #[test]
+    fn an_engine_error_of_the_preview_is_reported_without_touching_the_queue() {
+        let (_dir, player, events, _streams) = busy_player();
+        player.preview(tid("t3"), 0, 30_000);
+        // An error of some other track (the one replaced, a successor) is not the preview's.
+        player.on_engine(EngineEvent::Error { id: "t1".into(), message: "old".into() });
+        assert_eq!(count(&events, |e| matches!(e, PlayerEvent::Error(_))), 0);
+
+        player.on_engine(EngineEvent::Error { id: "t3".into(), message: "gone".into() });
+        assert_eq!(count(&events, |e| matches!(e, PlayerEvent::Error(_))), 1);
+        assert!(player.is_previewing(), "the host replaces the card");
+        assert_eq!(player.queue_view().current, Some(1), "the queue did not skip ahead");
+        assert_eq!(player.state().status, Status::Paused);
+    }
+
+    include!("player_autoplay_tests.rs");
 }

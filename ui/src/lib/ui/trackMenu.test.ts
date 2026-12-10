@@ -4,7 +4,12 @@ import { invoke } from "$lib/ipc";
 import { t } from "$lib/i18n";
 import { audioVersions } from "$lib/stores/audioVersions.svelte";
 import { toasts, type MenuItem } from "$lib/stores/overlay.svelte";
-import { UNDO_MS, canRemove, removeFromLibrary, trackMenu, versionSwitch } from "./trackMenu";
+import { downloads } from "$lib/stores/downloads.svelte";
+import { playlistPicker } from "$lib/stores/playlistPicker.svelte";
+import { selection } from "$lib/stores/selection.svelte";
+import { selectionActions } from "$lib/stores/selectionActions.svelte";
+import { Fixed } from "$lib/stores/paged.svelte";
+import { UNDO_MS, canRemove, removeFromLibrary, selectionMenu, trackMenu, versionSwitch } from "./trackMenu";
 
 vi.mock("$lib/ipc", async (original) => ({
   ...(await original<typeof import("$lib/ipc")>()),
@@ -202,5 +207,90 @@ describe("the audioVersions store", () => {
     vi.mocked(invoke).mockRejectedValueOnce(new Error("no core"));
     await audioVersions.load();
     expect(audioVersions.of("z")).toBe("clip");
+  });
+});
+
+describe("the menu of a selection", () => {
+  const names = () => [t.selection.mix, t.selection.play, t.selection.playNext, t.selection.addToQueue, t.selection.addToPlaylist];
+  const calls = (cmd: string) => vi.mocked(invoke).mock.calls.filter((c) => c[0] === cmd);
+  // One action runs at a time: the next one is only accepted once the previous has finished.
+  const idle = () => vi.waitFor(() => expect(selectionActions.busy).toBeNull());
+
+  beforeEach(() => {
+    selection.clear();
+    playlistPicker.close();
+    downloads.ready = false;
+    downloads.account = { connected: true };
+    vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+      cmd === "mix_start_seeds" ? { seeds: 3, selected: 3, failed: 0, localOnly: false, outcome: "blend" } : null,
+    );
+  });
+
+  it("has the mix and the four plain actions, and none of a single track's", () => {
+    const menu = selectionMenu(["a", "b"]);
+    expect(items(menu).map((i) => i.label)).toEqual(names());
+    expect(item(menu, t.track.like)).toBeUndefined();
+    expect(item(menu, t.track.remove)).toBeUndefined();
+  });
+
+  it("sends the ids in the order given, for every action", async () => {
+    const ids = ["a", "b", "c"];
+    item(selectionMenu(ids), t.selection.play)!.action();
+    await vi.waitFor(() => expect(calls("play")).toHaveLength(1));
+    expect(calls("play")[0][1]).toEqual({ source: { kind: "tracks", trackIds: ids }, startIndex: 0 });
+    await idle();
+
+    item(selectionMenu(ids), t.selection.playNext)!.action();
+    await vi.waitFor(() => expect(calls("queue_add")).toHaveLength(1));
+    expect(calls("queue_add")[0][1]).toEqual({ trackIds: ids, position: "next" });
+    await idle();
+
+    item(selectionMenu(ids), t.selection.addToQueue)!.action();
+    await vi.waitFor(() => expect(calls("queue_add")).toHaveLength(2));
+    expect(calls("queue_add")[1][1]).toEqual({ trackIds: ids, position: "end" });
+    await idle();
+
+    item(selectionMenu(ids), t.selection.mix)!.action();
+    await vi.waitFor(() => expect(calls("mix_start_seeds")).toHaveLength(1));
+    expect(calls("mix_start_seeds")[0][1]).toEqual({ trackIds: ids });
+  });
+
+  it("keeps duplicates for the queue", async () => {
+    item(selectionMenu(["a", "a", "b"]), t.selection.addToQueue)!.action();
+    await vi.waitFor(() => expect(calls("queue_add")).toHaveLength(1));
+    expect(calls("queue_add")[0][1]).toEqual({ trackIds: ["a", "a", "b"], position: "end" });
+  });
+
+  it("opens the playlist picker with the ids", async () => {
+    item(selectionMenu(["a", "b"]), t.selection.addToPlaylist)!.action();
+    await vi.waitFor(() => expect(playlistPicker.trackIds).toEqual(["a", "b"]));
+  });
+
+  it("a mix of a single id is a mix with one seed", async () => {
+    item(selectionMenu(["a"]), t.selection.mix)!.action();
+    await vi.waitFor(() => expect(calls("mix_start_seeds")).toHaveLength(1));
+    expect(calls("mix_start_seeds")[0][1]).toEqual({ trackIds: ["a"] });
+  });
+
+  it("without ids it acts on the live selection, resolved when the item is chosen", async () => {
+    const rows = new Fixed<{ id: string }>(["x", "y", "z", "w"].map((id) => ({ id })));
+    const owner = {};
+    selection.toggle(owner, rows, 3);
+    selection.toggle(owner, rows, 1);
+    const menu = selectionMenu();
+    // The selection changes after the menu opened; the menu acts on what is selected when chosen.
+    selection.toggle(owner, rows, 0);
+    item(menu, t.selection.addToQueue)!.action();
+    await vi.waitFor(() => expect(calls("queue_add")).toHaveLength(1));
+    expect(calls("queue_add")[0][1]).toEqual({ trackIds: ["x", "y", "w"], position: "end" });
+    expect(selection.size).toBe(0);
+  });
+
+  it("disables only the mix without an account", () => {
+    downloads.ready = true;
+    downloads.account = { connected: false };
+    const menu = selectionMenu(["a", "b"]);
+    expect(item(menu, t.selection.mix)!.disabled).toBe(true);
+    expect(item(menu, t.selection.play)!.disabled).toBeFalsy();
   });
 });

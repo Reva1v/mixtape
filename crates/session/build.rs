@@ -26,6 +26,7 @@ const COMMANDS: &[&str] = &[
     "track_set_liked",
     "track_download",
     "mix_start",
+    "mix_start_seeds",
     "recognize_start",
     "recognize_cancel",
     "recognize_level",
@@ -102,6 +103,17 @@ const COMMANDS: &[&str] = &[
     "download_retry",
     "downloads_failed",
     "downloads_subscribe",
+    "discover_status",
+    "discover_start",
+    "discover_play",
+    "discover_replay",
+    "discover_full",
+    "discover_judge",
+    "discover_undo",
+    "discover_end",
+    "discover_close",
+    "discover_play_finds",
+    "discover_mix_finds",
 ];
 
 fn main() {

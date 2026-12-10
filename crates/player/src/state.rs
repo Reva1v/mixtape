@@ -96,6 +96,17 @@ pub struct QueueView {
     /// The playlist id of the Home mix card that started the running mix.
     #[ts(optional)]
     pub mix_source: Option<String>,
+    /// How many seeds the running mix was made from (1 for a one-track mix, 2+ for a blend of
+    /// selected tracks); `None` while no mix runs, and before a blend's radios arrive.
+    #[serde(default)]
+    #[ts(optional)]
+    pub mix_seed_count: Option<u32>,
+    /// The track an autoplay mix was started from (the queue's last track when it ran out):
+    /// set while a mix runs in a queue that is not a mix itself, for the «Up next: mix from …»
+    /// divider. Absent otherwise (spec 013).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub autoplay_seed: Option<mixtape_core::TrackId>,
 }
 
 #[cfg(test)]

@@ -126,7 +126,11 @@ impl Queue {
             out
         });
         QueueParts {
-            items: self.items.iter().map(|i| (i.track_id.clone(), i.origin)).collect(),
+            items: self
+                .items
+                .iter()
+                .map(|i| (i.track_id.clone(), i.origin))
+                .collect(),
             current: self.current,
             repeat: self.repeat,
             shuffle: self.shuffle,
@@ -144,13 +148,19 @@ impl Queue {
         }
         if let Some(order) = &parts.original_order {
             let mut seen = vec![false; n];
-            if order.len() != n || order.iter().any(|&i| i >= n || std::mem::replace(&mut seen[i], true)) {
+            if order.len() != n
+                || order
+                    .iter()
+                    .any(|&i| i >= n || std::mem::replace(&mut seen[i], true))
+            {
                 return None;
             }
         }
         let mut q = Queue::new();
         q.items = parts.items.into_iter().map(|(t, o)| q.make(t, o)).collect();
-        q.original_order = parts.original_order.map(|o| o.into_iter().map(|i| q.items[i].uid).collect());
+        q.original_order = parts
+            .original_order
+            .map(|o| o.into_iter().map(|i| q.items[i].uid).collect());
         q.current = parts.current;
         q.repeat = parts.repeat;
         q.shuffle = parts.shuffle;
@@ -160,7 +170,11 @@ impl Queue {
 
     fn make(&mut self, track_id: TrackId, origin: Origin) -> QueueItem {
         self.next_uid += 1;
-        QueueItem { uid: self.next_uid, track_id, origin }
+        QueueItem {
+            uid: self.next_uid,
+            track_id,
+            origin,
+        }
     }
 
     fn index_of(&self, uid: u64) -> Option<usize> {
@@ -169,8 +183,15 @@ impl Queue {
 
     /// Replaces the queue with `tracks`, starting at `start`.
     pub fn set(&mut self, tracks: Vec<TrackId>, start: usize, context: QueueContext) {
-        let origin = if matches!(context, QueueContext::Mix(_)) { Origin::Mix } else { Origin::Context };
-        self.items = tracks.into_iter().map(|t| self.make(t, origin)).collect::<Vec<_>>();
+        let origin = if matches!(context, QueueContext::Mix(_)) {
+            Origin::Mix
+        } else {
+            Origin::Context
+        };
+        self.items = tracks
+            .into_iter()
+            .map(|t| self.make(t, origin))
+            .collect::<Vec<_>>();
         self.current = (!self.items.is_empty()).then(|| start.min(self.items.len() - 1));
         self.context = context;
         self.original_order = None;
@@ -226,7 +247,9 @@ impl Queue {
     }
 
     pub fn remove(&mut self, uid: u64) -> bool {
-        let Some(idx) = self.index_of(uid) else { return false };
+        let Some(idx) = self.index_of(uid) else {
+            return false;
+        };
         self.items.remove(idx);
         if let Some(order) = &mut self.original_order {
             order.retain(|u| *u != uid);
@@ -242,7 +265,9 @@ impl Queue {
 
     /// Moves an item to `to` (index in the list after the move).
     pub fn move_item(&mut self, uid: u64, to: usize) -> bool {
-        let Some(from) = self.index_of(uid) else { return false };
+        let Some(from) = self.index_of(uid) else {
+            return false;
+        };
         let current_uid = self.current().map(|i| i.uid);
         let item = self.items.remove(from);
         let to = to.min(self.items.len());
@@ -306,7 +331,8 @@ impl Queue {
     }
 
     pub fn remaining(&self) -> usize {
-        self.current.map_or(self.items.len(), |c| self.items.len() - c - 1)
+        self.current
+            .map_or(self.items.len(), |c| self.items.len() - c - 1)
     }
 
     pub fn set_repeat(&mut self, repeat: Repeat) {
@@ -326,11 +352,34 @@ impl Queue {
         }
     }
 
+    /// Shuffles what is ahead. In a queue that is not a mix, the mix part appended after it
+    /// (autoplay, spec 013) is not shuffled into the album: only the items before the first
+    /// upcoming `Origin::Mix` item move. A mix item that is playing already makes the rest a
+    /// mix in all but name, and a `Mix` context is all mix: both shuffle everything ahead.
     fn shuffle_upcoming(&mut self) {
         let start = self.current.map_or(0, |c| c + 1);
-        if start < self.items.len() {
-            fastrand::shuffle(&mut self.items[start..]);
+        let mix_playing = self.current().is_some_and(|i| i.origin == Origin::Mix);
+        let end = if mix_playing || matches!(self.context, QueueContext::Mix(_)) {
+            self.items.len()
+        } else {
+            self.items[start.min(self.items.len())..]
+                .iter()
+                .position(|i| i.origin == Origin::Mix)
+                .map_or(self.items.len(), |p| start + p)
+        };
+        if start < end {
+            fastrand::shuffle(&mut self.items[start..end]);
         }
+    }
+
+    /// Upcoming items a mix added.
+    pub fn mix_items_ahead(&self) -> usize {
+        let start = self.current.map_or(0, |c| c + 1);
+        self.items
+            .iter()
+            .skip(start)
+            .filter(|i| i.origin == Origin::Mix)
+            .count()
     }
 
     /// Puts items back in their pre-shuffle order; the current item keeps playing.
@@ -409,13 +458,22 @@ mod tests {
         let mut q = Queue::new();
         q.set(tracks.clone(), 5, QueueContext::Library);
         q.set_shuffle(true);
-        assert_eq!(&order(&q)[..6], &names[..6].iter().map(String::as_str).collect::<Vec<_>>()[..]);
+        assert_eq!(
+            &order(&q)[..6],
+            &names[..6].iter().map(String::as_str).collect::<Vec<_>>()[..]
+        );
         assert_eq!(cur(&q), "t5");
-        assert_ne!(order(&q), names.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_ne!(
+            order(&q),
+            names.iter().map(String::as_str).collect::<Vec<_>>()
+        );
         q.advance(false);
         let playing = cur(&q).to_owned();
         q.set_shuffle(false);
-        assert_eq!(order(&q), names.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(
+            order(&q),
+            names.iter().map(String::as_str).collect::<Vec<_>>()
+        );
         assert_eq!(cur(&q), playing);
     }
 
@@ -443,7 +501,10 @@ mod tests {
 
     fn parts(items: &[&str], current: Option<usize>, order: Option<Vec<usize>>) -> QueueParts {
         QueueParts {
-            items: items.iter().map(|n| (TrackId::from(*n), Origin::Context)).collect(),
+            items: items
+                .iter()
+                .map(|n| (TrackId::from(*n), Origin::Context))
+                .collect(),
             current,
             repeat: Repeat::Off,
             shuffle: order.is_some(),
@@ -455,12 +516,19 @@ mod tests {
     #[test]
     fn parts_round_trip_with_shuffle_off() {
         let mut q = Queue::new();
-        q.set(ids(&["a", "b", "c", "d"]), 2, QueueContext::Album(AlbumId::from("MPREx")));
+        q.set(
+            ids(&["a", "b", "c", "d"]),
+            2,
+            QueueContext::Album(AlbumId::from("MPREx")),
+        );
         q.play_next(ids(&["n"]));
         q.set_repeat(Repeat::All);
         let p = q.to_parts();
         assert_eq!(p.original_order, None);
-        assert_eq!((p.current, p.repeat, p.shuffle), (Some(2), Repeat::All, false));
+        assert_eq!(
+            (p.current, p.repeat, p.shuffle),
+            (Some(2), Repeat::All, false)
+        );
         assert_eq!(p.items[3], (TrackId::from("n"), Origin::User));
         let back = Queue::from_parts(p.clone()).unwrap();
         assert_eq!(order(&back), order(&q));
@@ -492,7 +560,10 @@ mod tests {
         assert!(back.shuffle());
         let playing = cur(&back).to_owned();
         back.set_shuffle(false);
-        assert_eq!(order(&back), names.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(
+            order(&back),
+            names.iter().map(String::as_str).collect::<Vec<_>>()
+        );
         assert_eq!(cur(&back), playing);
     }
 
@@ -503,7 +574,13 @@ mod tests {
         q.set_shuffle(true);
         let p = q.to_parts();
         let mut back = Queue::from_parts(p.clone()).unwrap();
-        assert_eq!(back.items().iter().filter(|i| i.track_id.as_str() == "x").count(), 3);
+        assert_eq!(
+            back.items()
+                .iter()
+                .filter(|i| i.track_id.as_str() == "x")
+                .count(),
+            3
+        );
         assert_eq!(back.current_index(), q.current_index());
         assert_eq!(back.to_parts(), p);
         back.set_shuffle(false);
@@ -525,17 +602,38 @@ mod tests {
         // Shuffle on with no order (the queue was set while shuffling).
         let mut p = parts(&["a", "b"], Some(0), None);
         p.shuffle = true;
-        assert_eq!(Queue::from_parts(p).unwrap().to_parts().original_order, None);
+        assert_eq!(
+            Queue::from_parts(p).unwrap().to_parts().original_order,
+            None
+        );
     }
 
     #[test]
     fn bad_parts_are_refused() {
-        assert!(Queue::from_parts(parts(&["a", "b"], Some(2), None)).is_none(), "current past the end");
-        assert!(Queue::from_parts(parts(&[], Some(0), None)).is_none(), "current in an empty queue");
-        assert!(Queue::from_parts(parts(&["a", "b", "c"], Some(0), Some(vec![0, 1, 1]))).is_none(), "repeat");
-        assert!(Queue::from_parts(parts(&["a", "b", "c"], Some(0), Some(vec![0, 1, 3]))).is_none(), "out of range");
-        assert!(Queue::from_parts(parts(&["a", "b", "c"], Some(0), Some(vec![0, 1]))).is_none(), "missing index");
-        assert!(Queue::from_parts(parts(&["a"], Some(0), Some(vec![0, 0]))).is_none(), "too long");
+        assert!(
+            Queue::from_parts(parts(&["a", "b"], Some(2), None)).is_none(),
+            "current past the end"
+        );
+        assert!(
+            Queue::from_parts(parts(&[], Some(0), None)).is_none(),
+            "current in an empty queue"
+        );
+        assert!(
+            Queue::from_parts(parts(&["a", "b", "c"], Some(0), Some(vec![0, 1, 1]))).is_none(),
+            "repeat"
+        );
+        assert!(
+            Queue::from_parts(parts(&["a", "b", "c"], Some(0), Some(vec![0, 1, 3]))).is_none(),
+            "out of range"
+        );
+        assert!(
+            Queue::from_parts(parts(&["a", "b", "c"], Some(0), Some(vec![0, 1]))).is_none(),
+            "missing index"
+        );
+        assert!(
+            Queue::from_parts(parts(&["a"], Some(0), Some(vec![0, 0]))).is_none(),
+            "too long"
+        );
         assert!(Queue::from_parts(parts(&["a", "b", "c"], Some(0), Some(vec![2, 0, 1]))).is_some());
     }
 
@@ -557,12 +655,170 @@ mod tests {
     #[test]
     fn snapshot_roundtrip() {
         let mut q = Queue::new();
-        q.set(ids(&["a", "b"]), 1, QueueContext::Album(AlbumId::from("MPREx")));
+        q.set(
+            ids(&["a", "b"]),
+            1,
+            QueueContext::Album(AlbumId::from("MPREx")),
+        );
         q.set_shuffle(true);
         let json = serde_json::to_string(&q).unwrap();
         let back: Queue = serde_json::from_str(&json).unwrap();
         assert_eq!(back.items(), q.items());
         assert_eq!(back.current_index(), Some(1));
         assert!(back.shuffle());
+    }
+
+    // ----- autoplay: the mix part after an album (spec 013) -----
+
+    fn album_names() -> Vec<String> {
+        (1..=8).map(|i| format!("a{i}")).collect()
+    }
+
+    fn album_ctx() -> QueueContext {
+        QueueContext::Album(AlbumId::from("MPREx"))
+    }
+
+    /// An album of 8 with 5 mix items after it, current at `at`.
+    fn album_then_mix(at: usize) -> Queue {
+        let names = album_names();
+        let mut q = Queue::new();
+        q.set(
+            names.iter().map(|n| TrackId::from(n.as_str())).collect(),
+            at,
+            album_ctx(),
+        );
+        q.append_mix(ids(&["m1", "m2", "m3", "m4", "m5"]));
+        q
+    }
+
+    #[test]
+    fn shuffle_keeps_the_mix_after_the_album_last_and_in_order() {
+        let mut shuffled_somewhere = false;
+        for _ in 0..100 {
+            let mut q = album_then_mix(0);
+            q.set_shuffle(true);
+            let got = order(&q);
+            assert_eq!(got[0], "a1");
+            assert_eq!(&got[8..], ["m1", "m2", "m3", "m4", "m5"], "{got:?}");
+            let mut album: Vec<_> = got[..8].to_vec();
+            shuffled_somewhere |= album != album_names();
+            album.sort_unstable();
+            assert_eq!(album, album_names(), "the album part holds the same tracks");
+        }
+        assert!(shuffled_somewhere, "the album part is shuffled");
+    }
+
+    #[test]
+    fn shuffle_off_restores_the_album_order_then_the_mix() {
+        for _ in 0..30 {
+            let mut q = album_then_mix(2);
+            q.set_shuffle(true);
+            q.set_shuffle(false);
+            let mut want = album_names();
+            want.extend(["m1", "m2", "m3", "m4", "m5"].map(String::from));
+            assert_eq!(order(&q), want);
+            assert_eq!(cur(&q), "a3");
+        }
+    }
+
+    #[test]
+    fn a_mix_appended_while_shuffled_lands_last_and_survives_shuffle_off() {
+        for _ in 0..30 {
+            let names = album_names();
+            let mut q = Queue::new();
+            q.set(
+                names.iter().map(|n| TrackId::from(n.as_str())).collect(),
+                0,
+                album_ctx(),
+            );
+            q.set_shuffle(true);
+            q.append_mix(ids(&["m1", "m2"]));
+            assert_eq!(&order(&q)[8..], ["m1", "m2"]);
+            // A later shuffle pass (a new queue under shuffle) still keeps them behind.
+            q.set_shuffle(false);
+            let mut want = album_names();
+            want.extend(["m1", "m2"].map(String::from));
+            assert_eq!(order(&q), want);
+        }
+    }
+
+    #[test]
+    fn a_mix_context_still_shuffles_everything_ahead() {
+        let mut moved = false;
+        for _ in 0..100 {
+            let mut q = Queue::new();
+            let tracks: Vec<TrackId> = (0..20).map(|i| TrackId::from(format!("m{i}").as_str())).collect();
+            q.set(tracks, 0, QueueContext::Mix(TrackId::from("m0")));
+            q.set_shuffle(true);
+            let got = order(&q);
+            let mut sorted = got.clone();
+            sorted.sort_by_key(|s| s[1..].parse::<u32>().unwrap());
+            moved |= got != sorted;
+        }
+        assert!(moved, "mix items ahead are shuffled among themselves");
+    }
+
+    #[test]
+    fn a_playing_mix_item_makes_the_rest_shuffle_as_before() {
+        // The album is over; the mix plays. Shuffle then moves the mix items ahead.
+        let mut moved = false;
+        for _ in 0..100 {
+            let mut q = album_then_mix(0);
+            q.jump(q.items()[8].uid); // m1 plays
+            assert_eq!(q.current().unwrap().origin, Origin::Mix);
+            q.set_shuffle(true);
+            assert_eq!(cur(&q), "m1");
+            assert_eq!(
+                order(&q)[..9],
+                album_names()
+                    .iter()
+                    .map(String::as_str)
+                    .chain(["m1"])
+                    .collect::<Vec<_>>()[..]
+            );
+            moved |= order(&q)[9..] != ["m2", "m3", "m4", "m5"];
+        }
+        assert!(moved);
+    }
+
+    #[test]
+    fn set_with_shuffle_on_in_an_album_context_shuffles_all_of_it() {
+        // A fresh queue has no mix items yet, so the whole rest moves.
+        let names: Vec<String> = (0..30).map(|i| format!("t{i}")).collect();
+        let tracks: Vec<TrackId> = names.iter().map(|n| TrackId::from(n.as_str())).collect();
+        let mut q = Queue::new();
+        q.set_shuffle(true);
+        let mut moved = false;
+        for _ in 0..20 {
+            q.set(tracks.clone(), 0, album_ctx());
+            moved |= order(&q) != names.iter().map(String::as_str).collect::<Vec<_>>();
+        }
+        assert!(moved);
+    }
+
+    #[test]
+    fn user_items_before_the_mix_shuffle_with_the_album() {
+        let mut q = album_then_mix(0);
+        q.play_next(ids(&["u1"]));
+        for _ in 0..30 {
+            q.set_shuffle(true);
+            let got = order(&q);
+            assert_eq!(&got[got.len() - 5..], ["m1", "m2", "m3", "m4", "m5"]);
+            q.set_shuffle(false);
+        }
+    }
+
+    #[test]
+    fn mix_items_ahead_counts_only_upcoming_mix_items() {
+        let mut q = album_then_mix(0);
+        assert_eq!(q.mix_items_ahead(), 5);
+        q.jump(q.items()[8].uid); // m1 plays: 4 more ahead, the played one is not counted
+        assert_eq!(q.mix_items_ahead(), 4);
+        q.jump(q.items()[12].uid); // m5 plays: none ahead
+        assert_eq!(q.mix_items_ahead(), 0);
+        let mut plain = Queue::new();
+        plain.set(ids(&["a", "b"]), 0, album_ctx());
+        assert_eq!(plain.mix_items_ahead(), 0);
+        assert_eq!(Queue::new().mix_items_ahead(), 0);
     }
 }

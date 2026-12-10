@@ -3376,6 +3376,7 @@ dependencies = [
  "mixtape-win",
  "mixtape-yt",
  "qrcode",
+ "reqwest",
  "serde",
  "serde_json",
  "tauri",
@@ -3394,6 +3395,7 @@ version = "0.9.4"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
+ "fastrand",
  "getrandom 0.3.4",
  "hkdf",
  "libc",

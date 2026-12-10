@@ -10,6 +10,7 @@
 use super::PeerError;
 use super::exchange::Live;
 use super::wire::{Msg, Stream};
+use crate::radio_mix::MAX_SEEDS;
 use mixtape_core::TrackId;
 use mixtape_library::peer_store::{self, PeerTrack};
 use mixtape_library::{Db, settings};
@@ -302,7 +303,12 @@ pub fn validate(s: &PlayState) -> Result<(), Refuse> {
             return Err(Refuse::Invalid);
         }
     }
-    let mix_ok = s.mix.as_ref().is_none_or(|m| m.seed.is_safe());
+    // A blend's other feeds are as much input as its first: every seed must be a safe id and
+    // there are at most `MAX_SEEDS` of them, or a peer could queue unbounded work for the fetcher.
+    let mix_ok = s.mix.as_ref().is_none_or(|m| {
+        let seeds = m.seeds();
+        seeds.len() <= MAX_SEEDS && seeds.iter().all(TrackId::is_safe)
+    });
     if !(mix_ok && context_ok(&s.context) && s.items.iter().all(|i| track_ok(&i.track))) {
         return Err(Refuse::Invalid);
     }
@@ -313,7 +319,7 @@ pub fn validate(s: &PlayState) -> Result<(), Refuse> {
 /// play an id (see [`is_ytm_id`]). Items it can't are dropped; a current item that is dropped
 /// moves to the next kept one at 0 ms, and with none left the answer is `Nothing` (so it is
 /// when the state has no current item). The original order is filtered to the kept items, the
-/// mix is dropped when its seed isn't kept, the position is clamped to the track's duration
+/// mix loses the feeds whose seed isn't kept (and is dropped when none is left), the position is clamped to the track's duration
 /// minus a second. Repeat, shuffle and context carry over; the queue gets new uids. The volume
 /// is [`DEFAULT_VOLUME`]: the host puts its own back. The state is [`validate`]d first.
 pub fn to_snapshot(state: PlayState, keep: &dyn Fn(&TrackId) -> bool) -> Result<Snapshot, Refuse> {
@@ -341,7 +347,9 @@ pub fn to_snapshot(state: PlayState, keep: &dyn Fn(&TrackId) -> bool) -> Result<
         context,
     })
     .ok_or(Refuse::Invalid)?;
-    let mix = mix.filter(|m| keep(&m.seed));
+    // Feeds this device can't play drop out one by one: the first kept feed becomes feed 0 with
+    // its own cursor, and no kept feed means no mix, as before blends.
+    let mix = mix.and_then(|m| m.retain_feeds(keep));
     Ok(Snapshot { queue, position_ms, volume: DEFAULT_VOLUME, mix })
 }
 
@@ -893,7 +901,7 @@ mod tests {
     }
 
     fn seeded_mix(seed: &str) -> MixSession {
-        MixSession::start(tid(seed), MixPage { tracks: vec![], chips: vec![], continuation: None, playlist_id: None }).0
+        MixSession::start(tid(seed), MixPage::default()).0
     }
 
     // -----------------------------------------------------------------------------------------
@@ -1152,6 +1160,148 @@ mod tests {
         s.mix = None;
         let state = from_snapshot(&s, Status::Paused, None, &lookup, 1);
         assert_eq!(to_snapshot(state, &all).unwrap().mix, None);
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Blends (spec 011): a mix with several feeds crosses the wire and is filtered per feed
+    // -----------------------------------------------------------------------------------------
+
+    /// A blend of `seeds`, feed `i` continuing as `c<i>`.
+    fn blended(seeds: &[&str]) -> MixSession {
+        let feeds = seeds
+            .iter()
+            .enumerate()
+            .skip(1)
+            .map(|(i, s)| mixtape_player::Feed {
+                seed: tid(s),
+                playlist_id: Some(format!("p{i}")),
+                continuation: Some(format!("c{i}")),
+            })
+            .collect();
+        let page = MixPage {
+            continuation: Some("c0".into()),
+            playlist_id: Some("p0".into()),
+            more_feeds: feeds,
+            ..MixPage::default()
+        };
+        MixSession::start_seeds(seeds.iter().map(|s| tid(s)).collect(), page, None).unwrap().0
+    }
+
+    fn blend_state(seeds: &[&str]) -> PlayState {
+        let mut s = base_state(5);
+        s.mix = Some(blended(seeds));
+        s
+    }
+
+    fn seeds_of(m: &MixSession) -> Vec<String> {
+        m.seeds().iter().map(|s| s.as_str().to_owned()).collect()
+    }
+
+    /// The continuation of the first cursor a session would fetch: which feed is feed 0 now.
+    fn first_cursor(mut m: MixSession) -> String {
+        m.begin_more(0).unwrap().cursors[0].continuation.clone()
+    }
+
+    #[test]
+    fn validate_checks_the_seed_of_every_feed() {
+        assert_eq!(validate(&blend_state(&["a1", "b2", "c3"])), Ok(()));
+        // Only the second feed's seed is bad: it is not an id a peer may have us fetch.
+        let mut s = blend_state(&["a1", "b2", "c3"]);
+        let bad = MixSession::start_seeds(
+            vec![tid("a1")],
+            MixPage {
+                more_feeds: vec![
+                    mixtape_player::Feed { seed: tid("b2"), playlist_id: None, continuation: None },
+                    mixtape_player::Feed { seed: TrackId("../etc/passwd".into()), playlist_id: None, continuation: None },
+                ],
+                ..MixPage::default()
+            },
+            None,
+        )
+        .unwrap()
+        .0;
+        s.mix = Some(bad);
+        assert_eq!(validate(&s), Err(Refuse::Invalid));
+        assert_eq!(to_snapshot(s, &all).unwrap_err(), Refuse::Invalid);
+    }
+
+    #[test]
+    fn a_blend_of_five_seeds_is_valid_and_six_is_not() {
+        assert_eq!(validate(&blend_state(&["a1", "b2", "c3", "d4", "e5"])), Ok(()));
+        let s = blend_state(&["a1", "b2", "c3", "d4", "e5", "f6"]);
+        assert_eq!(s.mix.as_ref().unwrap().seeds().len(), crate::radio_mix::MAX_SEEDS + 1);
+        assert_eq!(validate(&s), Err(Refuse::Invalid));
+        assert_eq!(to_snapshot(s, &all).unwrap_err(), Refuse::Invalid);
+    }
+
+    #[test]
+    fn a_device_that_cant_play_the_second_feed_loses_just_that_feed() {
+        let state = blend_state(&["a1", "loc2", "c3"]);
+        let mix = to_snapshot(state, &not_local).unwrap().mix.unwrap();
+        assert_eq!(seeds_of(&mix), ["a1", "c3"]);
+        assert!(mix.is_blend());
+        assert_eq!(first_cursor(mix), "c0", "feed 0 keeps its cursor");
+    }
+
+    #[test]
+    fn a_device_that_cant_play_the_first_feed_promotes_the_next_with_its_own_cursor() {
+        let state = blend_state(&["loc1", "b2", "c3"]);
+        let mix = to_snapshot(state, &not_local).unwrap().mix.unwrap();
+        assert_eq!(seeds_of(&mix), ["b2", "c3"]);
+        assert_eq!(mix.seed, tid("b2"));
+        assert_eq!(first_cursor(mix), "c1", "b2's own continuation, not the dropped feed's");
+    }
+
+    #[test]
+    fn a_device_that_can_play_no_feed_gets_no_mix() {
+        let state = blend_state(&["loc1", "loc2"]);
+        let snapshot = to_snapshot(state, &not_local).unwrap();
+        assert_eq!(snapshot.mix, None);
+        // The queue itself is untouched by what happens to the mix.
+        assert_eq!(snapshot.queue.items().len(), 5);
+    }
+
+    #[test]
+    fn a_device_that_can_play_every_feed_keeps_the_blend_whole() {
+        let state = blend_state(&["a1", "b2", "c3"]);
+        let before = state.mix.clone();
+        assert_eq!(to_snapshot(state, &all).unwrap().mix, before);
+    }
+
+    #[test]
+    fn a_state_from_before_blends_is_still_accepted_with_its_one_feed() {
+        // What a build without `more_feeds` wrote: the old fields only.
+        let mut value = serde_json::to_value(base_state(5)).unwrap();
+        value["mix"] = serde_json::json!({
+            "seed": "a1", "playlist_id": "RDAMVMa1", "chips": [], "continuation": "c0",
+            "seen": ["a1"], "generation": 3
+        });
+        let state: PlayState = serde_json::from_value(value).unwrap();
+        assert_eq!(validate(&state), Ok(()));
+        let mix = to_snapshot(state, &all).unwrap().mix.unwrap();
+        assert_eq!(seeds_of(&mix), ["a1"]);
+        assert!(!mix.is_blend());
+        assert_eq!(first_cursor(mix), "c0");
+    }
+
+    #[test]
+    fn a_blended_state_survives_the_wire_and_an_old_reader_sees_feed_zero() {
+        let state = blend_state(&["a1", "b2", "c3"]);
+        let msg = Msg::State { state: state.clone() };
+        let wire = serde_json::to_string(&msg).unwrap();
+        assert_eq!(serde_json::from_str::<Msg>(&wire).unwrap(), msg);
+        // A reader that does not know `more_feeds` ignores it and reads a one-radio mix.
+        let mut value: serde_json::Value = serde_json::from_str(&wire).unwrap();
+        value["state"]["mix"]["more_feeds"].take();
+        value["state"]["mix"].as_object_mut().unwrap().remove("more_feeds");
+        let old: Msg = serde_json::from_value(value).unwrap();
+        let Msg::State { state: old } = old else { panic!("a state frame") };
+        let mix = old.mix.unwrap();
+        assert_eq!(seeds_of(&mix), ["a1"]);
+        assert_eq!(first_cursor(mix), "c0");
+        // And a one-feed state does not even write the field.
+        let one = serde_json::to_string(&Msg::State { state: blend_state(&["a1"]) }).unwrap();
+        assert!(!one.contains("more_feeds"));
     }
 
     #[test]

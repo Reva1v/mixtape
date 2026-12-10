@@ -16,6 +16,8 @@
   import { t } from "$lib/i18n";
   import Sidebar from "$lib/ui/Sidebar.svelte";
   import MiniPlayer from "$lib/ui/MiniPlayer.svelte";
+  import SelectionBar from "$lib/ui/SelectionBar.svelte";
+  import { selection } from "$lib/stores/selection.svelte";
   import MiniWindow from "$lib/ui/MiniWindow.svelte";
   import { mini } from "$lib/stores/mini";
   import QueuePanel from "$lib/ui/QueuePanel.svelte";
@@ -39,6 +41,7 @@
   import Settings from "./screens/Settings.svelte";
   import Downloads from "./screens/Downloads.svelte";
   import Stats from "./screens/Stats.svelte";
+  import Discover from "./screens/Discover.svelte";
   import FullscreenPlayer from "./screens/FullscreenPlayer.svelte";
   import IconSoon from "~icons/solar/widget-bold";
   import IconBack from "~icons/solar/alt-arrow-left-linear";
@@ -112,6 +115,11 @@
     el.addEventListener("keydown", stop);
     return stop;
   }
+
+  // Toasts sit above the player; while the selection bar is up they must clear it too.
+  $effect(() => {
+    document.documentElement.style.setProperty("--bar-h", selection.size > 0 ? "calc(48px + var(--gap))" : "0px");
+  });
 
   function onKey(e: KeyboardEvent) {
     if (handleHotkey(e)) e.preventDefault();
@@ -226,6 +234,8 @@
             <Search query={route.query} />
           {:else if route.name === "stats"}
             <Stats />
+          {:else if route.name === "discover"}
+            <Discover />
           {:else if route.name === "downloads"}
             <Downloads />
           {:else if route.name === "settings"}
@@ -253,6 +263,8 @@
         </aside>
       </div>
     </div>
+
+    <SelectionBar />
 
     <!-- Also inside Droplet Island: the bar is the player there too (its compact variant). -->
     <MiniPlayer />

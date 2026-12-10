@@ -2,7 +2,7 @@
 //! (`home_get`); YouTube Music shelves come through their own call (`home_shelves`), so the
 //! screen renders without waiting for the network and the shelves stream in after it.
 
-use super::mix::{page_of, yt_error};
+use super::mix::yt_error;
 use super::{CmdResult, blocking};
 use crate::state::Session;
 use mixtape_core::{
@@ -201,7 +201,7 @@ pub async fn mix_start_playlist(state: St<'_>, playlist_id: String) -> CmdResult
         .radio_playlist(&playlist_id)
         .await
         .map_err(|e| yt_error(&st, e))?;
-    let page = page_of(&st, radio).await?;
+    let page = mixtape_sync::radio_mix::page_of(st.yt.http(), &st.db, &st.covers, radio).await?;
     let Some(seed) = page.tracks.first().cloned() else {
         return Err(AppError::new(
             ErrorKind::NotFound,

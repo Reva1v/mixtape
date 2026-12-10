@@ -102,6 +102,8 @@ export const ui: typeof en = {
   },
   trackRow: {
     more: "Більше",
+    /** Menu item that starts a multi-select with this row (spec 011). */
+    select: "Вибрати",
   },
   miniPlayer: {
     position: "Позиція",

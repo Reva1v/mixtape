@@ -5,6 +5,7 @@
 pub mod artists;
 pub mod audio_source;
 pub mod catalog;
+pub mod discover;
 pub mod disk;
 pub mod downloader;
 pub mod external;
@@ -14,6 +15,7 @@ pub mod likes;
 pub mod lyrics;
 pub mod mixtape_link;
 pub mod peer;
+pub mod radio_mix;
 pub mod search;
 pub mod sources;
 pub mod spotify;

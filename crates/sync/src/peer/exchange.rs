@@ -10,6 +10,14 @@
 //! answers `Recent {snapshot}` with the merged list, which the client merges too. Against a
 //! build without the revision that step is left out and the exchange is the one above.
 //!
+//! Revision 3 adds the discovery verdicts after `Recent` (specs/012-discovery-game, plan D6):
+//! client → `Verdicts {rows, upto}`; the server merges them and answers `Verdicts` with its own
+//! changes; the client merges those and closes with a row-less `Verdicts` echoing the server's
+//! `upto`. Each side stores its cursor for the other only once the other has the rows: the client
+//! when the answer arrives (the server merged before answering), the server when the closing
+//! frame arrives (the client applied the answer). A cut anywhere in between leaves the cursor
+//! behind, the next exchange resends, and the merge, being idempotent, makes that harmless.
+//!
 //! Revision 2 adds a second kind of connection: the client opens it with `Watch` instead of
 //! `Cursors` ([`watch`]), the server answers `Watching` ([`serve_with`] returns
 //! [`Served::Live`]), and the session is then the caller's to run (`super::carry`). Both kinds
@@ -19,6 +27,7 @@ use super::carry::PlayState;
 use super::wire::{Msg, REV, Refusal, Session, Stream, read_hello, refuse};
 use super::{PairCode, PeerError, now_s};
 use mixtape_library::Db;
+use mixtape_library::discover_store::{self, PeerVerdict};
 use mixtape_library::peer_store::{self, BATCH, Cursors, Pairing};
 use mixtape_library::recent::{self, MAX_LIVE, MAX_TOMBSTONES};
 use mixtape_library::repo::now_ms;
@@ -34,7 +43,14 @@ pub struct Report {
     /// The other side's recent searches changed the list stored here (always `false`
     /// against a build without them).
     pub recent: bool,
+    /// Verdicts from the other side that changed something here (always 0 against a build
+    /// older than revision 3).
+    pub verdicts: usize,
 }
+
+/// Most verdict rows in one frame; a longer backlog goes over in the next exchanges (the cursor
+/// stops at the last row sent), so a frame stays far below `MAX_FRAME` (a row is ~200 bytes).
+pub const MAX_VERDICTS: usize = 2_000;
 
 /// The most records of a recent searches snapshot accepted: each side keeps at most
 /// `MAX_LIVE + MAX_TOMBSTONES`, so more than a few times that is not a Mixtape.
@@ -150,9 +166,10 @@ where
     s.send(&Msg::Done { cursors: Some(mine) }).await?;
     let received = receive_events(&mut s, db).await?.0;
     let recent = if s.rev() >= 1 { serve_recent(&mut s, db).await? } else { false };
+    let verdicts = if s.rev() >= 3 { serve_verdicts(&mut s, db).await? } else { 0 };
     s.send(&Msg::Ack).await?;
     db_write(db, |t| peer_store::note_exchange(t, None, now_ms())).await?;
-    Ok(Served::Exchanged(Report { received, sent, recent }))
+    Ok(Served::Exchanged(Report { received, sent, recent, verdicts }))
 }
 
 /// Server side of the recent searches step: merges the client's list, answers with the
@@ -165,6 +182,65 @@ async fn serve_recent<S: Stream>(s: &mut Session<S>, db: &Db) -> Result<bool, Pe
     let mine = blocking(db, recent::snapshot).await?;
     s.send(&Msg::Recent { snapshot: mine }).await?;
     Ok(changed)
+}
+
+/// Server side of the verdicts step (revision 3); returns how many of the client's changed
+/// anything here.
+async fn serve_verdicts<S: Stream>(s: &mut Session<S>, db: &Db) -> Result<usize, PeerError> {
+    let Msg::Verdicts { rows, .. } = s.recv().await? else {
+        return Err(PeerError::Protocol("expected Verdicts".into()));
+    };
+    // Our delta is read before the client's rows go in: they get new change numbers here, and
+    // answering after the merge would send each one straight back (harmless, but a waste).
+    let (mine, upto) = verdicts_delta(db, &s.peer_device).await?;
+    let merged = merge_verdicts(db, rows).await?;
+    s.send(&Msg::Verdicts { rows: mine, upto }).await?;
+    // The closing frame says the client applied the answer; only then does our cursor move.
+    match s.recv().await? {
+        Msg::Verdicts { rows, upto: echoed } if rows.is_empty() && echoed == upto => {}
+        _ => return Err(PeerError::Protocol("expected the closing Verdicts".into())),
+    }
+    store_verdicts_cursor(db, &s.peer_device, upto).await?;
+    Ok(merged)
+}
+
+/// Client side of the verdicts step (revision 3); returns how many of the server's changed
+/// anything here.
+async fn exchange_verdicts<S: Stream>(s: &mut Session<S>, db: &Db) -> Result<usize, PeerError> {
+    let (mine, upto) = verdicts_delta(db, &s.peer_device).await?;
+    s.send(&Msg::Verdicts { rows: mine, upto }).await?;
+    let Msg::Verdicts { rows, upto: theirs } = s.recv().await? else {
+        return Err(PeerError::Protocol("expected Verdicts".into()));
+    };
+    let merged = merge_verdicts(db, rows).await?;
+    // The server merged our rows before it answered, and its rows are applied: move on.
+    store_verdicts_cursor(db, &s.peer_device, upto).await?;
+    s.send(&Msg::Verdicts { rows: Vec::new(), upto: theirs }).await?;
+    Ok(merged)
+}
+
+/// The verdicts `peer` has not got yet (at most [`MAX_VERDICTS`]) and the cursor they lead to.
+async fn verdicts_delta(db: &Db, peer: &str) -> Result<(Vec<PeerVerdict>, i64), PeerError> {
+    let peer = peer.to_owned();
+    blocking(db, move |c| {
+        let from = discover_store::peer_cursor(c, &peer)?;
+        discover_store::changed_since(c, from, MAX_VERDICTS)
+    })
+    .await
+}
+
+async fn store_verdicts_cursor(db: &Db, peer: &str, upto: i64) -> Result<(), PeerError> {
+    let peer = peer.to_owned();
+    db_write(db, move |t| discover_store::set_peer_cursor(t, &peer, upto)).await
+}
+
+/// Merges a peer's verdicts in one transaction; how many changed anything here.
+async fn merge_verdicts(db: &Db, rows: Vec<PeerVerdict>) -> Result<usize, PeerError> {
+    if rows.len() > MAX_VERDICTS {
+        return Err(PeerError::Protocol("too many verdicts".into()));
+    }
+    let title = crate::discover::finds_title();
+    db_write(db, move |t| discover_store::merge(t, &rows, title)).await.map(|n| n as usize)
 }
 
 /// Merges a peer's recent searches into the stored list; whether the list changed.
@@ -284,12 +360,13 @@ async fn exchange_rev<S: Stream>(stream: S, db: &Db, address: Option<&str>, rev:
         };
         recent = merge_recent(db, snapshot).await?;
     }
+    let verdicts = if s.rev() >= 3 { exchange_verdicts(&mut s, db).await? } else { 0 };
     if s.recv().await? != Msg::Ack {
         return Err(PeerError::Protocol("expected Ack".into()));
     }
     let address = address.map(str::to_owned);
     db_write(db, move |t| peer_store::note_exchange(t, address.as_deref(), now_ms())).await?;
-    Ok(Report { received, sent, recent })
+    Ok(Report { received, sent, recent, verdicts })
 }
 
 /// Tells the paired PC to forget this device, then forgets the pairing here. When the PC
@@ -458,8 +535,8 @@ mod tests {
         seed(&pc, "p", 2);
         seed(&phone, "m", 3);
         let (report, s) = sync(&pc, &phone).await.unwrap();
-        assert_eq!(report, Report { received: 2, sent: 3, recent: false });
-        assert_eq!(served(s), Report { received: 3, sent: 2, recent: false });
+        assert_eq!(report, Report { received: 2, sent: 3, recent: false, verdicts: 0 });
+        assert_eq!(served(s), Report { received: 3, sent: 2, recent: false, verdicts: 0 });
         assert_eq!((plays(&pc), plays(&phone)), (5, 5));
         assert_eq!(origins(&pc), origins(&phone));
         // The phone got stubs of the PC's tracks, with names.
@@ -529,7 +606,7 @@ mod tests {
         assert_eq!(plays(&pc), 2_500);
 
         let (report, _) = sync(&pc, &phone).await.unwrap();
-        assert_eq!(report, Report { received: (2540 - got) as usize, sent: 40, recent: false });
+        assert_eq!(report, Report { received: (2540 - got) as usize, sent: 40, recent: false, verdicts: 0 });
         assert_eq!((plays(&pc), plays(&phone)), (2_540, 2_540));
         assert_eq!(origins(&pc), origins(&phone));
         let (report, _) = sync(&pc, &phone).await.unwrap();
@@ -711,8 +788,8 @@ mod tests {
             recent_add(&pc, "from pc", now - 1000);
 
             let (report, s) = sync_rev(&pc, &phone, pc_rev, phone_rev).await.unwrap();
-            assert_eq!(report, Report { received: 2, sent: 3, recent: false }, "{pc_rev}/{phone_rev}");
-            assert_eq!(served(s), Report { received: 3, sent: 2, recent: false });
+            assert_eq!(report, Report { received: 2, sent: 3, recent: false, verdicts: 0 }, "{pc_rev}/{phone_rev}");
+            assert_eq!(served(s), Report { received: 3, sent: 2, recent: false, verdicts: 0 });
             assert_eq!((plays(&pc), plays(&phone)), (5, 5));
             assert_eq!(recent_texts(&pc), ["from pc"], "{pc_rev}/{phone_rev}");
             assert_eq!(recent_texts(&phone), ["from phone"]);
@@ -763,7 +840,7 @@ mod tests {
         let on_phone = live.unwrap();
         assert_eq!(on_pc.peer_state.as_ref().map(|s| s.stamp), Some(200), "the PC saw the phone's state");
         assert_eq!(on_phone.peer_state.as_ref().map(|s| s.stamp), Some(100), "the phone saw the PC's state");
-        assert_eq!((on_pc.session.rev(), on_phone.session.rev()), (2, 2));
+        assert_eq!((on_pc.session.rev(), on_phone.session.rev()), (REV, REV));
 
         // The sessions stay open and keep their counters: talk both ways, in any order.
         let (mut pc_tx, mut pc_rx) = on_pc.session.split();
@@ -990,8 +1067,8 @@ mod tests {
             recent_add(&phone, "from phone", now - 2000);
             recent_add(&pc, "from pc", now - 1000);
             let (report, s) = sync_rev(&pc, &phone, pc_rev, phone_rev).await.unwrap();
-            assert_eq!(report, Report { received: 2, sent: 3, recent: true }, "{pc_rev}/{phone_rev}");
-            assert_eq!(served(s), Report { received: 3, sent: 2, recent: true });
+            assert_eq!(report, Report { received: 2, sent: 3, recent: true, verdicts: 0 }, "{pc_rev}/{phone_rev}");
+            assert_eq!(served(s), Report { received: 3, sent: 2, recent: true, verdicts: 0 });
             assert_eq!((plays(&pc), plays(&phone)), (5, 5));
             assert_eq!(recent_texts(&pc), ["from pc", "from phone"]);
             assert_eq!(recent_texts(&phone), recent_texts(&pc));
@@ -1024,5 +1101,380 @@ mod tests {
         assert!(matches!(served, Err(PeerError::Protocol(_))), "{served:?}");
         assert!(client.is_err());
         assert!(pc.read(recent::snapshot).unwrap().records.is_empty());
+    }
+
+    // ---- Revision 3: discovery verdicts ----
+
+    use mixtape_library::discover_store::Verdict;
+
+    /// A YouTube-shaped id (11 characters) from a number.
+    fn vid(n: u32) -> TrackId {
+        TrackId::from(format!("vid{n:08}").as_str())
+    }
+
+    fn add_track(db: &Db, n: u32) {
+        db.write(move |t| {
+            upsert_track(
+                t,
+                &TrackMeta {
+                    id: vid(n),
+                    title: format!("Song {n}"),
+                    artists: vec![ArtistRef { id: None, name: format!("Artist {n}") }],
+                    album: None,
+                    track_no: None,
+                    duration_ms: 200_000,
+                    cover_key: None,
+                },
+            )
+        })
+        .unwrap();
+    }
+
+    /// The owner's verdict on song `n` at `at`; the track is made first, and a find goes into
+    /// «Находки» as the game does it.
+    fn judge(db: &Db, n: u32, verdict: Verdict, at: i64) {
+        add_track(db, n);
+        db.write(move |t| {
+            discover_store::judge(t, &vid(n), verdict, at, "test")?;
+            if verdict == Verdict::Find {
+                discover_store::add_find(t, &vid(n), "Finds")?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    fn verdict_of(db: &Db, n: u32) -> Option<(Verdict, i64)> {
+        db.read(|c| discover_store::verdict(c, &vid(n))).unwrap()
+    }
+
+    /// The ids in «Находки», sorted; creates the playlist when there is none.
+    fn finds(db: &Db) -> Vec<String> {
+        let mut ids: Vec<String> = db
+            .write(|t| {
+                let id = discover_store::finds_playlist(t, "Finds")?;
+                Ok(mixtape_library::repo::playlist_track_ids(t, &id)?.into_iter().map(|i| i.as_str().to_owned()).collect())
+            })
+            .unwrap();
+        ids.sort();
+        ids
+    }
+
+    fn cursor(db: &Db, peer: &Db) -> i64 {
+        let peer = peer.read(settings::device_id).unwrap();
+        db.read(move |c| discover_store::peer_cursor(c, &peer)).unwrap()
+    }
+
+    fn verdicts_of(report: Report) -> usize {
+        report.verdicts
+    }
+
+    #[tokio::test]
+    async fn verdicts_meet_in_the_middle_both_ways_and_both_find_lists_agree() {
+        let (_a, pc) = open();
+        let (_b, phone) = open();
+        paired(&pc, &phone).await;
+        judge(&pc, 1, Verdict::Find, 1_000);
+        judge(&pc, 2, Verdict::Skip, 2_000);
+        judge(&phone, 3, Verdict::Find, 3_000);
+
+        let (report, s) = sync(&pc, &phone).await.unwrap();
+        assert_eq!((verdicts_of(report), verdicts_of(served(s))), (2, 1), "(phone got 2 from the PC, the PC 1)");
+        for db in [&pc, &phone] {
+            assert_eq!(verdict_of(db, 1), Some((Verdict::Find, 1_000)));
+            assert_eq!(verdict_of(db, 2), Some((Verdict::Skip, 2_000)));
+            assert_eq!(verdict_of(db, 3), Some((Verdict::Find, 3_000)));
+            assert_eq!(finds(db), [vid(1).as_str(), vid(3).as_str()]);
+        }
+        // A find that came over is a real track here, with its names.
+        let t = phone.read(|c| mixtape_library::repo::track(c, &vid(1))).unwrap().unwrap();
+        assert_eq!((t.title.as_str(), t.artists[0].name.as_str()), ("Song 1", "Artist 1"));
+
+        // Nothing new: nothing moves, however often it runs (what was merged here goes back once
+        // as an echo and changes nothing there).
+        for _ in 0..3 {
+            let (report, s) = sync(&pc, &phone).await.unwrap();
+            assert_eq!((verdicts_of(report), verdicts_of(served(s))), (0, 0));
+        }
+        assert_eq!(finds(&pc), finds(&phone));
+    }
+
+    #[tokio::test]
+    async fn the_newer_verdict_wins_and_a_tie_goes_to_the_find() {
+        let (_a, pc) = open();
+        let (_b, phone) = open();
+        paired(&pc, &phone).await;
+        // 1: the phone's skip is later. 2: same moment, the find wins. 3: a later skip beats a find.
+        judge(&pc, 1, Verdict::Find, 100);
+        judge(&phone, 1, Verdict::Skip, 200);
+        judge(&pc, 2, Verdict::Skip, 300);
+        judge(&phone, 2, Verdict::Find, 300);
+        judge(&pc, 3, Verdict::Skip, 500);
+        judge(&phone, 3, Verdict::Find, 400);
+        sync(&pc, &phone).await.unwrap();
+        for db in [&pc, &phone] {
+            assert_eq!(verdict_of(db, 1), Some((Verdict::Skip, 200)));
+            assert_eq!(verdict_of(db, 2), Some((Verdict::Find, 300)));
+            assert_eq!(verdict_of(db, 3), Some((Verdict::Skip, 500)));
+        }
+        // Whichever side holds the tie's skip: the result is the same.
+        let (_c, pc) = open();
+        let (_d, phone) = open();
+        paired(&pc, &phone).await;
+        judge(&pc, 2, Verdict::Find, 300);
+        judge(&phone, 2, Verdict::Skip, 300);
+        sync(&pc, &phone).await.unwrap();
+        assert_eq!((verdict_of(&pc, 2), verdict_of(&phone, 2)), (Some((Verdict::Find, 300)), Some((Verdict::Find, 300))));
+    }
+
+    #[tokio::test]
+    async fn a_revision_2_peer_gets_no_verdicts_and_its_plays_and_searches_still_sync() {
+        let now = now_ms();
+        for (pc_rev, phone_rev) in [(3, 2), (2, 3), (2, 2), (3, 1), (3, 0), (1, 3)] {
+            let (_a, pc) = open();
+            let (_b, phone) = open();
+            paired(&pc, &phone).await;
+            seed(&pc, "p", 2);
+            seed(&phone, "m", 3);
+            recent_add(&phone, "from phone", now - 2000);
+            recent_add(&pc, "from pc", now - 1000);
+            judge(&pc, 1, Verdict::Find, 10);
+            judge(&phone, 2, Verdict::Find, 20);
+
+            let (report, s) = sync_rev(&pc, &phone, pc_rev, phone_rev).await.unwrap();
+            let recent = pc_rev.min(phone_rev) >= 1;
+            assert_eq!(report, Report { received: 2, sent: 3, recent, verdicts: 0 }, "{pc_rev}/{phone_rev}");
+            assert_eq!(served(s), Report { received: 3, sent: 2, recent, verdicts: 0 });
+            assert_eq!((plays(&pc), plays(&phone)), (5, 5));
+            assert_eq!((verdict_of(&pc, 2), verdict_of(&phone, 1)), (None, None), "{pc_rev}/{phone_rev}");
+            assert_eq!((cursor(&pc, &phone), cursor(&phone, &pc)), (0, 0), "no cursor moves");
+
+            // Once both are updated the verdicts that waited meet; nothing was lost.
+            sync(&pc, &phone).await.unwrap();
+            for db in [&pc, &phone] {
+                assert_eq!(finds(db), [vid(1).as_str(), vid(2).as_str()], "{pc_rev}/{phone_rev}");
+            }
+        }
+    }
+
+    /// The first two parts of an exchange spoken by hand as a client of revision `rev`, up to the
+    /// point where `Recent` has been answered; returns the session.
+    async fn hand_client(phone: &Db, a: tokio::io::DuplexStream, rev: u32) -> Result<Session<tokio::io::DuplexStream>, PeerError> {
+        let (key, me, cursors) = phone.read(|c| Ok((peer_store::pairing(c)?.unwrap().key, settings::device_id(c)?, peer_store::cursors(c)?))).unwrap();
+        let mut s = Session::client_rev(a, &me, &key, false, rev).await?;
+        s.send(&Msg::Cursors { cursors }).await?;
+        while !matches!(s.recv().await?, Msg::Done { .. }) {}
+        s.send(&Msg::Done { cursors: None }).await?;
+        let mine = phone.read(recent::snapshot).unwrap();
+        s.send(&Msg::Recent { snapshot: mine }).await?;
+        let Msg::Recent { .. } = s.recv().await? else { return Err(PeerError::Protocol("no Recent".into())) };
+        Ok(s)
+    }
+
+    #[tokio::test]
+    async fn a_revision_2_client_is_answered_with_the_ack_and_never_with_verdicts() {
+        let (_a, pc) = open();
+        let (_b, phone) = open();
+        paired(&pc, &phone).await;
+        judge(&pc, 1, Verdict::Find, 10);
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let client = async {
+            let mut s = hand_client(&phone, a, 2).await?;
+            // The frame right after `Recent` is the `Ack`: a `Verdicts` here would be a frame a
+            // revision 2 build cannot read.
+            s.recv().await
+        };
+        let (answered, last) = tokio::join!(serve(b, &pc, None), client);
+        assert_eq!(last.unwrap(), Msg::Ack);
+        assert_eq!(verdicts_of(served(answered.unwrap())), 0);
+    }
+
+    #[tokio::test]
+    async fn a_cut_after_the_clients_frame_resends_and_makes_no_duplicates() {
+        let (_a, pc) = open();
+        let (_b, phone) = open();
+        paired(&pc, &phone).await;
+        judge(&pc, 1, Verdict::Find, 10);
+        judge(&phone, 2, Verdict::Find, 20);
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let rows = phone.read(|c| discover_store::changed_since(c, 0, MAX_VERDICTS)).unwrap();
+        let client = async {
+            let mut s = hand_client(&phone, a, REV).await?;
+            s.send(&Msg::Verdicts { rows: rows.0.clone(), upto: rows.1 }).await?;
+            // The connection drops before the answer is read.
+            Ok::<_, PeerError>(())
+        };
+        let (answered, client) = tokio::join!(serve(b, &pc, None), client);
+        client.unwrap();
+        assert!(answered.is_err(), "no closing frame");
+        // The PC merged what it was sent (that part is in its own transaction) but kept its
+        // cursor, and the phone has nothing of the PC's yet.
+        assert_eq!(verdict_of(&pc, 2), Some((Verdict::Find, 20)));
+        assert_eq!(cursor(&pc, &phone), 0);
+        assert_eq!(verdict_of(&phone, 1), None);
+
+        // The next exchange resends both ways; nothing is stored twice.
+        let (report, s) = sync(&pc, &phone).await.unwrap();
+        assert_eq!((verdicts_of(report), verdicts_of(served(s))), (1, 0), "the PC's find is new to the phone, the phone's is not new to the PC");
+        assert_eq!(finds(&pc), [vid(1).as_str(), vid(2).as_str()]);
+        assert_eq!(finds(&phone), finds(&pc));
+        assert!(cursor(&pc, &phone) > 0 && cursor(&phone, &pc) > 0);
+    }
+
+    #[tokio::test]
+    async fn the_servers_cursor_moves_only_after_the_client_applied_the_answer() {
+        let (_a, pc) = open();
+        let (_b, phone) = open();
+        paired(&pc, &phone).await;
+        judge(&pc, 1, Verdict::Find, 10);
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let client = async {
+            let mut s = hand_client(&phone, a, REV).await?;
+            s.send(&Msg::Verdicts { rows: Vec::new(), upto: 0 }).await?;
+            let Msg::Verdicts { rows, .. } = s.recv().await? else { return Err(PeerError::Protocol("no answer".into())) };
+            assert_eq!(rows.len(), 1, "the PC's find is on its way");
+            // The client dies here, with the rows read but not applied and no closing frame.
+            Ok::<_, PeerError>(())
+        };
+        let (answered, client) = tokio::join!(serve(b, &pc, None), client);
+        client.unwrap();
+        assert!(answered.is_err());
+        assert_eq!(cursor(&pc, &phone), 0, "not confirmed, so not moved");
+        assert_eq!(verdict_of(&phone, 1), None);
+
+        // A real exchange delivers it, and only then does the PC move on.
+        let (report, _) = sync(&pc, &phone).await.unwrap();
+        assert_eq!(verdicts_of(report), 1);
+        assert!(cursor(&pc, &phone) > 0);
+        assert_eq!(finds(&phone), [vid(1).as_str()]);
+    }
+
+    #[tokio::test]
+    async fn the_clients_cursor_moves_only_after_the_answer_was_applied() {
+        let (_a, pc) = open();
+        let (_b, phone) = open();
+        paired(&pc, &phone).await;
+        judge(&phone, 2, Verdict::Find, 20);
+        // A hand-made server: reads the client's `Verdicts`, then dies without answering.
+        let (key, pc_id) = pc.read(|c| Ok((peer_store::pairing(c)?.unwrap().key, settings::device_id(c)?))).unwrap();
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let server = async move {
+            let mut b = b;
+            let h = read_hello(&mut b).await?;
+            let mut s = Session::server(b, &h, &pc_id, &key).await?;
+            let Msg::Cursors { .. } = s.recv().await? else { return Err(PeerError::Protocol("x".into())) };
+            s.send(&Msg::Done { cursors: Some(Cursors::new()) }).await?;
+            while !matches!(s.recv().await?, Msg::Done { .. }) {}
+            let Msg::Recent { snapshot } = s.recv().await? else { return Err(PeerError::Protocol("x".into())) };
+            s.send(&Msg::Recent { snapshot }).await?;
+            let Msg::Verdicts { rows, .. } = s.recv().await? else { return Err(PeerError::Protocol("x".into())) };
+            assert_eq!(rows.len(), 1);
+            Ok::<_, PeerError>(())
+        };
+        let (client, server) = tokio::join!(exchange(a, &phone, None), server);
+        server.unwrap();
+        assert!(client.is_err());
+        assert_eq!(cursor(&phone, &pc), 0, "the phone never saw an answer");
+        // The real PC still gets the find, as often as needed, once.
+        sync(&pc, &phone).await.unwrap();
+        sync(&pc, &phone).await.unwrap();
+        assert_eq!(finds(&pc), [vid(2).as_str()]);
+    }
+
+    #[tokio::test]
+    async fn two_and_a_half_thousand_changed_rows_take_two_exchanges() {
+        let (_a, pc) = open();
+        let (_b, phone) = open();
+        paired(&pc, &phone).await;
+        pc.write(|t| {
+            for n in 0..2_500u32 {
+                upsert_track(
+                    t,
+                    &TrackMeta {
+                        id: vid(n),
+                        title: format!("Song {n}"),
+                        artists: vec![ArtistRef { id: None, name: format!("Artist {n}") }],
+                        album: None,
+                        track_no: None,
+                        duration_ms: 200_000,
+                        cover_key: None,
+                    },
+                )?;
+                discover_store::judge(t, &vid(n), Verdict::Skip, 1_000 + i64::from(n), "test")?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let count = |db: &Db| db.read(|c| Ok(c.query_row("SELECT COUNT(*) FROM discover_verdicts", [], |r| r.get::<_, i64>(0))?)).unwrap();
+
+        let (report, _) = sync(&pc, &phone).await.unwrap();
+        assert_eq!((verdicts_of(report), count(&phone)), (MAX_VERDICTS, MAX_VERDICTS as i64));
+        let (report, _) = sync(&pc, &phone).await.unwrap();
+        assert_eq!((verdicts_of(report), count(&phone)), (500, 2_500));
+        let (report, s) = sync(&pc, &phone).await.unwrap();
+        assert_eq!((verdicts_of(report), verdicts_of(served(s)), count(&pc)), (0, 0, 2_500));
+    }
+
+    #[tokio::test]
+    async fn more_verdicts_than_a_frame_may_hold_are_refused_and_nothing_is_merged() {
+        let (_a, pc) = open();
+        let (_b, phone) = open();
+        paired(&pc, &phone).await;
+        let row = |n: u32| mixtape_library::discover_store::PeerVerdict {
+            id: vid(n),
+            verdict: Verdict::Find,
+            at: 5,
+            title: "t".into(),
+            artist: "a".into(),
+            duration_ms: 1,
+        };
+        let (a, b) = tokio::io::duplex(1 << 22);
+        let client = async {
+            let mut s = hand_client(&phone, a, REV).await?;
+            s.send(&Msg::Verdicts { rows: (0..MAX_VERDICTS as u32 + 1).map(row).collect(), upto: 1 }).await?;
+            s.recv().await.map(drop)
+        };
+        let (answered, client) = tokio::join!(serve(b, &pc, None), client);
+        assert!(matches!(answered, Err(PeerError::Protocol(_))), "{answered:?}");
+        assert!(client.is_err());
+        assert_eq!(pc.read(|c| Ok(c.query_row("SELECT COUNT(*) FROM discover_verdicts", [], |r| r.get::<_, i64>(0))?)).unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_verdict_sent_with_the_wrong_closing_frame_is_a_protocol_error() {
+        let (_a, pc) = open();
+        let (_b, phone) = open();
+        paired(&pc, &phone).await;
+        judge(&pc, 1, Verdict::Find, 10);
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let client = async {
+            let mut s = hand_client(&phone, a, REV).await?;
+            s.send(&Msg::Verdicts { rows: Vec::new(), upto: 0 }).await?;
+            let Msg::Verdicts { upto, .. } = s.recv().await? else { return Err(PeerError::Protocol("no answer".into())) };
+            // Echoes the wrong number: the PC cannot tell what was applied.
+            s.send(&Msg::Verdicts { rows: Vec::new(), upto: upto + 1 }).await?;
+            Ok::<_, PeerError>(())
+        };
+        let (answered, client) = tokio::join!(serve(b, &pc, None), client);
+        client.unwrap();
+        assert!(matches!(answered, Err(PeerError::Protocol(_))), "{answered:?}");
+        assert_eq!(cursor(&pc, &phone), 0);
+    }
+
+    #[tokio::test]
+    async fn a_find_removed_from_the_list_by_hand_is_not_put_back_by_the_same_verdict() {
+        let (_a, pc) = open();
+        let (_b, phone) = open();
+        paired(&pc, &phone).await;
+        judge(&pc, 1, Verdict::Find, 10);
+        sync(&pc, &phone).await.unwrap();
+        assert_eq!(finds(&phone), [vid(1).as_str()]);
+        // Taken out of the list on the phone, the verdict stays; later exchanges bring it back as
+        // an echo only, which is not newer than the held one.
+        phone.write(|t| discover_store::remove_find(t, &vid(1)).map(drop)).unwrap();
+        sync(&pc, &phone).await.unwrap();
+        sync(&pc, &phone).await.unwrap();
+        assert!(finds(&phone).is_empty());
+        assert_eq!(verdict_of(&phone, 1), Some((Verdict::Find, 10)));
     }
 }
