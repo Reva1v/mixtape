@@ -421,3 +421,22 @@ function onInput(deck: Deck, action: Action): Step {
     }
   }
 }
+
+// ---- The fragment's window ----
+
+/** Mirrors `preview_window` in crates/library/src/discover.rs (the core picks the window, the UI
+ *  only draws it): short tracks play whole, others play 30 s from 30 % of the way in, never in
+ *  the intro nor too close to the end. Keep the two in step. */
+export function fragmentWindow(durationMs: number): { startMs: number; lengthMs: number } {
+  if (durationMs <= 0) return { startMs: 0, lengthMs: 30_000 };
+  if (durationMs < 75_000) return { startMs: 0, lengthMs: durationMs };
+  const thirty = Math.floor((durationMs * 3) / 10 / 1000) * 1000;
+  const startMs = Math.min(Math.max(thirty, 25_000), durationMs - 40_000);
+  return { startMs, lengthMs: 30_000 };
+}
+
+/** How far into its fragment the player is, 0..1, for a position in the whole track. */
+export function fragmentProgress(positionMs: number, durationMs: number): number {
+  const { startMs, lengthMs } = fragmentWindow(durationMs);
+  return Math.max(0, Math.min(1, (positionMs - startMs) / lengthMs));
+}

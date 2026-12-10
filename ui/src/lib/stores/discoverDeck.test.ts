@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   canUndo,
+  fragmentProgress,
+  fragmentWindow,
   currentCard,
   decide,
   initial,
@@ -623,5 +625,33 @@ describe("keys", () => {
     const d = input(started(3), "skip").deck;
     expect(keyAction(key("ArrowLeft"), d)).toBe("skip");
     expect(input(d, "skip").effects).toEqual([]);
+  });
+});
+
+// Same cases as preview_window's tests in crates/library/src/discover.rs.
+describe("fragmentWindow", () => {
+  it("plays a short track whole", () => {
+    expect(fragmentWindow(74_999)).toEqual({ startMs: 0, lengthMs: 74_999 });
+  });
+  it("starts at 30 % rounded down to a second, 30 s long", () => {
+    expect(fragmentWindow(200_500)).toEqual({ startMs: 60_000, lengthMs: 30_000 });
+  });
+  it("never starts in the intro", () => {
+    expect(fragmentWindow(75_000).startMs).toBe(25_000);
+  });
+  it("never starts closer than 40 s to the end", () => {
+    expect(fragmentWindow(80_000).startMs).toBe(25_000);
+    expect(fragmentWindow(64_000 + 40_000).startMs).toBe(31_000);
+  });
+  it("unknown length falls back to 30 s from the start", () => {
+    expect(fragmentWindow(0)).toEqual({ startMs: 0, lengthMs: 30_000 });
+  });
+});
+
+describe("fragmentProgress", () => {
+  it("is 0 before, the share inside and 1 after the window", () => {
+    expect(fragmentProgress(10_000, 200_000)).toBe(0);
+    expect(fragmentProgress(75_000, 200_000)).toBe(0.5);
+    expect(fragmentProgress(190_000, 200_000)).toBe(1);
   });
 });

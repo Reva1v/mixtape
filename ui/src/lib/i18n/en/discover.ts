@@ -14,8 +14,8 @@ export const discover = {
     /** The start screen's three steps. */
     how: {
       listen: "A fragment of each new song plays",
-      find: "Like it: → or swipe right, it goes to “Finds”",
-      skip: "Not yours: ← or swipe left, it won't come back",
+      find: "Like it? Swipe right and it goes to “Finds”",
+      skip: "Not yours? Swipe left and it won't come back",
     },
     findsCount: (n: number) => `In “Finds”: ${n}`,
     emptyHistory: "Not much history yet, so these are popular tracks",

@@ -5,7 +5,7 @@
   // buttons reach the same fly-out through the `exit` prop, so every way of answering looks alike.
   import type { Snippet } from "svelte";
   import { animate } from "motion";
-  import { pop, springs } from "$lib/motion";
+  import { springs, springCurve } from "$lib/motion";
   import { decide, SWIPE_FRACTION } from "$lib/stores/discoverDeck";
   import type { Verdict } from "$lib/ipc/discover";
   import { t } from "$lib/i18n";
@@ -35,6 +35,8 @@
   const tilt = $derived(
     width ? Math.max(-MAX_TILT, Math.min(MAX_TILT, (x / (width * SWIPE_FRACTION)) * MAX_TILT)) : 0,
   );
+  /** Flying out, the card fades over the second half of its way, so it never pops out of sight. */
+  const fade = $derived(exit && width ? Math.max(0, Math.min(1, 2 - (2 * Math.abs(x)) / (Math.max(width, 320) * 1.25))) : 1);
   const reach = $derived(width ? Math.min(1, Math.abs(x) / (width * SWIPE_FRACTION)) : 0);
 
   const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -53,6 +55,19 @@
       () => {},
       () => {},
     );
+  }
+
+  /** The next card starts exactly where the first card of the stack under it sat (10 px lower,
+   *  95.5 % size, fully opaque) and settles into place, so the swap has no blank frame. */
+  function fromStack(_node: Element) {
+    if (reduced()) return { duration: 0 };
+    const { duration, easing } = springCurve(springs.smooth);
+    return {
+      duration,
+      easing,
+      css: (t: number, u: number) =>
+        `opacity:${Math.min(1, 0.4 + t * 0.9)};transform:translate3d(0, ${(u * 10).toFixed(2)}px, 0) scale(${1 - u * 0.045})`,
+    };
   }
 
   let flown = false;
@@ -114,7 +129,8 @@
       : 'cursor-grab'}"
   style:transform="translate3d({x}px, 0, 0) rotate({tilt}deg)"
   style:will-change={dragging || exit ? "transform" : undefined}
-  in:pop={{ scale: 0.94, y: 10 }}
+  style:opacity={fade}
+  in:fromStack
   onpointerdown={down}
   onpointermove={move}
   onpointerup={up}
