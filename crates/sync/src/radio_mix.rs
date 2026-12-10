@@ -12,7 +12,7 @@ use mixtape_core::{AppError, Track, TrackId};
 use mixtape_library::likes::is_youtube_track;
 use mixtape_library::twins::{PAIR_TOLERANCE_MS, SongKey, same_song};
 use mixtape_library::{Db, repo};
-use mixtape_player::{CursorUpdate, Feed, MixChip, MixPage, MorePage, MoreRequest};
+use mixtape_player::{Cursor, CursorUpdate, Feed, MixChip, MixPage, MorePage, MoreRequest};
 use mixtape_yt::YtError;
 use mixtape_yt::api::YtTrack;
 use mixtape_yt::innertube::InnerTube;
@@ -659,6 +659,96 @@ pub async fn more<S: RadioSource + Sync>(
         sources::store_tracks(http, db, covers, fresh).await?
     };
     Ok(MorePage { tracks, updates })
+}
+
+/// Extra pages `after_queue` reads when a page is left empty by the dedupe (spec 013 FR-002): the
+/// radio of an album's last track often opens with the album itself, so a second look usually
+/// finds new songs, and a third is the most a quiet end of an album is worth.
+pub const MAX_EMPTY_PAGES: usize = 2;
+
+/// The radio that follows a finished queue (spec 013): one seed, normally the queue's last track,
+/// with everything in `queued` (and the seed itself) kept out: ids, the audio version of a clip,
+/// and the same song under another id. `queued` is every track the player holds, so no album
+/// track comes back.
+///
+/// When the first page is left empty by that, up to [`MAX_EMPTY_PAGES`] continuation pages are
+/// read, so at most `1 + MAX_EMPTY_PAGES` requests go out. Nothing new in any of them is
+/// [`BlendErrorKind::NoRadio`], and the queue then ends as it would have. A failure on a later
+/// page is mapped like one on the first: no connection is `Offline` (the shell retries when the
+/// network is back), a refused sign-in is `Auth`. The chips and the cursor are the last page's
+/// (a continuation page brings no chips, so the first page's stay).
+pub async fn after_queue<S: RadioSource + Sync>(
+    src: &S,
+    http: &reqwest::Client,
+    db: &Db,
+    covers: &CoverStore,
+    seed: &TrackId,
+    queued: &[TrackId],
+    source_of: SourceOf<'_>,
+) -> Result<MixPage, BlendError> {
+    let mut held = queued.to_vec();
+    if !held.contains(seed) {
+        held.push(seed.clone());
+    }
+    let avoid = avoid_of(db, &held, source_of)?;
+    let mut page = blend_first(
+        src,
+        http,
+        db,
+        covers,
+        std::slice::from_ref(seed),
+        avoid,
+        source_of,
+    )
+    .await?
+    .page;
+    for _ in 0..MAX_EMPTY_PAGES {
+        if !page.tracks.is_empty() {
+            break;
+        }
+        let (Some(playlist_id), Some(continuation)) =
+            (page.playlist_id.clone(), page.continuation.clone())
+        else {
+            break;
+        };
+        let req = MoreRequest {
+            generation: 0,
+            cursors: vec![Cursor {
+                feed: 0,
+                playlist_id,
+                continuation,
+            }],
+        };
+        let next = more(src, http, db, covers, &req, &held, source_of)
+            .await
+            .map_err(|e| BlendError {
+                kind: match e.kind {
+                    mixtape_core::ErrorKind::Network => BlendErrorKind::Offline,
+                    mixtape_core::ErrorKind::Auth => BlendErrorKind::Auth,
+                    mixtape_core::ErrorKind::YouTube => BlendErrorKind::NoRadio,
+                    _ => BlendErrorKind::Library,
+                },
+                failed: vec![seed.clone()],
+                cause: Some(e),
+            })?;
+        page.tracks = next.tracks;
+        // The feed ended (no update, or an update without a continuation): nothing more to read.
+        page.continuation = None;
+        for u in next.updates {
+            page.continuation = u.continuation;
+            if u.playlist_id.is_some() {
+                page.playlist_id = u.playlist_id;
+            }
+        }
+    }
+    if page.tracks.is_empty() {
+        return Err(BlendError {
+            kind: BlendErrorKind::NoRadio,
+            failed: vec![seed.clone()],
+            cause: None,
+        });
+    }
+    Ok(page)
 }
 
 // ---------- what the shell tells the owner ----------

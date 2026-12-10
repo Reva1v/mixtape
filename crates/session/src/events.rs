@@ -105,6 +105,8 @@ pub fn on_player_event(app: &AppHandle, ev: PlayerEvent) {
         PlayerEvent::Error(msg) => toast_error(app, msg),
         // The discovery game (specs/012) will handle it; nothing plays a preview yet.
         PlayerEvent::PreviewEnded { .. } => {}
+        // Spec 013 T014 wires the fetch; until then the album ends as before.
+        PlayerEvent::AutoplayDue(_) => {}
     }
 }
 

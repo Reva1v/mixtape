@@ -101,6 +101,12 @@ pub struct QueueView {
     #[serde(default)]
     #[ts(optional)]
     pub mix_seed_count: Option<u32>,
+    /// The track an autoplay mix was started from (the queue's last track when it ran out):
+    /// set while a mix runs in a queue that is not a mix itself, for the «Up next: mix from …»
+    /// divider. Absent otherwise (spec 013).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub autoplay_seed: Option<mixtape_core::TrackId>,
 }
 
 #[cfg(test)]

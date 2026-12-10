@@ -1078,3 +1078,287 @@ async fn a_selection_of_seven_runs_from_prepare_seeds_to_the_report() {
         (5, 7, 0, Outcome::Blend)
     );
 }
+
+// ---------- after_queue (spec 013) ----------
+
+impl Lab {
+    async fn after_queue(
+        &self,
+        fake: &Fake,
+        seed: &TrackId,
+        queued: &[TrackId],
+    ) -> Result<MixPage, BlendError> {
+        after_queue(
+            fake,
+            &self.http,
+            &self.db,
+            &self.covers,
+            seed,
+            queued,
+            &no_map,
+        )
+        .await
+    }
+}
+
+/// A radio page whose tracks are `own`, continuing as `cont`.
+fn page_after(own: &[u32], cont: Option<&str>) -> Plan {
+    Plan::Page(next_page(own, cont))
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_queue_drops_the_queue_and_the_seed_and_keeps_the_rest_in_order() {
+    let lab = lab();
+    lab.seeds(1);
+    let fake = Fake::default().page(1, &[11, 12, 13, 14]);
+    let page = lab
+        .after_queue(&fake, &yt(1), &ids_of(&[1, 11, 12]))
+        .await
+        .unwrap();
+    assert_eq!(page.tracks, ids_of(&[13, 14]));
+    assert_eq!(page.continuation.as_deref(), Some("C1"));
+    assert_eq!(page.playlist_id.as_deref(), Some("RDAMVMvid00000001"));
+    // A lone radio keeps its chips: they switch the mix part later.
+    assert_eq!(page.chips.len(), 2);
+    assert_eq!(fake.calls(), ["radio vid00000001"]);
+    // The tracks went into the library.
+    assert_eq!(lab.stored(&page.tracks), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_queue_keeps_the_seed_out_even_when_the_caller_left_it_off_the_queue_list() {
+    let lab = lab();
+    let fake = Fake::default().page(1, &[11]);
+    let page = lab.after_queue(&fake, &yt(1), &[]).await.unwrap();
+    assert_eq!(
+        page.tracks,
+        ids_of(&[11]),
+        "the radio's own opening row of the seed is dropped"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_queue_drops_the_audio_version_of_a_queued_clip_by_the_map() {
+    let lab = lab();
+    lab.seeds(1);
+    let clip = yt_track(yt(50), "Clip of fifty", "Artist 50", 190);
+    lab.library(&clip);
+    // The radio brings the clip's audio version under id 51 and a fresh song.
+    let fake = Fake::default().with(
+        1,
+        Plan::Page(RadioPage {
+            tracks: vec![yt_track(yt(51), "Whatever", "Other", 90), song(12)],
+            ..radio_of(1, &[])
+        }),
+    );
+    let map = |id: &TrackId| if *id == yt(50) { yt(51) } else { id.clone() };
+    let page = after_queue(
+        &fake,
+        &lab.http,
+        &lab.db,
+        &lab.covers,
+        &yt(1),
+        &[yt(1), yt(50)],
+        &map,
+    )
+    .await
+    .unwrap();
+    assert_eq!(page.tracks, ids_of(&[12]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_queue_drops_an_official_video_twin_of_a_queue_track_but_keeps_a_live_version() {
+    let lab = lab();
+    lab.seeds(1);
+    lab.library(&song(11));
+    let fake = Fake::default().with(
+        1,
+        Plan::Page(RadioPage {
+            tracks: vec![
+                yt_track(yt(60), "Song number 11 (Official Video)", "Artist 11", 207),
+                yt_track(yt(61), "Song number 11 (Live)", "Artist 11", 207),
+                song(12),
+            ],
+            ..radio_of(1, &[])
+        }),
+    );
+    let page = lab
+        .after_queue(&fake, &yt(1), &ids_of(&[1, 11]))
+        .await
+        .unwrap();
+    assert_eq!(page.tracks, ids_of(&[61, 12]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_queue_reads_the_next_page_when_the_first_is_all_queue_tracks() {
+    let lab = lab();
+    lab.seeds(1);
+    let fake = Fake::default()
+        .page(1, &[11, 12])
+        .after("C1", page_after(&[13, 14], Some("C1b")));
+    let page = lab
+        .after_queue(&fake, &yt(1), &ids_of(&[1, 11, 12]))
+        .await
+        .unwrap();
+    assert_eq!(page.tracks, ids_of(&[13, 14]));
+    // The cursor moved on to the page that was used, and the first page's chips stay.
+    assert_eq!(page.continuation.as_deref(), Some("C1b"));
+    assert_eq!(page.playlist_id.as_deref(), Some("RDnext"));
+    assert_eq!(page.chips.len(), 2);
+    assert_eq!(fake.calls(), ["radio vid00000001", "more C1"]);
+    assert_eq!(lab.stored(&page.tracks), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_queue_uses_the_third_page_and_stops_there() {
+    let lab = lab();
+    lab.seeds(1);
+    let fake = Fake::default()
+        .page(1, &[11])
+        .after("C1", page_after(&[12], Some("C1b")))
+        .after("C1b", page_after(&[15], Some("C1c")))
+        .after("C1c", page_after(&[16], Some("C1d")));
+    let page = lab
+        .after_queue(&fake, &yt(1), &ids_of(&[1, 11, 12]))
+        .await
+        .unwrap();
+    assert_eq!(page.tracks, ids_of(&[15]));
+    assert_eq!(fake.calls().len(), 3, "never a fourth read");
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_queue_with_three_pages_of_queue_tracks_is_no_radio_after_exactly_three_calls() {
+    let lab = lab();
+    lab.seeds(1);
+    let fake = Fake::default()
+        .page(1, &[11])
+        .after("C1", page_after(&[12], Some("C1b")))
+        .after("C1b", page_after(&[13], Some("C1c")))
+        .after("C1c", page_after(&[14], Some("C1d")));
+    let err = lab
+        .after_queue(&fake, &yt(1), &ids_of(&[1, 11, 12, 13, 14]))
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, BlendErrorKind::NoRadio);
+    assert_eq!(
+        fake.calls(),
+        ["radio vid00000001", "more C1", "more C1b"],
+        "the first page and two more, not the fourth"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_queue_stops_reading_when_the_radio_has_no_continuation() {
+    let lab = lab();
+    lab.seeds(1);
+    let fake = Fake::default()
+        .page(1, &[11])
+        .after("C1", page_after(&[12], None));
+    let err = lab
+        .after_queue(&fake, &yt(1), &ids_of(&[1, 11, 12]))
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, BlendErrorKind::NoRadio);
+    assert_eq!(fake.calls(), ["radio vid00000001", "more C1"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_queue_with_an_empty_first_page_and_no_continuation_is_no_radio_after_one_call() {
+    let lab = lab();
+    lab.seeds(1);
+    let empty = RadioPage {
+        tracks: Vec::new(),
+        chips: Vec::new(),
+        continuation: None,
+        playlist_id: None,
+    };
+    let fake = Fake::default().with(1, Plan::Page(empty));
+    let err = lab
+        .after_queue(&fake, &yt(1), &ids_of(&[1]))
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, BlendErrorKind::NoRadio);
+    assert_eq!(fake.calls().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_queue_with_a_first_page_of_queue_tracks_and_no_continuation_asks_once() {
+    let lab = lab();
+    lab.seeds(1);
+    let only = RadioPage {
+        continuation: None,
+        ..radio_of(1, &[11])
+    };
+    let fake = Fake::default().with(1, Plan::Page(only));
+    let err = lab
+        .after_queue(&fake, &yt(1), &ids_of(&[1, 11]))
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, BlendErrorKind::NoRadio);
+    assert_eq!(fake.calls().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_queue_reads_nothing_more_when_the_first_page_has_new_tracks() {
+    let lab = lab();
+    lab.seeds(1);
+    let fake = Fake::default().page(1, &[11, 12]);
+    lab.after_queue(&fake, &yt(1), &ids_of(&[1, 11]))
+        .await
+        .unwrap();
+    assert_eq!(fake.calls().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_queue_maps_a_missing_connection_to_offline_and_a_refused_sign_in_to_auth() {
+    let lab = lab();
+    lab.seeds(1);
+    let net = Fake::default().with(1, Plan::Net);
+    let e = lab
+        .after_queue(&net, &yt(1), &ids_of(&[1]))
+        .await
+        .unwrap_err();
+    assert_eq!(e.kind, BlendErrorKind::Offline);
+    let auth = Fake::default().with(1, Plan::Auth);
+    let e = lab
+        .after_queue(&auth, &yt(1), &ids_of(&[1]))
+        .await
+        .unwrap_err();
+    assert_eq!(e.kind, BlendErrorKind::Auth);
+    let none = Fake::default().with(1, Plan::Unavailable);
+    let e = lab
+        .after_queue(&none, &yt(1), &ids_of(&[1]))
+        .await
+        .unwrap_err();
+    assert_eq!(e.kind, BlendErrorKind::NoRadio);
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_queue_maps_a_failure_on_a_later_page_like_one_on_the_first() {
+    let lab = lab();
+    lab.seeds(1);
+    let queued = ids_of(&[1, 11]);
+    let net = Fake::default().page(1, &[11]).after("C1", Plan::Net);
+    let e = lab.after_queue(&net, &yt(1), &queued).await.unwrap_err();
+    assert_eq!(e.kind, BlendErrorKind::Offline);
+    let auth = Fake::default().page(1, &[11]).after("C1", Plan::Auth);
+    let e = lab.after_queue(&auth, &yt(1), &queued).await.unwrap_err();
+    assert_eq!(e.kind, BlendErrorKind::Auth);
+    let gone = Fake::default()
+        .page(1, &[11])
+        .after("C1", Plan::Unavailable);
+    let e = lab.after_queue(&gone, &yt(1), &queued).await.unwrap_err();
+    assert_eq!(e.kind, BlendErrorKind::NoRadio);
+}
+
+/// The shells spawn the fetch on the async runtime (011 plan D12): the future must be `Send`.
+#[tokio::test(start_paused = true)]
+async fn the_after_queue_future_is_send() {
+    fn is_send<T: Send>(_: &T) {}
+    let lab = lab();
+    let fake = Fake::default();
+    let seed = yt(1);
+    let fut = after_queue(&fake, &lab.http, &lab.db, &lab.covers, &seed, &[], &no_map);
+    is_send(&fut);
+    drop(fut);
+}

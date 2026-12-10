@@ -2,6 +2,7 @@
 //! UI shows, keeps the next track lined up for gapless playback and remembers where the
 //! user stopped.
 
+use crate::autoplay::{Autoplay, AutoplayRequest, Facts, Phase};
 use crate::listen::{Listen, Listens};
 use crate::mix::{MixPage, MixSession, MorePage, MoreRequest};
 use crate::prefetch::{self, StreamProvider};
@@ -30,6 +31,10 @@ pub enum PlayerEvent {
     /// A preview ([`Player::preview`]) reached its end: the fragment's `until`, or the track's
     /// own end. Once per play; hosts drop one whose `generation` is not the latest.
     PreviewEnded { track_id: TrackId, generation: u64 },
+    /// The queue is about to run out: the shell fetches a radio from `seed` and hands the page
+    /// to [`Player::autoplay_accept`] (or tells [`Player::autoplay_failed`]). Once per queue,
+    /// plus at most one retry ([`Player::autoplay_retry`]); spec 013.
+    AutoplayDue(AutoplayRequest),
 }
 
 /// What [`Player::end_preview`] does with the state that was set aside.
@@ -218,6 +223,8 @@ struct Inner {
     /// Crossfade for automatic transitions, ms; 0 = gapless.
     crossfade_ms: u32,
     mix: Option<MixSession>,
+    /// What follows a finite queue when it ends; see [`crate::autoplay`].
+    autoplay: Autoplay,
     /// Bumped on every load, so a stream that resolves late does not replace a newer track.
     load_seq: u64,
     /// A streamed track restored paused at startup: loaded on the first play, so launching
@@ -282,6 +289,17 @@ impl Inner {
 
     fn live_state(&self) -> PlaybackState {
         PlaybackState { position_ms: self.live_position(), ..self.state.clone() }
+    }
+
+    /// What the autoplay decision reads.
+    fn autoplay_facts(&self) -> Facts {
+        Facts {
+            is_mix: matches!(self.queue.context(), QueueContext::Mix(_)) || self.mix.is_some(),
+            repeat: self.queue.repeat(),
+            active: is_active(self.state.status),
+            remaining: self.queue.remaining(),
+            last: self.queue.items().last().map(|i| i.track_id.clone()),
+        }
     }
 
     /// The queue, mix, volume and position as they are now.
@@ -353,6 +371,7 @@ impl Player {
                 last_prefetch: None,
                 crossfade_ms: 0,
                 mix,
+                autoplay: Autoplay::default(),
                 load_seq: 0,
                 deferred: None,
                 next_request: None,
@@ -510,6 +529,8 @@ impl Player {
         let (seq, was_playing) = {
             let mut inner = self.lock();
             let was_playing = matches!(inner.state.status, Status::Playing | Status::Buffering | Status::Loading);
+            // Another track is taken up: whatever the end of the queue waited for is moot.
+            inner.autoplay.clear_waiting();
             inner.load_seq += 1;
             inner.deferred = None;
             inner.next_request = None;
@@ -663,10 +684,43 @@ impl Player {
                 return;
             }
             if self.lock().queue.advance(false).is_none() {
-                break;
+                // The last item cannot play and nothing follows it.
+                self.queue_ran_out(false);
+                return;
             }
         }
         self.stop_idle();
+    }
+
+    /// The queue has nothing left to play (the last track ended, or could not be played).
+    /// While autoplay's radio is still on its way the player waits for it in `Loading` instead
+    /// of going `Idle`: the phone's foreground service stops on `Idle`, and with the screen off
+    /// it would not be there when the page lands. Otherwise it ends as it always did.
+    /// `natural`: the last track played to its end (the engine is already silent).
+    fn queue_ran_out(&self, natural: bool) {
+        let waiting = {
+            let mut inner = self.lock();
+            inner.preview.is_none() && inner.autoplay.ran_out()
+        };
+        if waiting {
+            if !natural {
+                self.engine.stop();
+            }
+            let mut inner = self.lock();
+            inner.set_status(Status::Loading);
+            self.emit_state(&mut inner);
+            drop(inner);
+            self.save_snapshot(false);
+        } else if natural {
+            let mut inner = self.lock();
+            inner.set_status(Status::Idle);
+            inner.set_position(0);
+            self.emit_state(&mut inner);
+            drop(inner);
+            self.save_snapshot(true);
+        } else {
+            self.stop_idle();
+        }
     }
 
     fn stop_idle(&self) {
@@ -689,6 +743,7 @@ impl Player {
             inner.queue.set(ids, start, context);
             inner.skips = 0;
             inner.mix = None;
+            inner.autoplay.reset();
             inner.queue_dirty = true;
         }
         (self.sink)(PlayerEvent::QueueChanged);
@@ -717,6 +772,7 @@ impl Player {
             inner.queue.set(tracks, 0, QueueContext::Mix(seed));
             inner.skips = 0;
             inner.mix = Some(session);
+            inner.autoplay.reset();
             inner.queue_dirty = true;
             keep
         };
@@ -772,6 +828,7 @@ impl Player {
             }
             inner.skips = 0;
             inner.mix = Some(session);
+            inner.autoplay.reset();
             inner.queue_dirty = true;
             at.is_some()
         };
@@ -816,7 +873,7 @@ impl Player {
             None => return,
         };
         if !added.is_empty() {
-            self.edit_queue(|q| q.append_mix(added));
+            self.edit_with(false, |q| q.append_mix(added));
         }
     }
 
@@ -847,13 +904,142 @@ impl Player {
         let added = {
             let mut inner = self.lock();
             let cur = inner.queue.current_index().unwrap_or(0);
-            let kept: Vec<TrackId> = inner.queue.items().iter().take(cur + 1).map(|i| i.track_id.clone()).collect();
+            // Everything `replace_upcoming_mix` keeps stays out of the chip's page: the played
+            // items and the current one, and also the user's and the album's items ahead.
+            let kept: Vec<TrackId> = inner
+                .queue
+                .items()
+                .iter()
+                .enumerate()
+                .filter(|(i, item)| *i <= cur || item.origin != Origin::Mix)
+                .map(|(_, item)| item.track_id.clone())
+                .collect();
             match inner.mix.as_mut() {
                 Some(mix) if mix.generation() == generation => mix.accept_chip(generation, &kept, page),
                 _ => return,
             }
         };
-        self.edit_queue(|q| q.replace_upcoming_mix(added));
+        self.edit_with(false, |q| q.replace_upcoming_mix(added));
+    }
+
+    // ---------- autoplay (spec 013) ----------
+
+    /// Takes the page of an [`PlayerEvent::AutoplayDue`] request: its tracks (minus every id the
+    /// queue already holds) go after the queue as `Origin::Mix` items and a one-seed mix session
+    /// feeds them from then on; the queue's context stays as it was. A page for an older queue
+    /// (or one that was dismissed) is dropped. A page with nothing new is a failure: the queue
+    /// ends as it would have. When the queue had already run out and the player waited for this
+    /// page, the first new track starts now (loaded paused if the owner paused meanwhile).
+    pub fn autoplay_accept(&self, generation: u64, page: MixPage) {
+        enum Then {
+            Nothing,
+            Idle,
+            Play,
+            LoadPaused,
+        }
+        let then = {
+            let mut inner = self.lock();
+            let Some(seed) = inner.autoplay.seed().filter(|_| inner.autoplay.accepts(generation)).cloned() else {
+                return;
+            };
+            let queued: Vec<TrackId> = inner.queue.items().iter().map(|i| i.track_id.clone()).collect();
+            let (session, tracks) = MixSession::continue_from(seed, page, &queued);
+            if tracks.is_empty() {
+                inner.autoplay.failed(generation, false);
+                if inner.autoplay.take_waiting() && inner.state.status == Status::Loading {
+                    Then::Idle
+                } else {
+                    Then::Nothing
+                }
+            } else {
+                inner.mix = Some(session);
+                inner.autoplay.appended();
+                let waiting = inner.autoplay.take_waiting();
+                let status = inner.state.status;
+                if waiting && matches!(status, Status::Loading | Status::Paused) {
+                    // The queue ran out: append and move on in one step, so nothing lines up
+                    // a successor for a track that has already ended.
+                    inner.queue.append_mix(tracks);
+                    inner.queue.advance(false);
+                    inner.queue_dirty = true;
+                    if status == Status::Loading { Then::Play } else { Then::LoadPaused }
+                } else {
+                    drop(inner);
+                    self.edit_with(false, |q| q.append_mix(tracks));
+                    return;
+                }
+            }
+        };
+        match then {
+            Then::Nothing => {}
+            Then::Idle => self.stop_idle(),
+            Then::Play => {
+                (self.sink)(PlayerEvent::QueueChanged);
+                self.start_current(0);
+            }
+            Then::LoadPaused => {
+                (self.sink)(PlayerEvent::QueueChanged);
+                let id = self.lock().queue.current().map(|i| i.track_id.clone());
+                if let Some(id) = id {
+                    self.load_track(&id, 0, false);
+                    self.refresh_next();
+                }
+                self.save_snapshot(false);
+            }
+        }
+    }
+
+    /// The fetch for `generation` gave nothing. `network`: the connection was down, so one retry
+    /// is allowed when it comes back ([`Player::autoplay_retry`]). Never an error to show: the
+    /// queue just ends as it would have, now at once if the player was waiting at its end.
+    pub fn autoplay_failed(&self, generation: u64, network: bool) {
+        let idle = {
+            let mut inner = self.lock();
+            if !inner.autoplay.failed(generation, network) {
+                return;
+            }
+            inner.autoplay.take_waiting() && inner.state.status == Status::Loading
+        };
+        if idle {
+            self.stop_idle();
+        }
+    }
+
+    /// The network is back: asks for autoplay's radio again if it failed for lack of it and is
+    /// still wanted (once per queue).
+    pub fn autoplay_retry(&self) {
+        let request = {
+            let mut inner = self.lock();
+            if inner.preview.is_some() {
+                return;
+            }
+            let facts = inner.autoplay_facts();
+            inner.autoplay.retry(&facts)
+        };
+        if let Some(request) = request {
+            (self.sink)(PlayerEvent::AutoplayDue(request));
+        }
+    }
+
+    /// The owner cleared the queue: no autoplay for it, and a page still on its way is dropped.
+    /// Does nothing while a mix item plays (the queue is a mix then, «Clear» keeps it feeding).
+    pub fn autoplay_dismiss(&self) {
+        let idle = {
+            let mut inner = self.lock();
+            if inner.queue.current().is_some_and(|i| i.origin == Origin::Mix) {
+                return;
+            }
+            if inner.autoplay.phase() == &Phase::Active {
+                inner.mix = None;
+            }
+            // Waiting at the end for a page that will now be dropped: nothing more is coming.
+            let waiting = inner.autoplay.take_waiting() && inner.state.status == Status::Loading;
+            inner.autoplay.dismiss();
+            waiting
+        };
+        if idle {
+            self.stop_idle();
+        }
     }
 
     pub fn toggle(&self) {
@@ -872,6 +1058,8 @@ impl Player {
         let deferred = self.lock().deferred.take();
         if let Some((id, at)) = deferred {
             self.load_track(&id, at, true);
+            // A restored queue that waited paused on its last tracks is listened to now.
+            self.check_autoplay();
             return;
         }
         self.engine.play();
@@ -888,6 +1076,8 @@ impl Player {
             inner.set_status(Status::Playing);
             self.emit_state(&mut inner);
         }
+        drop(inner);
+        self.check_autoplay();
     }
 
     pub fn pause(&self) {
@@ -965,6 +1155,8 @@ impl Player {
         drop(inner);
         self.refresh_next();
         self.save_snapshot(false);
+        // Repeat switched off on the last tracks makes autoplay due at once.
+        self.check_autoplay();
     }
 
     pub fn set_shuffle(&self, on: bool) {
@@ -977,15 +1169,58 @@ impl Player {
         (self.sink)(PlayerEvent::QueueChanged);
         self.refresh_next();
         self.save_snapshot(false);
+        // Shuffle moves the last track, and so the seed.
+        self.check_autoplay();
+    }
+
+    /// Switches autoplay on or off (the «Автопродолжение» setting). Off by default in the
+    /// core: a host that never turns it on sees no change. Turning it on near the end of a
+    /// queue asks for the radio at once.
+    pub fn set_autoplay(&self, on: bool) {
+        self.lock().autoplay.set_enabled(on);
+        self.check_autoplay();
+    }
+
+    /// Asks the shell for autoplay's radio when it is due; once per queue (the phase is the
+    /// guard). Never during a preview: the queue is set aside then and nobody listens to it.
+    fn check_autoplay(&self) {
+        let request = {
+            let mut inner = self.lock();
+            if inner.preview.is_some() {
+                return;
+            }
+            let facts = inner.autoplay_facts();
+            inner.autoplay.begin(&facts)
+        };
+        if let Some(request) = request {
+            (self.sink)(PlayerEvent::AutoplayDue(request));
+        }
     }
 
     /// Runs a queue edit, then re-lines up the gapless successor.
     pub fn edit_queue<R>(&self, f: impl FnOnce(&mut Queue) -> R) -> R {
+        self.edit_with(true, f)
+    }
+
+    /// [`Player::edit_queue`]; `by_owner` says the edit is the owner's, not a mix feeding the
+    /// queue (a chip page that turned out empty must not dismiss autoplay).
+    fn edit_with<R>(&self, by_owner: bool, f: impl FnOnce(&mut Queue) -> R) -> R {
         let (r, before, after, playing) = {
             let mut inner = self.lock();
             let before = inner.queue.current().map(|i| i.uid);
             let r = f(&mut inner.queue);
             inner.queue_dirty = true;
+            // The owner took the whole mix part out while an album track plays: no autoplay
+            // for this queue, and the session stops feeding (`top_up` would refill it).
+            if by_owner
+                && inner.autoplay.phase() == &Phase::Active
+                && !matches!(inner.queue.context(), QueueContext::Mix(_))
+                && inner.queue.current().is_some_and(|i| i.origin != Origin::Mix)
+                && inner.queue.mix_items_ahead() == 0
+            {
+                inner.mix = None;
+                inner.autoplay.dismiss();
+            }
             let after = inner.queue.current().map(|i| (i.uid, i.track_id.clone()));
             (r, before, after, matches!(inner.state.status, Status::Playing | Status::Buffering | Status::Loading))
         };
@@ -1011,6 +1246,7 @@ impl Player {
             _ => self.refresh_next(),
         }
         self.save_snapshot(false);
+        self.check_autoplay();
         r
     }
 
@@ -1050,6 +1286,11 @@ impl Player {
             chips: inner.mix.as_ref().map(MixSession::chips),
             mix_source: inner.mix.as_ref().and_then(|m| m.source().map(str::to_owned)),
             mix_seed_count: inner.mix.as_ref().map(|m| m.seeds().len() as u32),
+            autoplay_seed: inner
+                .mix
+                .as_ref()
+                .filter(|_| !matches!(inner.queue.context(), QueueContext::Mix(_)))
+                .map(|m| m.seed.clone()),
         }
     }
 
@@ -1149,6 +1390,7 @@ impl Player {
                     let mut inner = self.lock();
                     inner.skips = 0;
                     inner.failed_next = None;
+                    inner.autoplay.clear_waiting();
                     // `load` clears `pending_next`, so a match here can only be the
                     // gapless successor (including the same track under repeat-one).
                     let gapless = inner.pending_next.as_ref() == Some(&id);
@@ -1178,6 +1420,7 @@ impl Player {
                 }
                 self.refresh_next();
                 self.save_snapshot(false);
+                self.check_autoplay();
             }
             EngineEvent::Position { id, ms } => {
                 if self.preview_position(&id, ms) {
@@ -1212,7 +1455,7 @@ impl Player {
                     self.preview_track_ended(&id, completed);
                     return;
                 }
-                let (full, last, stalled, stop_on_next, listened) = {
+                let (full, last, stalled, stop_on_next, listened, slept) = {
                     let mut inner = self.lock();
                     let listened = inner.listens.end(id.as_str(), Some(played_ms));
                     let dur = inner.state.duration_ms.max(1);
@@ -1228,7 +1471,7 @@ impl Player {
                     }
                     // The successor was still resolving when this track ran out.
                     let stalled = !stop && completed && current && inner.pending_next.is_none() && ahead;
-                    (full, last, stalled, stop && ahead, listened)
+                    (full, last, stalled, stop && ahead, listened, stop)
                 };
                 self.count_play(&id, full);
                 self.log_listens(listened.into_iter().collect());
@@ -1240,13 +1483,16 @@ impl Player {
                     (self.sink)(PlayerEvent::QueueChanged);
                     self.start_current(0);
                 }
-                if last {
+                if last && slept {
+                    // «Until end of track» on the last track: it stops here, no autoplay.
                     let mut inner = self.lock();
                     inner.set_status(Status::Idle);
                     inner.set_position(0);
                     self.emit_state(&mut inner);
                     drop(inner);
                     self.save_snapshot(true);
+                } else if last {
+                    self.queue_ran_out(true);
                 }
             }
             EngineEvent::Error { id, message } => {
@@ -1281,14 +1527,22 @@ impl Player {
                     "Помилка відтворення: {message}",
                     "Ошибка воспроизведения: {message}",
                 )));
-                let skip = {
+                // `ran_out`: nothing follows the failed track (not: too many failures in a row).
+                let (skip, ran_out) = {
                     let mut inner = self.lock();
                     inner.skips += 1;
-                    inner.skips <= MAX_SKIPS && inner.queue.advance(false).is_some()
+                    if inner.skips > MAX_SKIPS {
+                        (false, false)
+                    } else {
+                        let moved = inner.queue.advance(false).is_some();
+                        (moved, !moved)
+                    }
                 };
                 if skip {
                     (self.sink)(PlayerEvent::QueueChanged);
                     self.start_current(0);
+                } else if ran_out {
+                    self.queue_ran_out(false);
                 } else {
                     self.stop_idle();
                 }
@@ -1563,6 +1817,7 @@ impl Player {
             inner.preview = None;
             inner.queue = queue;
             inner.mix = mix;
+            inner.autoplay.reset();
             inner.skips = 0;
             inner.queue_dirty = true;
             inner.position_dirty = true;
@@ -2898,4 +3153,6 @@ mod tests {
         assert_eq!(player.queue_view().current, Some(1), "the queue did not skip ahead");
         assert_eq!(player.state().status, Status::Paused);
     }
+
+    include!("player_autoplay_tests.rs");
 }

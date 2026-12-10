@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// newer one, even though each new session starts over.
 static GENERATIONS: AtomicU64 = AtomicU64::new(0);
 
-fn next_generation() -> u64 {
+pub(crate) fn next_generation() -> u64 {
     GENERATIONS.fetch_add(1, Ordering::SeqCst) + 1
 }
 
@@ -133,6 +133,19 @@ impl MixSession {
         source: Option<String>,
     ) -> Option<(Self, Vec<TrackId>)> {
         (!seeds.is_empty()).then(|| Self::begin(seeds, page, source))
+    }
+
+    /// A radio that continues a queue that is not a mix (autoplay, spec 013): `seed` is the
+    /// queue's last track, `queued` every track the queue already holds. Neither comes back,
+    /// now or in a later page; the rest of `page` is returned in its order, empty when the page
+    /// holds nothing new.
+    pub fn continue_from(seed: TrackId, page: MixPage, queued: &[TrackId]) -> (Self, Vec<TrackId>) {
+        let (mut s, mut tracks) = Self::begin(vec![seed], page, None);
+        // `begin` queues the seed first; it is already in the queue.
+        tracks.remove(0);
+        s.seen.extend(queued.iter().cloned());
+        tracks.retain(|t| !queued.contains(t));
+        (s, tracks)
     }
 
     /// `lead` is what goes to the queue before the page: the seed, or all seeds of a blend.
@@ -811,5 +824,59 @@ mod tests {
             kept.begin_more(0).is_some(),
             "a copy for another device is not loading"
         );
+    }
+
+    // ----- continue_from (autoplay, spec 013) -----
+
+    #[test]
+    fn continue_from_skips_queued_ids_and_the_seed_and_keeps_the_page_order() {
+        let (s, tracks) = MixSession::continue_from(
+            tid("a5"),
+            page(&["x1", "a1", "a5", "x2", "a3", "x3"], Some("c1")),
+            &ids(&["a1", "a2", "a3", "a4", "a5"]),
+        );
+        assert_eq!(tracks, ids(&["x1", "x2", "x3"]));
+        assert_eq!(s.seed, tid("a5"));
+        assert_eq!(s.seeds(), ids(&["a5"]));
+        assert!(!s.is_blend());
+        assert!(s.can_continue());
+        assert_eq!(s.chips().len(), 2, "a one-radio session keeps the chips");
+    }
+
+    #[test]
+    fn continue_from_with_a_page_of_only_queued_tracks_gives_nothing() {
+        let (_, tracks) =
+            MixSession::continue_from(tid("a2"), page(&["a1", "a2"], None), &ids(&["a1", "a2"]));
+        assert!(tracks.is_empty());
+        let (_, tracks) = MixSession::continue_from(tid("a2"), page(&[], None), &ids(&["a2"]));
+        assert!(tracks.is_empty());
+    }
+
+    #[test]
+    fn continue_from_skips_the_seed_even_when_the_caller_forgot_it_in_queued() {
+        let (_, tracks) =
+            MixSession::continue_from(tid("a2"), page(&["a2", "x1"], None), &ids(&["a1"]));
+        assert_eq!(tracks, ids(&["x1"]));
+    }
+
+    #[test]
+    fn a_later_page_of_a_continued_session_still_skips_the_queue() {
+        let (mut s, first) =
+            MixSession::continue_from(tid("a2"), page(&["x1"], Some("c1")), &ids(&["a1", "a2"]));
+        assert_eq!(first, ids(&["x1"]));
+        let req = s.begin_more(0).expect("the radio continues");
+        let got = s.accept_more(
+            req.generation,
+            more(&["a1", "x2", "a2", "x1", "x3"], vec![update(0, Some("c2"))]),
+        );
+        assert_eq!(got, ids(&["x2", "x3"]));
+    }
+
+    #[test]
+    fn continue_from_makes_its_own_generation_and_has_no_source() {
+        let (a, _) = MixSession::continue_from(tid("a"), page(&[], None), &[]);
+        let (b, _) = MixSession::continue_from(tid("a"), page(&[], None), &[]);
+        assert_ne!(a.generation(), b.generation());
+        assert_eq!(a.source(), None);
     }
 }
