@@ -74,10 +74,12 @@ pub fn is_allowed(url: &str) -> bool {
 }
 
 /// Hosts that serve more than images, allowed only under their image paths: the generated
-/// art of YouTube Music mixes and the stock art of «Liked music».
-const IMAGE_PATHS: [(&str, &str); 2] = [
+/// art of YouTube Music mixes, the stock art of «Liked music» and the covers of Recap playlists
+/// (`/music/listening_review/YEARLY_REVIEW_2026_544x544.png`).
+const IMAGE_PATHS: [(&str, &str); 3] = [
     ("music.youtube.com", "/image/"),
     ("www.gstatic.com", "/youtube/media/ytm/images/"),
+    ("www.gstatic.com", "/music/listening_review/"),
 ];
 
 fn shape(url: &str) -> Shape<'_> {
@@ -324,6 +326,7 @@ mod tests {
             "https://f4.bcbits.com/img/a1270682128_5.jpg",
             "https://music.youtube.com/image/mixart?r=ENEBFAE",
             "https://www.gstatic.com/youtube/media/ytm/images/pbg/liked-music-@576.png",
+            "https://www.gstatic.com/music/listening_review/YEARLY_REVIEW_2026_544x544.png",
         ] {
             assert_eq!(hi_res(url), url);
             assert_eq!(candidates(url), [url]);
@@ -345,6 +348,8 @@ mod tests {
             "https://127.0.0.1/a.jpg",
             "https://music.youtube.com/watch?v=dQw4w9WgXcQ",
             "https://www.gstatic.com/other/a.png",
+            "https://www.gstatic.com/musicx/listening_review/a.png",
+            "https://gstatic.com/music/listening_review/a.png",
         ] {
             assert!(candidates(url).is_empty(), "{url}");
             assert!(small_candidates(url).is_empty(), "{url}");
