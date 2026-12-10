@@ -6,6 +6,8 @@ pub mod cache_lru;
 pub mod conn;
 pub mod covers;
 pub mod db;
+pub mod discover;
+pub mod discover_store;
 pub mod integrity;
 pub mod jobs;
 pub mod likes;
