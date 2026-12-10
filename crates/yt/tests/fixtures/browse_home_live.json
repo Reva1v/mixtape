@@ -1,0 +1,250 @@
+{
+ "contents": {
+  "singleColumnBrowseResultsRenderer": {
+   "tabs": [
+    {
+     "tabRenderer": {
+      "content": {
+       "sectionListRenderer": {
+        "contents": [
+         {
+          "musicCarouselShelfRenderer": {
+           "contents": [
+            {
+             "musicTwoRowItemRenderer": {
+              "navigationEndpoint": {
+               "watchEndpoint": {
+                "playlistId": "RDAMVMv0000000001",
+                "videoId": "v0000000001",
+                "watchEndpointMusicSupportedConfigs": {
+                 "watchEndpointMusicConfig": {
+                  "musicVideoType": "MUSIC_VIDEO_TYPE_ATV"
+                 }
+                }
+               }
+              },
+              "subtitle": {
+               "runs": [
+                {
+                 "text": "Композиция"
+                },
+                {
+                 "text": " • "
+                },
+                {
+                 "navigationEndpoint": {
+                  "browseEndpoint": {
+                   "browseEndpointContextSupportedConfigs": {
+                    "browseEndpointContextMusicConfig": {
+                     "pageType": "MUSIC_PAGE_TYPE_ARTIST"
+                    }
+                   },
+                   "browseId": "UCsyn00001"
+                  }
+                 },
+                 "text": "Artist 1"
+                }
+               ]
+              },
+              "thumbnailRenderer": {
+               "musicThumbnailRenderer": {
+                "thumbnail": {
+                 "thumbnails": [
+                  {
+                   "height": 226,
+                   "url": "https://lh3.googleusercontent.com/synthetic=w120-h120",
+                   "width": 226
+                  },
+                  {
+                   "height": 544,
+                   "url": "https://lh3.googleusercontent.com/synthetic=w120-h120",
+                   "width": 544
+                  }
+                 ]
+                }
+               }
+              },
+              "title": {
+               "runs": [
+                {
+                 "text": "Title 1"
+                }
+               ]
+              }
+             }
+            },
+            {
+             "musicTwoRowItemRenderer": {
+              "navigationEndpoint": {
+               "watchEndpoint": {
+                "videoId": "rFZHOHl-L8A",
+                "watchEndpointMusicSupportedConfigs": {
+                 "watchEndpointMusicConfig": {
+                  "musicVideoType": "MUSIC_VIDEO_TYPE_ATV"
+                 }
+                }
+               }
+              },
+              "subtitle": {
+               "runs": [
+                {
+                 "text": "Lofi Girl"
+                },
+                {
+                 "text": " • "
+                },
+                {
+                 "text": "LIVE"
+                }
+               ]
+              },
+              "thumbnailRenderer": {
+               "musicThumbnailRenderer": {
+                "thumbnail": {
+                 "thumbnails": [
+                  {
+                   "height": 226,
+                   "url": "https://lh3.googleusercontent.com/synthetic=w120-h120",
+                   "width": 226
+                  },
+                  {
+                   "height": 544,
+                   "url": "https://lh3.googleusercontent.com/synthetic=w120-h120",
+                   "width": 544
+                  }
+                 ]
+                }
+               }
+              },
+              "title": {
+               "runs": [
+                {
+                 "text": "lofi hip hop radio - beats to relax/study to",
+                 "navigationEndpoint": {
+                  "watchEndpoint": {
+                   "videoId": "rFZHOHl-L8A",
+                   "watchEndpointMusicSupportedConfigs": {
+                    "watchEndpointMusicConfig": {
+                     "musicVideoType": "MUSIC_VIDEO_TYPE_ATV"
+                    }
+                   }
+                  }
+                 }
+                }
+               ]
+              },
+              "subtitleBadges": [
+               {
+                "liveBadgeRenderer": {
+                 "label": {
+                  "runs": [
+                   {
+                    "text": "Live"
+                   }
+                  ]
+                 },
+                 "accessibility": {
+                  "accessibilityData": {
+                   "label": "Live"
+                  }
+                 },
+                 "watchPageVisibility": "BADGE_WATCH_PAGE_VISIBILITY_HIDE"
+                }
+               }
+              ]
+             }
+            },
+            {
+             "musicTwoRowItemRenderer": {
+              "navigationEndpoint": {
+               "watchEndpoint": {
+                "playlistId": "RDAMVMv0000000003",
+                "videoId": "v0000000003",
+                "watchEndpointMusicSupportedConfigs": {
+                 "watchEndpointMusicConfig": {
+                  "musicVideoType": "MUSIC_VIDEO_TYPE_ATV"
+                 }
+                }
+               }
+              },
+              "subtitle": {
+               "runs": [
+                {
+                 "text": "Композиция"
+                },
+                {
+                 "text": " • "
+                },
+                {
+                 "navigationEndpoint": {
+                  "browseEndpoint": {
+                   "browseEndpointContextSupportedConfigs": {
+                    "browseEndpointContextMusicConfig": {
+                     "pageType": "MUSIC_PAGE_TYPE_ARTIST"
+                    }
+                   },
+                   "browseId": "UCsyn00003"
+                  }
+                 },
+                 "text": "Artist 3"
+                }
+               ]
+              },
+              "thumbnailRenderer": {
+               "musicThumbnailRenderer": {
+                "thumbnail": {
+                 "thumbnails": [
+                  {
+                   "height": 226,
+                   "url": "https://lh3.googleusercontent.com/synthetic=w120-h120",
+                   "width": 226
+                  },
+                  {
+                   "height": 544,
+                   "url": "https://lh3.googleusercontent.com/synthetic=w120-h120",
+                   "width": 544
+                  }
+                 ]
+                }
+               }
+              },
+              "title": {
+               "runs": [
+                {
+                 "text": "Title 3"
+                }
+               ]
+              }
+             }
+            }
+           ],
+           "header": {
+            "musicCarouselShelfBasicHeaderRenderer": {
+             "headerStyle": "MUSIC_CAROUSEL_SHELF_BASIC_HEADER_STYLE_DEFAULT",
+             "title": {
+              "runs": [
+               {
+                "navigationEndpoint": {
+                 "browseEndpoint": {
+                  "browseId": "FEmusic_listen_again"
+                 }
+                },
+                "text": "Shelf 1"
+               }
+              ]
+             }
+            }
+           },
+           "itemSize": "COLLECTION_STYLE_ITEM_SIZE_MEDIUM",
+           "shelfId": "shelf-1"
+          }
+         }
+        ]
+       }
+      }
+     }
+    }
+   ]
+  }
+ }
+}
