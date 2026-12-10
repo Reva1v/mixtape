@@ -243,6 +243,8 @@ pub trait Deck: Send + Sync {
     fn play(&self);
     fn restore(&self, snapshot: Snapshot, play: bool);
     fn cancel_sleep(&self);
+    /// A fragment of the discovery game plays: the queue is set aside and is not the owner's now.
+    fn previewing(&self) -> bool;
 }
 
 impl Deck for Player {
@@ -263,6 +265,9 @@ impl Deck for Player {
     }
     fn cancel_sleep(&self) {
         Player::cancel_sleep(self);
+    }
+    fn previewing(&self) -> bool {
+        self.is_previewing()
     }
 }
 
@@ -617,6 +622,18 @@ fn no_link_text() -> String {
 /// empty or a transfer is already in flight (`Invalid` with the reason in words). The outcome of
 /// a sent transfer is also the `carry:result` event.
 pub async fn send<E: Env>(env: &Arc<E>) -> CmdResult<CarryResult> {
+    // The game's fragment is not what the owner listens to, and sending would hand over the
+    // queue that was set aside for it. Not starting the engine just to look.
+    if env.deck(false)?.is_some_and(|d| d.previewing()) {
+        return Err(reject(
+            tr(
+                "Unavailable during the game",
+                "Недоступно під час гри",
+                "Недоступно во время игры",
+            )
+            .to_owned(),
+        ));
+    }
     let pair = pairing(&**env).ok_or_else(|| {
         reject(
             tr(
