@@ -20,6 +20,17 @@ fn cid(i: usize) -> TrackId {
     tid(&format!("c{i}"))
 }
 
+#[test]
+fn a_card_uses_the_candidates_cover_and_falls_back_to_the_still() {
+    let mut r = ranked(0, 200_000);
+    assert_eq!(
+        yt_track(&r).thumbnail.as_deref(),
+        Some(format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", cid(0)).as_str())
+    );
+    r.candidate.thumbnail = Some("https://lh3.example/cover.jpg".into());
+    assert_eq!(yt_track(&r).thumbnail.as_deref(), Some("https://lh3.example/cover.jpg"));
+}
+
 fn ranked(i: usize, duration_ms: u64) -> Ranked {
     Ranked {
         candidate: Candidate {
@@ -28,6 +39,7 @@ fn ranked(i: usize, duration_ms: u64) -> Ranked {
             artists: vec![format!("Artist {i}")],
             duration_ms,
             is_video: false,
+            thumbnail: None,
             hits: vec![SourceHit {
                 kind: SourceKind::HomeForYou,
                 rank: 1,
@@ -133,7 +145,7 @@ struct FakeEnv {
     resolved: Mutex<Vec<TrackId>>,
     tasks: Mutex<Vec<Task>>,
     events: Mutex<Vec<Ev>>,
-    mixes: Mutex<Vec<TrackId>>,
+    mixes: Mutex<Vec<Vec<TrackId>>>,
 }
 
 impl FakeEnv {
@@ -271,8 +283,8 @@ impl Env for FakeEnv {
             .cloned()
             .unwrap_or(Ok(200_000))
     }
-    async fn mix(&self, seed: TrackId) -> CmdResult<()> {
-        self.mixes.lock().unwrap().push(seed);
+    async fn mix(&self, seeds: Vec<TrackId>) -> CmdResult<()> {
+        self.mixes.lock().unwrap().push(seeds);
         Ok(())
     }
     fn spawn(&self, task: Task) {
@@ -991,14 +1003,14 @@ async fn playing_the_finds_of_a_round_without_any_is_refused() {
 }
 
 #[tokio::test]
-async fn a_mix_from_the_finds_starts_from_the_first_find() {
+async fn a_mix_from_the_finds_seeds_every_find_in_swipe_order() {
     let (env, _) = FakeEnv::new(30);
     let round = started(&env, 10).await;
     judge(&env, &round.id, &cid(0), Verdict::Skip).unwrap();
     judge(&env, &round.id, &cid(1), Verdict::Find).unwrap();
     judge(&env, &round.id, &cid(2), Verdict::Find).unwrap();
     mix_finds(&env, &round.id).await.unwrap();
-    assert_eq!(*env.mixes.lock().unwrap(), [cid(1)]);
+    assert_eq!(*env.mixes.lock().unwrap(), [vec![cid(1), cid(2)]]);
     assert!(!env.discover.is_active());
 }
 

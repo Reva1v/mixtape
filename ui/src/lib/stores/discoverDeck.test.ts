@@ -139,7 +139,7 @@ describe("transitions", () => {
 
   it("takes the core's summary when it arrives, only for its own round", () => {
     const d = input(started(3), "end").deck;
-    const core: Summary = { finds: [], judged: 0, playlistId: "pl1", short: false };
+    const core: Summary = { finds: [], judged: 0, total: 0, playlistId: "pl1", short: false };
     expect(step(d, { type: "summary", roundId: "other", summary: core }).deck).toBe(d);
     const done = step(d, { type: "summary", roundId: "r1", summary: core }).deck;
     expect(summaryOf(done as Extract<Deck, { phase: "summary" }>)).toBe(core);
@@ -234,7 +234,7 @@ describe("offline, empty and failed", () => {
     const f = step(l, {
       type: "loadFailed",
       token: 1,
-      failure: { kind: "other", message: "boom" },
+      failure: { kind: "failed", message: "boom" },
     }).deck;
     expect(f).toMatchObject({ phase: "failed", message: "boom" });
     for (const dead of [
@@ -490,6 +490,7 @@ describe("replacing an unplayable card", () => {
     expect(summaryOf(s.deck as Extract<Deck, { phase: "summary" }>)).toMatchObject({
       short: true,
       judged: 1,
+      total: 1,
     });
   });
 
@@ -521,7 +522,7 @@ describe("summary wording", () => {
     let d = started(10, { short: true });
     d = answer(answer(d, "find").deck, "skip").deck;
     const s = input(d, "end").deck as Extract<Deck, { phase: "summary" }>;
-    expect(summaryOf(s)).toEqual({ finds: [track(0)], judged: 2, playlistId: null, short: true });
+    expect(summaryOf(s)).toEqual({ finds: [track(0)], judged: 2, total: 10, playlistId: null, short: true });
   });
 });
 

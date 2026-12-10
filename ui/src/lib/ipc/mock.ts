@@ -566,6 +566,7 @@ function discoverSummary(): Summary {
   return {
     finds: r?.judged.filter((j) => j.verdict === "find").map((j) => j.track) ?? [],
     judged: r?.judged.length ?? 0,
+    total: r?.cards.length ?? 0,
     playlistId: "mock-finds",
     short: r?.short ?? false,
   };
@@ -575,8 +576,8 @@ function discoverStart(size: number): Promise<Round> {
   discoverSeq++;
   return new Promise((resolve, reject) =>
     setTimeout(() => {
-      if (discoverMode === "offline") return reject({ kind: "network", message: "offline" });
-      if (discoverMode === "empty") return reject({ kind: "empty", message: "nothing new" });
+      if (discoverMode === "offline") return reject({ kind: "offline", message: "offline", report: [], emptyHistory: false });
+      if (discoverMode === "empty") return reject({ kind: "empty", message: "nothing new", report: [], emptyHistory: false });
       const short = discoverMode === "short";
       const cards = discoverCards(short ? Math.min(size, 7) : size);
       discoverRound = { id: `round${discoverSeq}`, cards, judged: [], short };
@@ -697,7 +698,9 @@ mockIPC(
           r.judged.push({ track: card.track, verdict: a.verdict as Verdict });
           if (a.verdict === "find") discoverFinds++;
         }
-        return { judged: r?.judged.length ?? 0, finds: r?.judged.filter((j) => j.verdict === "find").length ?? 0 };
+        const judged = r?.judged.length ?? 0;
+        const total = r?.cards.length ?? 0;
+        return { judged, finds: r?.judged.filter((j) => j.verdict === "find").length ?? 0, total, done: judged >= total };
       }
       case "discover_undo": {
         const last = discoverRound?.judged.pop();

@@ -61,7 +61,7 @@ const round: Round = {
   short: false,
   emptyHistory: false,
 };
-const summary: Summary = { finds: [track(0)], judged: 1, playlistId: "finds", short: false };
+const summary: Summary = { finds: [track(0)], judged: 1, total: 1, playlistId: "finds", short: false };
 
 const html = () => render(Discover).body;
 /** Lets every promise the store chained settle. */
@@ -84,7 +84,7 @@ beforeEach(async () => {
   });
   vi.mocked(core.discoverStart).mockResolvedValue(round);
   vi.mocked(core.discoverPlay).mockResolvedValue(undefined);
-  vi.mocked(core.discoverJudge).mockResolvedValue({ judged: 1, finds: 1 });
+  vi.mocked(core.discoverJudge).mockResolvedValue({ judged: 1, finds: 1, total: 1, done: true });
   vi.mocked(core.discoverEnd).mockResolvedValue(summary);
   net.online = true;
   await discover.open();
@@ -177,7 +177,7 @@ describe("the discovery screen", () => {
   });
 
   it("the core reporting no network shows the same offline state", async () => {
-    vi.mocked(core.discoverStart).mockRejectedValue({ kind: "network", message: "offline" });
+    vi.mocked(core.discoverStart).mockRejectedValue({ kind: "offline", message: "offline" });
     discover.begin();
     await flush();
     expect(discover.deck.phase).toBe("offline");

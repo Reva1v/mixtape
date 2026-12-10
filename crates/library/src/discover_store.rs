@@ -597,6 +597,7 @@ mod tests {
             artists: vec![artist.into()],
             duration_ms: ms,
             is_video: false,
+            thumbnail: None,
             hits: vec![],
         }
     }

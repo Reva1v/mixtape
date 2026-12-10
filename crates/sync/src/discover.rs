@@ -114,6 +114,7 @@ pub fn yt_to_candidate(t: &YtTrack, kind: SourceKind, rank: usize, seed_artist: 
         artists: t.artists.iter().map(|a| a.name.clone()).filter(|n| !n.trim().is_empty()).collect(),
         duration_ms: t.duration_ms,
         is_video: t.kind == VideoKind::Video,
+        thumbnail: t.thumbnail.clone().filter(|u| !u.trim().is_empty()),
         hits: vec![SourceHit {
             kind,
             rank: u16::try_from(rank).unwrap_or(u16::MAX),
