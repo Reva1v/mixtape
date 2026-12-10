@@ -55,6 +55,8 @@ export type Deck = Base &
         /** Null while the core is asked; the screen shows the local one meanwhile. */
         summary: Summary | null;
         judged: Judged[];
+        /** Cards in the round when it ended (replacements keep it, a drained reserve lowers it). */
+        total: number;
         short: boolean;
       }
   );
@@ -135,6 +137,7 @@ export function summaryOf(deck: Summary_): Summary {
     deck.summary ?? {
       finds: findsOf(deck.judged).map((j) => j.track),
       judged: deck.judged.length,
+      total: deck.total,
       playlistId: null,
       short: deck.short,
     }
@@ -213,6 +216,7 @@ function toSummary(deck: Card_): Summary_ {
     roundId: deck.roundId,
     summary: null,
     judged: deck.judged,
+    total: deck.cards.length,
     short: deck.short,
   };
 }
@@ -268,7 +272,7 @@ export function step(deck: Deck, ev: Ev): Step {
           ? { phase: "offline", seq: deck.seq }
           : f.kind === "empty"
             ? { phase: "empty", seq: deck.seq }
-            : { phase: "failed", seq: deck.seq, message: f.message };
+            : { phase: "failed", seq: deck.seq, message: f.message ?? "" };
       return { deck: next, effects: [] };
     }
 

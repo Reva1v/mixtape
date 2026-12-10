@@ -450,8 +450,9 @@ pub trait Env: Send + Sync + 'static {
     fn store(&self, tracks: Vec<YtTrack>) -> impl Future<Output = CmdResult<()>> + Send;
     /// Resolves the stream of a track (warming the resolver's cache) and gives its length in ms.
     fn resolve(&self, id: &TrackId) -> impl Future<Output = Result<u64, String>> + Send;
-    /// Starts a mix from a track.
-    fn mix(&self, seed: TrackId) -> impl Future<Output = CmdResult<()>> + Send;
+    /// Starts a mix from the tracks (the multi-seed start of «Включить микс»; it picks the radio
+    /// seeds itself, at most five spread over the list).
+    fn mix(&self, seeds: Vec<TrackId>) -> impl Future<Output = CmdResult<()>> + Send;
     fn spawn(&self, task: Task);
     fn emit_preview(&self, e: &PreviewEvent);
     fn emit_replace(&self, e: &ReplaceEvent);
@@ -489,9 +490,11 @@ impl Env for Session {
             .map(|s| s.duration_ms)
             .map_err(|e| AppError::from(e).message)
     }
-    async fn mix(&self, seed: TrackId) -> CmdResult<()> {
+    async fn mix(&self, seeds: Vec<TrackId>) -> CmdResult<()> {
         use tauri::Manager;
-        super::mix::mix_start(self.app.state::<Arc<Session>>(), seed).await
+        // The report says which radios worked; the game only needs the seeds to play, which
+        // `mix_start_seeds` does before any network question.
+        super::mix::mix_start_seeds(self.app.state::<Arc<Session>>(), seeds).await.map(|_| ())
     }
     fn spawn(&self, task: Task) {
         tauri::async_runtime::spawn(task);
@@ -513,8 +516,8 @@ fn now_ms() -> i64 {
     repo::now_ms()
 }
 
-/// The row a card is stored as. A candidate keeps no thumbnail, so the cover is the video's own
-/// still (`hqdefault`), which the cover fetcher knows how to cut.
+/// The row a card is stored as. The cover is the candidate's own thumbnail; one that came with
+/// none gets the video's own still (`hqdefault`), which the cover fetcher knows how to cut.
 fn yt_track(r: &Ranked) -> YtTrack {
     let c = &r.candidate;
     YtTrack {
@@ -523,7 +526,9 @@ fn yt_track(r: &Ranked) -> YtTrack {
         artists: c.artists.iter().map(|n| ArtistRef { id: None, name: n.clone() }).collect(),
         album: None,
         duration_ms: c.duration_ms,
-        thumbnail: Some(format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", c.id)),
+        thumbnail: Some(
+            c.thumbnail.clone().unwrap_or_else(|| format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", c.id)),
+        ),
         kind: if c.is_video { VideoKind::Video } else { VideoKind::Audio },
         track_no: None,
     }
@@ -988,17 +993,21 @@ pub fn play_finds<E: Env>(env: &Arc<E>, round_id: &str) -> CmdResult<()> {
     Ok(())
 }
 
-/// `discover_mix_finds`: a mix from the round's finds. One seed so far (the first find): the
-/// multi-seed start of specs/011 is not in this branch.
+/// `discover_mix_finds`: a mix from the round's finds, the same flow as a selection («Включить
+/// микс»): every find goes in and `radio_mix::prepare_seeds` spreads them down to the radio seeds.
 pub async fn mix_finds<E: Env>(env: &Arc<E>, round_id: &str) -> CmdResult<()> {
-    let seed = {
+    let seeds = {
         let i = env.discover().lock();
         let r = i.round.as_ref().filter(|r| r.id == round_id).ok_or_else(round_over)?;
-        finds_of(r).into_iter().next().ok_or_else(no_finds)?
+        let finds = finds_of(r);
+        if finds.is_empty() {
+            return Err(no_finds());
+        }
+        finds
     };
     // The mix start replaces the player's queue itself and ends the preview; if it fails the
     // game is still there for the summary.
-    env.mix(seed).await?;
+    env.mix(seeds).await?;
     release(&**env);
     Ok(())
 }

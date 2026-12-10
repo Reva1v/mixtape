@@ -96,6 +96,9 @@ pub struct Candidate {
     pub duration_ms: u64,
     /// A clip rather than the audio version; the audio is preferred when both are found.
     pub is_video: bool,
+    /// The cover URL the source gave; `None` when it gave none (the card then falls back to the
+    /// video's own still).
+    pub thumbnail: Option<String>,
     pub hits: Vec<SourceHit>,
 }
 
@@ -262,10 +265,15 @@ pub fn merge_hits(cands: Vec<Candidate>) -> Vec<Candidate> {
                 hits.push(h.clone());
             }
         }
+        // A cover found on either twin is kept, so the audio version does not lose it.
+        let thumbnail = group.best.thumbnail.take().or_else(|| c.thumbnail.clone());
         if group.best.is_video && !c.is_video {
             group.best = c;
         }
         group.best.hits = hits;
+        if group.best.thumbnail.is_none() {
+            group.best.thumbnail = thumbnail;
+        }
     }
     groups.into_iter().map(|g| g.best).collect()
 }
@@ -557,8 +565,28 @@ mod tests {
             artists: vec![artist.into()],
             duration_ms: 200_000,
             is_video: false,
+            thumbnail: None,
             hits,
         }
+    }
+
+    #[test]
+    fn merge_keeps_a_cover_from_either_twin() {
+        let hit = |kind| vec![SourceHit { kind, rank: 1, seed_artist: None }];
+        let mut clip = cand("clip", "Song", "Artist", hit(SourceKind::HomeForYou));
+        clip.is_video = true;
+        clip.thumbnail = Some("https://img/clip.jpg".into());
+        let audio = cand("audio", "Song", "Artist", hit(SourceKind::Chart));
+        // The audio twin replaces the clip but has no cover of its own: the clip's stays.
+        let merged = merge_hits(vec![clip.clone(), audio.clone()]);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].id, audio.id);
+        assert_eq!(merged[0].thumbnail.as_deref(), Some("https://img/clip.jpg"));
+        // Both have one: the kept (audio) version's wins.
+        let mut audio2 = audio;
+        audio2.thumbnail = Some("https://img/audio.jpg".into());
+        let merged = merge_hits(vec![clip, audio2]);
+        assert_eq!(merged[0].thumbnail.as_deref(), Some("https://img/audio.jpg"));
     }
 
     fn key(title: &str, artist: &str, ms: u64) -> SongKey {

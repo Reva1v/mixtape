@@ -335,6 +335,18 @@ fn a_row_without_a_title_is_not_a_candidate() {
     assert_eq!(c.hits[0].rank, u16::MAX);
 }
 
+#[test]
+fn a_candidate_keeps_the_cover_of_its_row() {
+    let mut t = song(1, "A");
+    assert_eq!(yt_to_candidate(&t, SourceKind::Chart, 1, None).unwrap().thumbnail, None);
+    t.thumbnail = Some("https://img/1.jpg".into());
+    let c = yt_to_candidate(&t, SourceKind::Chart, 1, None).unwrap();
+    assert_eq!(c.thumbnail.as_deref(), Some("https://img/1.jpg"));
+    // A blank URL is no cover: the card falls back to the video's still.
+    t.thumbnail = Some("  ".into());
+    assert_eq!(yt_to_candidate(&t, SourceKind::Chart, 1, None).unwrap().thumbnail, None);
+}
+
 // ---------- the pool ----------
 
 #[tokio::test]
