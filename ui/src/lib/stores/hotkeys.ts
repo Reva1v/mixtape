@@ -60,6 +60,18 @@ export function shortcuts(): { group: string; items: [keys: string, action: stri
       ],
     },
     {
+      // The game's own keys win over the ones above while its cards are shown (Discover.svelte).
+      group: t.discover.keys.group,
+      items: [
+        ["→", t.discover.keys.find],
+        ["←", t.discover.keys.skip],
+        ["Backspace", t.discover.keys.undo],
+        ["Esc", t.discover.keys.end],
+        [h.space, t.discover.keys.space],
+        ["L", t.discover.keys.like],
+      ],
+    },
+    {
       group: t.player.volume,
       items: [
         ["↑  /  ↓", h.volume],
