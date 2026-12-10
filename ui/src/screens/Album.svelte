@@ -97,7 +97,8 @@
       <span>• {t.count.tracks(page!.tracks.length)}, {formatTime(total)}</span>
     {/snippet}
   </CollectionHeader>
-  <div class="pb-10">
+  <!-- Air between the header's buttons and the first row, which lights up on hover (owner). -->
+  <div class="pt-3 pb-10">
     <TrackList {rows} numbered showAlbum={false} showCover={false} onplay={(i) => play(i)} />
   </div>
 {/if}

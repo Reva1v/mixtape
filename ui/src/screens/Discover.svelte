@@ -142,70 +142,73 @@
 <svelte:window onkeydowncapture={onKeyDown} onkeyupcapture={onKeyUp} />
 
 <div class="pb-12">
-  <div class="page-head px-8 pt-10 pb-6">
+  <div class="page-head px-8 pt-10 pb-6 short:pt-5 short:pb-3">
     <h1 class="text-[28px] font-bold tracking-tight">{t.discover.title}</h1>
   </div>
 
   {#if deck.phase === "idle"}
     <!-- The start screen: one centred column that fills the page, no box around it. The deck
-         says «game», the three steps say how to play, the controls sit right under them. -->
-    <div class="stagger flex min-h-[calc(100vh-260px)] flex-col items-center justify-center gap-9 px-8 text-center" in:enter>
-      <div class="deck idle relative h-[168px] w-[136px]" style="--i:0" aria-hidden="true">
+         says «game», the three steps say how to play, the controls sit right under them. In a
+         short window (the island's panel) the deck moves to the left of the rest. -->
+    <div class="stagger flex min-h-[calc(100vh-260px)] flex-col items-center justify-center gap-9 px-8 text-center short:min-h-[calc(100vh-200px)] short:flex-row short:gap-12 short:py-2 short:text-left" in:enter>
+      <div class="deck idle relative h-[168px] w-[136px] flex-none short:h-[132px] short:w-[108px]" style="--i:0" aria-hidden="true">
         <div class="card absolute inset-0 -rotate-[11deg] rounded-2xl bg-fill-2 ring-1 ring-line"></div>
         <div class="card absolute inset-0 rotate-[8deg] rounded-2xl bg-fill-3 ring-1 ring-line"></div>
         <div class="card top absolute inset-0 grid place-items-center rounded-2xl ring-1 ring-line">
-          <IconCompass class="size-11 text-ink" />
+          <IconCompass class="size-11 text-ink short:size-9" />
         </div>
       </div>
 
-      <h2 class="text-[30px] leading-tight font-bold tracking-tight" style="--i:1">{t.discover.tagline}</h2>
+      <div class="stagger flex flex-col items-center gap-9 short:items-start short:gap-5" style="--i:1">
+        <h2 class="text-[30px] leading-tight font-bold tracking-tight short:text-[22px]" style="--i:0">{t.discover.tagline}</h2>
 
-      <ol class="grid max-w-[760px] grid-cols-3 gap-4 narrow:grid-cols-1" style="--i:2">
-        {#each [{ Icon: IconPlay, line: t.discover.how.listen }, { Icon: IconFind, line: t.discover.how.find }, { Icon: IconSkip, line: t.discover.how.skip }] as { Icon, line }, i (i)}
-          <li class="flex flex-col items-center gap-2.5 px-2 text-[13.5px] leading-snug text-ink-2">
-            <span class="grid size-10 place-items-center rounded-full bg-fill-2 text-ink"><Icon class="size-5" /></span>
-            {line}
-          </li>
-        {/each}
-      </ol>
+        <ol class="grid max-w-[760px] grid-cols-3 gap-4 narrow:grid-cols-1 short:max-w-[420px] short:grid-cols-1 short:gap-2.5" style="--i:1">
+          {#each [{ Icon: IconPlay, line: t.discover.how.listen }, { Icon: IconFind, line: t.discover.how.find }, { Icon: IconSkip, line: t.discover.how.skip }] as { Icon, line }, i (i)}
+            <li class="flex flex-col items-center gap-2.5 px-2 text-[13.5px] leading-snug text-ink-2 short:flex-row short:gap-3 short:px-0 short:text-[13px]">
+              <span class="grid size-10 flex-none place-items-center rounded-full bg-fill-2 text-ink short:size-8"><Icon class="size-5 short:size-4" /></span>
+              {line}
+            </li>
+          {/each}
+        </ol>
 
-      <div class="flex flex-col items-center gap-4" style="--i:3">
-        <div class="flex items-center gap-3">
-          <span class="text-[13px] text-ink-3">{t.discover.roundSize}</span>
-          <div class="sizes relative flex rounded-full bg-fill-2 p-1" role="radiogroup" aria-label={t.discover.roundSize}>
-            <!-- The white thumb slides to the chosen size instead of jumping. -->
-            <span class="thumb absolute top-1 bottom-1 left-1 w-11 rounded-full bg-ink" style:transform="translateX({(ROUND_SIZES as readonly number[]).indexOf(discover.size) * 100}%)" aria-hidden="true"></span>
-            {#each ROUND_SIZES as n (n)}
-              <button
-                type="button"
-                role="radio"
-                aria-checked={discover.size === n}
-                class="relative h-8 w-11 rounded-full text-[13.5px] font-semibold tnum transition-colors duration-200 {discover.size === n
-                  ? 'text-black'
-                  : 'text-ink-2 hover:text-ink'}"
-                onclick={(e) => {
-                  discover.size = n;
-                  release(e);
-                }}
-              >
-                {n}
-              </button>
-            {/each}
+        <div class="flex flex-col items-center gap-4 short:flex-row short:flex-wrap short:gap-x-5 short:gap-y-2" style="--i:2">
+          <div class="flex items-center gap-3">
+            <span class="text-[13px] text-ink-3">{t.discover.roundSize}</span>
+            <div class="sizes relative flex rounded-full bg-fill-2 p-1" role="radiogroup" aria-label={t.discover.roundSize}>
+              <!-- The white thumb slides to the chosen size instead of jumping. -->
+              <span class="thumb absolute top-1 bottom-1 left-1 w-11 rounded-full bg-ink" style:transform="translateX({(ROUND_SIZES as readonly number[]).indexOf(discover.size) * 100}%)" aria-hidden="true"></span>
+              {#each ROUND_SIZES as n (n)}
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={discover.size === n}
+                  class="relative h-8 w-11 rounded-full text-[13.5px] font-semibold tnum transition-colors duration-200 {discover.size === n
+                    ? 'text-black'
+                    : 'text-ink-2 hover:text-ink'}"
+                  onclick={(e) => {
+                    discover.size = n;
+                    release(e);
+                  }}
+                >
+                  {n}
+                </button>
+              {/each}
+            </div>
           </div>
-        </div>
 
-        <button
-          type="button"
-          class="h-12 rounded-full bg-ink px-12 text-[15px] font-semibold text-black transition-opacity hover:opacity-90 disabled:pointer-events-none disabled:opacity-40"
-          disabled={!discover.online}
-          onclick={() => discover.begin()}
-          {@attach pressable()}
-        >
-          {discover.online ? t.discover.start : t.discover.needInternet}
-        </button>
-        {#if discover.status && discover.status.finds > 0}
-          <span class="text-[13px] text-ink-3">{t.discover.findsCount(discover.status.finds)}</span>
-        {/if}
+          <button
+            type="button"
+            class="h-12 rounded-full bg-ink px-12 text-[15px] font-semibold text-black transition-opacity hover:opacity-90 disabled:pointer-events-none disabled:opacity-40 short:h-10 short:px-8 short:text-[14px]"
+            disabled={!discover.online}
+            onclick={() => discover.begin()}
+            {@attach pressable()}
+          >
+            {discover.online ? t.discover.start : t.discover.needInternet}
+          </button>
+          {#if discover.status && discover.status.finds > 0}
+            <span class="text-[13px] text-ink-3">{t.discover.findsCount(discover.status.finds)}</span>
+          {/if}
+        </div>
       </div>
     </div>
   {:else if deck.phase === "loading"}
@@ -226,8 +229,10 @@
       >
     </div>
   {:else if deck.phase === "card" && card}
-    <div class="mx-auto max-w-[420px] px-8" in:enter>
-      <div class="mb-2 flex items-center justify-between gap-3">
+    <!-- A short window (the island's panel) has no height for a column: the card stands on the
+         left and the progress, the fragment's status and the buttons sit to its right. -->
+    <div class="mx-auto max-w-[420px] px-8 short:grid short:max-w-[680px] short:grid-cols-[250px_minmax(0,1fr)] short:content-center short:gap-x-10" in:enter>
+      <div class="mb-2 flex items-center justify-between gap-3 short:col-start-2">
         <div class="min-w-0 text-[14px] text-ink-2 tnum">
           <span class="font-semibold text-ink"
             >{t.discover.progress(progress.position, progress.total)}</span
@@ -249,19 +254,19 @@
       </div>
 
       <!-- Round progress: a thin line that eases forward with every answer. -->
-      <div class="mb-4 h-[3px] overflow-hidden rounded-full bg-fill-2" aria-hidden="true">
+      <div class="mb-4 h-[3px] overflow-hidden rounded-full bg-fill-2 short:col-start-2" aria-hidden="true">
         <div class="bar h-full rounded-full bg-ink" style:width="{(progress.total ? (progress.position - (exiting ? 0 : 1)) / progress.total : 0) * 100}%"></div>
       </div>
 
       {#if deck.emptyHistory}
-        <p class="mb-3 text-[12.5px] text-ink-3">{t.discover.emptyHistory}</p>
+        <p class="mb-3 text-[12.5px] text-ink-3 short:col-start-2">{t.discover.emptyHistory}</p>
       {:else if deck.short}
-        <p class="mb-3 text-[12.5px] text-ink-3">{t.discover.shortNote(progress.total)}</p>
+        <p class="mb-3 text-[12.5px] text-ink-3 short:col-start-2">{t.discover.shortNote(progress.total)}</p>
       {/if}
 
       <!-- The cards still to come peek out under the current one; the next card rises out of the
            first of them (SwipeCard's fromStack), so they stay put themselves. -->
-      <div class="relative">
+      <div class="relative short:col-start-1 short:row-span-6 short:row-start-1 short:self-center">
       {#each [2, 1] as depth (depth)}
         {#if progress.total - progress.position >= depth}
           <div
@@ -280,7 +285,7 @@
           onswipe={(v) => discover.act(v)}
           onexited={() => discover.exitDone()}
         >
-          <div class="overflow-hidden rounded-xl bg-raised p-4 shadow-pop">
+          <div class="overflow-hidden rounded-xl bg-raised p-4 shadow-pop short:p-3">
             <div class="aspect-square w-full">
               <Cover
                 coverKey={card.track.coverKey}
@@ -289,7 +294,7 @@
                 class="size-full! aspect-square"
               />
             </div>
-            <div class="mt-4 flex items-start gap-3">
+            <div class="mt-4 flex items-start gap-3 short:mt-3">
             <div class="min-w-0 flex-1">
               <h2 class="truncate text-[20px] font-bold tracking-tight">{card.track.title}</h2>
               <p class="mt-0.5 truncate text-[14px] text-ink-2">
@@ -315,7 +320,7 @@
 
       <!-- What the fragment is doing; the two buttons appear when it is over. -->
       <div
-        class="mt-4 flex min-h-[3.25rem] flex-col items-center justify-center gap-2 text-center"
+        class="mt-4 flex min-h-[3.25rem] flex-col items-center short:col-start-2 short:mt-2 justify-center gap-2 text-center"
         role="status"
       >
         {#key preview}
@@ -364,7 +369,7 @@
         {/key}
       </div>
 
-      <div class="mt-3 flex items-center justify-center gap-4">
+      <div class="mt-3 flex items-center justify-center gap-4 short:col-start-2">
         <IconButton
           label="{t.discover.skip} (←)"
           size="lg"

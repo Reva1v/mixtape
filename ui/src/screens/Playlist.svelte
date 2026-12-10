@@ -121,7 +121,8 @@
       </IconButton>
     {/snippet}
   </CollectionHeader>
-  <div class="pb-10">
+  <!-- Air between the header's buttons and the first row, which lights up on hover (owner). -->
+  <div class="pt-3 pb-10">
     {#if page.tracks.length === 0}
       <EmptyState icon={IconList} title={t.playlist.empty} hint={t.playlist.emptyHint} />
     {:else}
