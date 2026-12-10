@@ -275,6 +275,7 @@ pub async fn page_of(
             .collect(),
         continuation: radio.continuation,
         playlist_id: radio.playlist_id,
+        more_feeds: Vec::new(),
     })
 }
 

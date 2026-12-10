@@ -9,6 +9,7 @@ use mixtape_core::{AppError, ErrorKind, TrackId, TrackState, tr};
 use mixtape_library::views::ViewKind;
 use mixtape_library::cache_lru::Promote;
 use mixtape_library::{cache_lru, jobs, likes, repo};
+use mixtape_player::{CursorUpdate, MorePage};
 use mixtape_sync::radio_mix;
 use mixtape_yt::YtError;
 use mixtape_yt::radio::RadioChip;
@@ -152,13 +153,24 @@ pub fn top_up(st: &Arc<Session>) {
         return;
     };
     let st = st.clone();
+    // One-radio mixes only so far: the request carries a single cursor.
+    let Some(cursor) = req.cursors.first().cloned() else {
+        return;
+    };
     tauri::async_runtime::spawn(async move {
-        let page = match st.yt.radio_more(&req.playlist_id, &req.continuation).await {
+        let page = match st.yt.radio_more(&cursor.playlist_id, &cursor.continuation).await {
             Ok(radio) => radio_mix::page_of(st.yt.http(), &st.db, &st.covers, radio).await,
             Err(e) => Err(yt_error(&st, e)),
         };
         match page {
-            Ok(page) => player.mix_accept_more(req.generation, page),
+            Ok(page) => {
+                let update = CursorUpdate {
+                    feed: cursor.feed,
+                    playlist_id: page.playlist_id,
+                    continuation: page.continuation,
+                };
+                player.mix_accept_more(req.generation, MorePage { tracks: page.tracks, updates: vec![update] });
+            }
             Err(e) => {
                 tracing::warn!(error = %e.message, "mix continuation failed");
                 player.mix_more_failed(req.generation);
