@@ -14,6 +14,7 @@ pub mod likes;
 pub mod lyrics;
 pub mod mixtape_link;
 pub mod peer;
+pub mod radio_mix;
 pub mod search;
 pub mod sources;
 pub mod spotify;
