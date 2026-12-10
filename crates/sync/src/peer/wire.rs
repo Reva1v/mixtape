@@ -18,6 +18,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use hkdf::Hkdf;
+use mixtape_library::discover_store::PeerVerdict;
 use mixtape_library::peer_store::{Cursors, PeerEvent};
 use mixtape_library::recent::Snapshot;
 use serde::{Deserialize, Serialize};
@@ -31,8 +32,9 @@ pub const VERSION: u32 = 1;
 /// Revision of the additions to version 1, in `Hello.rev` (absent = 0). A step is used only
 /// when both sides announce it ([`Session::rev`] is the lower of the two):
 /// 1 = the `Recent` snapshot (recent searches) after the plays;
-/// 2 = the live connection and transfers of the playing queue (`Watch` and what follows).
-pub const REV: u32 = 2;
+/// 2 = the live connection and transfers of the playing queue (`Watch` and what follows);
+/// 3 = discovery verdicts (`Verdicts`) after `Recent` (specs/012-discovery-game, plan D6).
+pub const REV: u32 = 3;
 /// The largest frame accepted: a batch of 1 000 events is ~300 KB.
 pub const MAX_FRAME: usize = 8 << 20;
 const INFO: &[u8] = b"mixtape-peer-1";
@@ -95,6 +97,16 @@ pub enum Msg {
     /// Revision 1, after the plays: the client sends its recent searches, the server answers
     /// with the merged list (both then hold the same one).
     Recent { snapshot: Snapshot },
+    /// Revision 3, after `Recent`, three frames in an exchange: the client sends its verdicts
+    /// changed since the last exchange; the server merges them and answers with its own; the
+    /// client merges those and sends one last `Verdicts` with no rows and the server's `upto`
+    /// back, which is what lets the server move its cursor (it knows then that the answer was
+    /// applied). `upto` is the sender's change number the rows run up to, the value the
+    /// receiver of the answer stores as its cursor; a frame without rows still carries it.
+    Verdicts {
+        rows: Vec<PeerVerdict>,
+        upto: i64,
+    },
     /// Server → client: the client's plays are stored (or the pairing removed).
     Ack,
     /// Client → server: forget the pairing.
@@ -490,7 +502,7 @@ mod tests {
         assert_eq!(parsed, Clear::Hello { v: 1, device: "d".into(), nonce: "n".into(), pair: false, rev: 0 });
         // A rev-0 hello of ours is that same JSON again; a newer one adds only the field.
         assert!(!serde_json::to_string(&hello("d", &[0; 32], false, 0)).unwrap().contains("rev"));
-        assert!(serde_json::to_string(&hello("d", &[0; 32], false, REV)).unwrap().contains(r#""rev":2"#));
+        assert!(serde_json::to_string(&hello("d", &[0; 32], false, REV)).unwrap().contains(&format!(r#""rev":{REV}"#)));
         // And the first builds ignore the field they don't know: a v1 reader is a struct without it.
         #[derive(Deserialize)]
         #[serde(tag = "t", rename_all = "camelCase")]
@@ -504,7 +516,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_session_revision_is_the_lower_of_the_two() {
-        for (client_rev, server_rev, want) in [(2, 2, 2), (2, 1, 1), (1, 2, 1), (1, 1, 1), (1, 0, 0), (0, 1, 0), (0, 2, 0), (2, 0, 0), (0, 0, 0)] {
+        for (client_rev, server_rev, want) in [(3, 3, 3), (3, 2, 2), (2, 3, 2), (2, 2, 2), (3, 1, 1), (1, 3, 1), (2, 1, 1), (1, 2, 1), (1, 1, 1), (1, 0, 0), (0, 1, 0), (0, 2, 0), (2, 0, 0), (3, 0, 0), (0, 3, 0), (0, 0, 0)] {
             let (a, b) = tokio::io::duplex(1 << 16);
             let psk = [9u8; 32];
             let server = async move {
@@ -521,7 +533,7 @@ mod tests {
 
     #[tokio::test]
     async fn each_side_knows_the_revision_the_other_announced() {
-        for (client_rev, server_rev) in [(2, 1), (1, 2), (2, 2), (0, 2), (2, 0)] {
+        for (client_rev, server_rev) in [(2, 1), (1, 2), (2, 2), (0, 2), (2, 0), (3, 2), (2, 3), (3, 3)] {
             let (a, b) = tokio::io::duplex(1 << 16);
             let psk = [4u8; 32];
             let server = async move {
@@ -630,6 +642,55 @@ mod tests {
         assert_eq!(serde_json::from_str::<Msg>(r#"{"t":"ack"}"#).unwrap(), Msg::Ack);
         // No tag at all is still broken.
         assert!(serde_json::from_str::<Msg>(r#"{"x":1}"#).is_err());
+    }
+
+    // ---------- revision 3 messages ----------
+
+    use mixtape_library::discover_store::Verdict;
+
+    fn verdict_row(id: &str, verdict: Verdict, at: i64) -> PeerVerdict {
+        PeerVerdict { id: TrackId::from(id), verdict, at, title: format!("Song {id}"), artist: "Artist".into(), duration_ms: 213_000 }
+    }
+
+    #[test]
+    fn verdicts_roundtrip_through_json_with_the_contract_shape() {
+        let rows = vec![verdict_row("a", Verdict::Find, 1_800_000_000_123), verdict_row("b", Verdict::Skip, 5)];
+        for m in [Msg::Verdicts { rows: rows.clone(), upto: 42 }, Msg::Verdicts { rows: Vec::new(), upto: 0 }, Msg::Verdicts { rows: Vec::new(), upto: i64::MAX }] {
+            let json = serde_json::to_string(&m).unwrap();
+            assert_eq!(serde_json::from_str::<Msg>(&json).unwrap(), m, "{json}");
+        }
+        // The phone side reads these names: tag, camelCase fields, lower-case verdicts.
+        let v = serde_json::to_value(Msg::Verdicts { rows, upto: 42 }).unwrap();
+        assert_eq!(v["t"], "verdicts");
+        assert_eq!(v["upto"], 42);
+        assert_eq!(v["rows"][0]["id"], "a");
+        assert_eq!(v["rows"][0]["verdict"], "find");
+        assert_eq!(v["rows"][1]["verdict"], "skip");
+        assert_eq!(v["rows"][0]["durationMs"], 213_000);
+        assert_eq!(v["rows"][0]["at"], 1_800_000_000_123_i64);
+    }
+
+    #[tokio::test]
+    async fn verdicts_travel_sealed_between_two_sessions() {
+        let (mut client, mut server) = pair_of_sessions().await;
+        let msg = Msg::Verdicts { rows: vec![verdict_row("a", Verdict::Find, 9)], upto: 3 };
+        client.send(&msg).await.unwrap();
+        assert_eq!(server.recv().await.unwrap(), msg);
+    }
+
+    #[test]
+    fn a_revision_2_build_reads_verdicts_as_an_unknown_message() {
+        // The `Msg` of a revision 2 build ends in `#[serde(other)]`; that is why it is enough that
+        // the new frame is never sent to it (the revision gate), and what a stray one would be.
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "t", rename_all = "camelCase")]
+        enum Rev2Msg {
+            Ack,
+            #[serde(other)]
+            Unknown,
+        }
+        let json = serde_json::to_string(&Msg::Verdicts { rows: Vec::new(), upto: 1 }).unwrap();
+        assert_eq!(serde_json::from_str::<Rev2Msg>(&json).unwrap(), Rev2Msg::Unknown);
     }
 
     /// The `Msg` enum of a revision 1 build, as it was.
