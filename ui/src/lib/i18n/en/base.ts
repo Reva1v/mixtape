@@ -48,6 +48,8 @@ export const base = {
     clear: "Clear",
     building: "Building the mix…",
     empty: "The queue is empty",
+    autoplay: "Up next: mix",
+    autoplayFrom: (title: string) => `Up next: mix from “${title}”`,
   },
   track: {
     mix: "Start mix",

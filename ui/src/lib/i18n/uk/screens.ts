@@ -26,6 +26,8 @@ export const screens: typeof en = {
       seconds: (n: number) => `${n} с`,
       mixFullscreen: "Вмикати повноекранний режим разом із міксом",
       mixFullscreenHint: "«Увімкнути мікс» одразу відкриває повноекранний плеєр.",
+      autoplay: "Автопродовження",
+      autoplayHint: "Коли альбом чи плейлист закінчиться, грає мікс за його останнім треком. Потрібен акаунт YouTube Music.",
     },
     storage: {
       title: "Сховище",

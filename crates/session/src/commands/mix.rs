@@ -9,12 +9,13 @@ use mixtape_core::{AppError, ErrorKind, TrackId, TrackState, tr};
 use mixtape_library::views::ViewKind;
 use mixtape_library::cache_lru::Promote;
 use mixtape_library::{cache_lru, jobs, likes, repo};
-use mixtape_player::{MixPage, MorePage, MoreRequest, Player};
+use mixtape_player::{AUTOPLAY_TIMEOUT, AutoplayRequest, MixPage, MorePage, MoreRequest, Player};
 use mixtape_sync::radio_mix::{self, Attempt, BlendError, BlendErrorKind, MixStartReport, RadioSource, SeedsOnlyReason, SourceOf};
 use mixtape_yt::YtError;
 use mixtape_yt::radio::RadioChip;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 use tauri::State;
 
 type St<'a> = State<'a, Arc<Session>>;
@@ -63,6 +64,9 @@ pub(crate) trait MixPlayer: Sync {
     fn accept_more(&self, generation: u64, page: MorePage) -> impl Future<Output = CmdResult<()>> + Send;
     fn more_failed(&self, generation: u64);
     fn queued_ids(&self) -> Vec<TrackId>;
+    /// Hands autoplay's page back (spec 013). A page for an older queue is dropped by the player.
+    fn autoplay_accept(&self, generation: u64, page: MixPage) -> impl Future<Output = CmdResult<()>> + Send;
+    fn autoplay_failed(&self, generation: u64, network: bool);
 }
 
 /// The engine's player.
@@ -99,6 +103,18 @@ impl MixPlayer for Live {
 
     fn queued_ids(&self) -> Vec<TrackId> {
         self.0.queued_ids()
+    }
+
+    fn autoplay_accept(&self, generation: u64, page: MixPage) -> impl Future<Output = CmdResult<()>> + Send {
+        let p = self.0.clone();
+        blocking(move || {
+            p.autoplay_accept(generation, page);
+            Ok(())
+        })
+    }
+
+    fn autoplay_failed(&self, generation: u64, network: bool) {
+        self.0.autoplay_failed(generation, network);
     }
 }
 
@@ -252,6 +268,86 @@ pub(crate) async fn top_up_run<S: RadioSource + Sync, P: MixPlayer>(
     tracing::warn!(error = %failure.message, "mix continuation failed");
     env.player.more_failed(generation);
     Some(failure)
+}
+
+/// The radio that follows a finished queue (spec 013). Never an error and never a toast: when
+/// nothing comes of it the player is told, and the queue ends as it would have without autoplay.
+///
+/// - no account: the player is told at once, no request goes out (on the PC radio is an account
+///   feature, like «Включить микс»);
+/// - no connection, or `limit` ran out: a failure that may be retried once when the network is
+///   back (`Player::autoplay_retry`, see `net.rs`);
+/// - a refused sign-in: the account module hears of it, no retry;
+/// - nothing new in the radio, or any other error: no retry.
+pub(crate) async fn autoplay_run<S: RadioSource + Sync, P: MixPlayer>(
+    env: &Env<'_, S, P>,
+    account: bool,
+    limit: Duration,
+    req: AutoplayRequest,
+) {
+    let generation = req.generation;
+    if !account {
+        env.player.autoplay_failed(generation, false);
+        return;
+    }
+    let queued = env.player.queued_ids();
+    let fetch = radio_mix::after_queue(env.src, env.http, env.db, env.covers, &req.seed, &queued, env.source_of);
+    match tokio::time::timeout(limit, fetch).await {
+        Ok(Ok(page)) => {
+            // The page is judged against the queue as it is now (the player skips what the owner
+            // added meanwhile) and against the generation (a replaced queue drops it).
+            if let Err(e) = env.player.autoplay_accept(generation, page).await {
+                tracing::warn!(error = %e.message, "autoplay page could not be applied");
+                env.player.autoplay_failed(generation, false);
+            }
+        }
+        Ok(Err(e)) => {
+            let network = e.kind == BlendErrorKind::Offline;
+            tracing::info!(kind = ?e.kind, "autoplay found no mix");
+            if e.kind == BlendErrorKind::Auth {
+                (env.on_auth)();
+            }
+            env.player.autoplay_failed(generation, network);
+        }
+        Err(_) => {
+            tracing::info!("autoplay radio timed out");
+            env.player.autoplay_failed(generation, true);
+        }
+    }
+}
+
+/// `PlayerEvent::AutoplayDue`: fetches the mix after the queue's last track. Runs on the player's
+/// event thread, so the work (and every call back into the player) is moved to a task.
+pub fn autoplay(st: &Arc<Session>, req: AutoplayRequest) {
+    let Some(player) = st.running_player() else {
+        return;
+    };
+    let st = st.clone();
+    tauri::async_runtime::spawn(async move {
+        let source_of = |id: &TrackId| st.audio.source(id);
+        let env = Env {
+            src: &*st.yt,
+            player: &Live(player),
+            http: st.yt.http(),
+            db: &st.db,
+            covers: &st.covers,
+            // Autoplay is not a play request: nothing the owner plays is superseded by it.
+            requests: &PLAY_REQUESTS,
+            source_of: &source_of,
+            on_auth: &|| crate::account::auth_failed(&st.app, false),
+        };
+        autoplay_run(&env, st.yt.is_authenticated(), AUTOPLAY_TIMEOUT, req).await;
+    });
+}
+
+/// The network is back: lets a failed autoplay try once more (the player decides if it may).
+pub fn autoplay_retry(st: &Arc<Session>) {
+    let Some(player) = st.running_player() else {
+        return;
+    };
+    // `set_online` runs on the probe task; the player emits its event after its lock is dropped,
+    // but the call itself is kept off this path anyway.
+    tauri::async_runtime::spawn_blocking(move || player.autoplay_retry());
 }
 
 #[tauri::command]

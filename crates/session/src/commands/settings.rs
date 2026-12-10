@@ -91,11 +91,14 @@ pub struct Prefs {
     pub discord_presence: bool,
     /// Where stream links come from (direct clients first, or yt-dlp only).
     pub stream_links: StreamLinks,
+    /// When an album or playlist ends, a mix from its last track plays on (spec 013). Needs a
+    /// YouTube Music account; without one the queue simply ends.
+    pub autoplay: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { smooth_background: true, crossfade: false, crossfade_sec: 6, mix_fullscreen: false, language: None, auto_update: true, ytdlp_auto_update: true, icon_style: IconStyle::Outline, close_to_tray: true, discord_presence: true, normalize_volume: true, smart_transitions: false, stream_links: StreamLinks::Auto }
+        Self { smooth_background: true, crossfade: false, crossfade_sec: 6, mix_fullscreen: false, language: None, auto_update: true, ytdlp_auto_update: true, icon_style: IconStyle::Outline, close_to_tray: true, discord_presence: true, normalize_volume: true, smart_transitions: false, stream_links: StreamLinks::Auto, autoplay: true }
     }
 }
 
@@ -133,6 +136,7 @@ impl Prefs {
         engine.player.set_crossfade(self.crossfade_ms());
         engine.player.set_normalization(self.normalize_volume);
         engine.player.set_smart_transitions(self.smart_transitions);
+        engine.player.set_autoplay(self.autoplay);
         engine.analyzer.set_enabled(self.smart_transitions);
     }
 
@@ -402,6 +406,19 @@ mod tests {
         assert_eq!(p.stream_links, StreamLinks::Auto);
         assert!(p.crossfade);
         assert_eq!(Prefs::default().stream_links, StreamLinks::Auto);
+    }
+
+    #[test]
+    fn autoplay_is_on_unless_the_owner_turned_it_off() {
+        assert!(Prefs::default().autoplay);
+        // Prefs saved before spec 013 have no `autoplay`: they must read as on, not as `false`.
+        let old = r#"{"crossfade":true,"crossfadeSec":8,"autoUpdate":false}"#;
+        assert!(serde_json::from_str::<Prefs>(old).unwrap().autoplay);
+        assert!(serde_json::from_str::<Prefs>("{}").unwrap().autoplay);
+        let off: Prefs = serde_json::from_str(r#"{"autoplay":false}"#).unwrap();
+        assert!(!off.autoplay);
+        let json = serde_json::to_value(Prefs::default()).unwrap();
+        assert_eq!(json["autoplay"], true);
     }
 
     #[test]

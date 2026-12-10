@@ -48,6 +48,8 @@ export const base: typeof en = {
     clear: "Очистити",
     building: "Збираю мікс…",
     empty: "Черга порожня",
+    autoplay: "Далі: мікс",
+    autoplayFrom: (title: string) => `Далі: мікс за «${title}»`,
   },
   track: {
     mix: "Увімкнути мікс",

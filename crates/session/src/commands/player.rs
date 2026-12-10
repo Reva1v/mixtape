@@ -281,7 +281,11 @@ pub async fn queue_move(state: St<'_>, uid: u64, to_index: u32) -> CmdResult<()>
 pub async fn queue_clear(state: St<'_>) -> CmdResult<()> {
     let st = state.inner().clone();
     blocking(move || {
-        st.player()?.edit_queue(|q| q.clear_upcoming());
+        let player = st.player()?;
+        // First, so a radio page still on its way is dropped instead of refilling the queue
+        // the owner just emptied (spec 013).
+        player.autoplay_dismiss();
+        player.edit_queue(|q| q.clear_upcoming());
         Ok(())
     })
     .await
