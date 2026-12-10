@@ -11,7 +11,7 @@
 
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use symphonia::core::codecs::audio::well_known::{CODEC_ID_AAC, CODEC_ID_OPUS};
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
@@ -24,12 +24,15 @@ use symphonia::core::meta::MetadataOptions;
 use symphonia::core::packet::Packet;
 use symphonia::core::units::{TimeBase, Timestamp};
 
-use crate::{Error, Result, SourceOpener, SparseCacheFile};
+use crate::live::Join;
+use crate::{Error, LIVE_READ_AHEAD, LiveBuffer, LiveFailed, LiveState, Result, SourceOpener, SparseCacheFile};
 
 /// Downloaded bytes past the reader's position before a streamed source decodes the next
 /// packet: several packets plus container headers, so a decode step does not run into a hole.
 /// The test fixtures are tiny, so tests use less to actually stream them.
 const READ_AHEAD: u64 = if cfg!(test) { 1024 } else { 16 * 1024 };
+/// Unread bytes of a live broadcast before the next packet is decoded.
+const LIVE_AHEAD: u64 = if cfg!(test) { 1024 } else { LIVE_READ_AHEAD };
 /// Downloaded head of a streamed source before it is opened: the container header (and
 /// usually the seek index) must be there, because symphonia's mkv reader treats a failed read
 /// during its header scan as the end of the header.
@@ -192,6 +195,11 @@ pub(crate) struct Decoder {
     resume: Option<u64>,
     opener: SourceOpener,
     hint: Option<String>,
+    /// A live source: its buffer and this decoder's reader.
+    live: Option<(Arc<LiveBuffer>, u64)>,
+    /// A live read ran dry in the middle of a packet; the reader is in an undefined state and
+    /// the next step rejoins at the newest segment.
+    dry: bool,
 }
 
 /// Whether a streamed source can be opened without running into a hole: its head is there, and
@@ -205,25 +213,63 @@ pub(crate) fn can_open(file: &SparseCacheFile) -> bool {
 }
 
 /// Maps "the bytes are not downloaded yet" (a non-blocking read's `WouldBlock`, wherever
-/// symphonia wrapped it) to [`Error::Buffering`].
+/// symphonia wrapped it) to [`Error::Buffering`], and a failed broadcast to [`Error::Live`].
 fn pending(e: Error) -> Error {
-    let would_block = match &e {
-        Error::Io(io) | Error::Decode(SymError::IoError(io)) => io.kind() == ErrorKind::WouldBlock,
-        _ => false,
+    let io = match &e {
+        Error::Io(io) | Error::Decode(SymError::IoError(io)) => Some(io),
+        _ => None,
     };
-    if would_block { Error::Buffering } else { e }
+    let Some(io) = io else { return e };
+    if io.kind() == ErrorKind::WouldBlock {
+        return Error::Buffering;
+    }
+    match io.get_ref().and_then(|i| i.downcast_ref::<LiveFailed>()) {
+        Some(LiveFailed(reason)) => Error::Live(reason.clone()),
+        None => e,
+    }
+}
+
+/// A live broadcast that failed reports its reason whatever symphonia made of the read error.
+fn live_failed(opener: &SourceOpener, e: Error) -> Error {
+    match opener {
+        SourceOpener::Live(buf) if !matches!(e, Error::Buffering | Error::Live(_)) => {
+            match buf.state() {
+                LiveState::Failed(reason) => Error::Live(reason),
+                _ => e,
+            }
+        }
+        _ => e,
+    }
 }
 
 impl Decoder {
     /// Opens the source. A streamed one whose header is not downloaded yet fails with
     /// [`Error::Buffering`] (see [`can_open`]).
     pub fn open(opener: SourceOpener, hint_ext: Option<&str>) -> Result<Self> {
-        Self::try_open(opener, hint_ext).map_err(pending)
+        Self::try_open(opener.clone(), hint_ext, Join::Start)
+            .map_err(|e| pending(live_failed(&opener, e)))
     }
 
-    fn try_open(opener: SourceOpener, hint_ext: Option<&str>) -> Result<Self> {
-        let mut src = opener.clone().open()?;
-        let edit = mp4_edit(&mut src)?;
+    /// `join`: where a live broadcast is joined (see [`Join`]).
+    pub(crate) fn try_open(
+        opener: SourceOpener,
+        hint_ext: Option<&str>,
+        join: Join,
+    ) -> Result<Self> {
+        let (mut src, live) = match &opener {
+            SourceOpener::Live(buffer) => {
+                let reader = buffer.reader_at(join);
+                let id = reader.id();
+                let src: Box<dyn MediaSource> = Box::new(reader);
+                (src, Some((buffer.clone(), id)))
+            }
+            _ => (opener.clone().open()?, None),
+        };
+        // A broadcast is not an MP4 and cannot be sought to read one.
+        let edit = match live {
+            Some(_) => None,
+            None => mp4_edit(&mut src)?,
+        };
         let mss = MediaSourceStream::new(src, Default::default());
         let mut hint = Hint::new();
         if let Some(ext) = hint_ext {
@@ -321,6 +367,8 @@ impl Decoder {
             resume: None,
             opener,
             hint: hint_ext.map(str::to_string),
+            live,
+            dry: false,
         })
     }
 
@@ -356,9 +404,12 @@ impl Decoder {
                 Ok(Some(p)) => p,
                 Ok(None) => return Ok(false),
                 Err(e) => {
-                    let e = pending(e);
+                    let e = pending(live_failed(&self.opener, e));
                     if matches!(e, Error::Buffering) {
-                        self.wait_at(self.position());
+                        match self.live {
+                            Some(_) => self.dry = true,
+                            None => self.wait_at(self.position()),
+                        }
                     }
                     return Err(e);
                 }
@@ -428,6 +479,10 @@ impl Decoder {
     /// Moves to `ms` exactly; the next emitted frame is the one at `ms`. On a streamed source
     /// whose bytes there are missing the seek completes in a later [`Decoder::next_chunk`].
     pub fn seek(&mut self, ms: u64) -> Result<()> {
+        // A broadcast has no past or future to go to: joining it is the only position.
+        if self.live.is_some() {
+            return Ok(());
+        }
         let mut target = ms * self.rate as u64 / 1000;
         if let Some(d) = self.duration {
             target = target.min(d);
@@ -450,6 +505,13 @@ impl Decoder {
     fn ready(&self) -> bool {
         match &self.opener {
             SourceOpener::Sparse(file) => file.ready(READ_AHEAD),
+            SourceOpener::Live(buffer) => match &self.live {
+                // After a dry read the next reader joins the newest segment.
+                _ if !buffer.is_open() => true,
+                Some(_) if self.dry => buffer.edge_unread() >= LIVE_AHEAD,
+                Some((_, id)) => buffer.unread_of(*id) >= LIVE_AHEAD,
+                None => true,
+            },
             _ => true,
         }
     }
@@ -466,6 +528,9 @@ impl Decoder {
     /// Picks a parked stream up again: reopens it (the reader may be anywhere after a failed
     /// read) and seeks exactly where it stopped.
     fn resume(&mut self) -> Result<()> {
+        if self.dry {
+            return self.rejoin();
+        }
         let Some(at) = self.resume else {
             return Ok(());
         };
@@ -487,6 +552,20 @@ impl Decoder {
                 Ok(())
             }
         }
+    }
+
+    /// A live read ran dry mid-packet: starts over at the newest segment (skipping ahead is right
+    /// for a broadcast), keeping the listened time.
+    fn rejoin(&mut self) -> Result<()> {
+        if !self.ready() {
+            return Err(Error::Buffering);
+        }
+        let pos = self.position();
+        let fresh = Self::try_open(self.opener.clone(), self.hint.as_deref(), Join::Edge)
+            .map_err(|e| pending(live_failed(&self.opener, e)))?;
+        *self = fresh;
+        self.pos = pos;
+        Ok(())
     }
 
     fn seek_frame(&mut self, target: u64) -> Result<()> {
@@ -1036,3 +1115,7 @@ pub(crate) mod tests {
         assert_eq!(opus_preskip(b"OpusHead\x01\x02\x38\x01\x80\xbb\0\0"), 312);
     }
 }
+
+#[cfg(test)]
+#[path = "decoder_live_tests.rs"]
+mod live_tests;

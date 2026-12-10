@@ -25,3 +25,8 @@ segment, then `styp` + `sidx` + `moof` + `mdat` per 0.5 s segment):
 ffmpeg -f lavfi -i "sine=frequency=440:sample_rate=44100:duration=2" -ac 2 -c:a aac -b:a 64k -f dash -seg_duration 0.5 -use_template 1 -use_timeline 0 -init_seg_name init.m4s -media_seg_name 'seg-$Number$.m4s' out.mpd
 cat init.m4s seg-1.m4s seg-2.m4s seg-3.m4s seg-4.m4s seg-5.m4s > sine_hls_aac.m4a
 ```
+
+`live_sine.aac` is `sine_aac.m4a`'s AAC packets wrapped in ADTS headers (87 frames of 1024
+samples, 44.1 kHz stereo), what a live broadcast's segments carry after demuxing. The decoder
+tests of live sources cut it into segments and `mixtape-sync` uses it for its fill tests.
+`UPDATE_FIXTURES=1 cargo test -p mixtape-audio live_sine_fixture` regenerates it.
