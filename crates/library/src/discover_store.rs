@@ -389,6 +389,17 @@ pub fn remove_find(conn: &Connection, id: &TrackId) -> Result<bool> {
     Ok(true)
 }
 
+/// How many tracks «Находки» holds; 0 when it was never created (never creates it).
+pub fn finds_count(conn: &Connection) -> Result<u32> {
+    let Some(playlist) = get_json::<String>(conn, FINDS_KEY)?.map(PlaylistId) else {
+        return Ok(0);
+    };
+    if repo::playlist(conn, &playlist)?.is_none() {
+        return Ok(0);
+    }
+    Ok(repo::playlist_track_ids(conn, &playlist)?.len() as u32)
+}
+
 // ---------- sync ----------
 
 /// One verdict as it travels between devices (peer revision 3).
@@ -983,6 +994,18 @@ mod tests {
         assert!(!db.write(|t| add_find(t, &a, "Находки")).unwrap());
         let pl = db.write(|t| finds_playlist(t, "Находки")).unwrap();
         assert_eq!(items(&db, &pl), ["a"]);
+    }
+
+    #[test]
+    fn finds_count_is_zero_until_the_playlist_exists_and_never_creates_it() {
+        let db = db();
+        assert_eq!(db.read(finds_count).unwrap(), 0);
+        assert!(db.read(|c| get_json::<String>(c, FINDS_KEY)).unwrap().is_none(), "not created");
+        let [a, b] = ["a", "b"].map(|n| add(&db, n, n, "Band", 200_000));
+        for t in [&a, &b] {
+            db.write(|x| add_find(x, t, "Находки")).unwrap();
+        }
+        assert_eq!(db.read(finds_count).unwrap(), 2);
     }
 
     #[test]

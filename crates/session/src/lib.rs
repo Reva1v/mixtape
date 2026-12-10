@@ -158,6 +158,17 @@ pub fn plugin(host: Arc<dyn Host>) -> TauriPlugin<Wry> {
             commands::sync::download_retry,
             commands::sync::downloads_failed,
             commands::sync::downloads_subscribe,
+            commands::discover::discover_status,
+            commands::discover::discover_start,
+            commands::discover::discover_play,
+            commands::discover::discover_replay,
+            commands::discover::discover_full,
+            commands::discover::discover_judge,
+            commands::discover::discover_undo,
+            commands::discover::discover_end,
+            commands::discover::discover_close,
+            commands::discover::discover_play_finds,
+            commands::discover::discover_mix_finds,
         ])
         .build()
 }

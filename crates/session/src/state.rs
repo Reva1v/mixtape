@@ -75,6 +75,8 @@ pub struct Session {
     pub peer: crate::commands::peer::PeerState,
     /// Continue on the phone (specs 010): the live link, the transfer in flight, the hint.
     pub carry: crate::commands::carry::CarryState,
+    /// The discovery game (specs/012): the round, the pool cache, the filter of player events.
+    pub discover: crate::commands::discover::DiscoverState,
     lrclib: OnceLock<Lrclib>,
 }
 
@@ -188,6 +190,7 @@ impl Session {
             online: AtomicBool::new(true),
             peer: Default::default(),
             carry: Default::default(),
+            discover: Default::default(),
             lrclib: OnceLock::new(),
         })
     }

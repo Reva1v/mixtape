@@ -44,13 +44,13 @@
 
 ## Phase 4: PC app — `crates/session`, `src-tauri`
 
-- [ ] T017 [US1] New `crates/session/src/commands/discover.rs`: `DiscoverState` in `Session`; ts-rs types `DiscoverStatus`, `Round`, `Card`, `Reason`, `Progress`, `Summary`, `DiscoverError` kinds; commands from plan Interfaces; register in `commands/mod.rs` and `generate_handler!`
-- [ ] T018 [US1] Round flow per plan Rules: pool cache 30 min, `sources::store_tracks` for N + reserve, preview via `Player::preview`, stream prefetch of the next card through the existing resolver, generation guard, verdict only for the current card, undo, end, close (`Restore`), play finds / mix finds (`Drop`; `mix_start_seeds` from 011 when present, else `mix_start` on the first find)
-- [ ] T019 [US4] Failure path in `crates/session/src/events.rs` + `discover.rs`: `Error` or resolve failure while previewing → `discover:replace` with the next reserve card, no verdict, no error toast; reserve empty → round marked short; offline check from the session's net state → `Offline`
-- [ ] T020 [US1] Preview side effects: Discord presence, Last.fm now-playing and carry state pushes skip while `is_previewing()`; `carry_send` refuses with «Недоступно во время игры»; playback started from elsewhere during the game ends the round (`Drop`) and emits `discover:ended`
-- [ ] T021 [US1] [US4] Tests in `discover.rs` with fake player/source seams (no audio device, no network): offline → `Offline`; empty pool → `Empty` with report; short pool (5–9) → short round; verdict for a stale card ignored; two verdicts for one card → one row; swipe during loading (verdict before `playing`) advances and the stale `PreviewEnded` is ignored; undo of a find removes it from «Находки»; failure → replacement without verdict; reserve exhausted → short summary; close restores the stash paused; play finds drops it; carry refused while previewing
-- [ ] T022 Regenerate ts-rs bindings into `ui/src/lib/ipc/bindings/` the way the repo does it
-- [ ] T023 `cargo test -p mixtape-session`, `cargo clippy -p mixtape-session -- -D warnings`, `cargo check -p mixtape`
+- [X] T017 [US1] New `crates/session/src/commands/discover.rs`: `DiscoverState` in `Session`; ts-rs types `DiscoverStatus`, `Round`, `Card`, `Reason`, `Progress`, `Summary`, `DiscoverError` kinds; commands from plan Interfaces; register in `commands/mod.rs` and `generate_handler!`
+- [X] T018 [US1] Round flow per plan Rules: pool cache 30 min, `sources::store_tracks` for N + reserve, preview via `Player::preview`, stream prefetch of the next card through the existing resolver, generation guard, verdict only for the current card, undo, end, close (`Restore`), play finds / mix finds (`Drop`; `mix_start_seeds` from 011 when present, else `mix_start` on the first find)
+- [X] T019 [US4] Failure path in `crates/session/src/events.rs` + `discover.rs`: `Error` or resolve failure while previewing → `discover:replace` with the next reserve card, no verdict, no error toast; reserve empty → round marked short; offline check from the session's net state → `Offline`
+- [X] T020 [US1] Preview side effects: Discord presence, Last.fm now-playing and carry state pushes skip while `is_previewing()`; `carry_send` refuses with «Недоступно во время игры»; playback started from elsewhere during the game ends the round (`Drop`) and emits `discover:ended`
+- [X] T021 [US1] [US4] Tests in `discover.rs` with fake player/source seams (no audio device, no network): offline → `Offline`; empty pool → `Empty` with report; short pool (5–9) → short round; verdict for a stale card ignored; two verdicts for one card → one row; swipe during loading (verdict before `playing`) advances and the stale `PreviewEnded` is ignored; undo of a find removes it from «Находки»; failure → replacement without verdict; reserve exhausted → short summary; close restores the stash paused; play finds drops it; carry refused while previewing
+- [X] T022 Regenerate ts-rs bindings into `ui/src/lib/ipc/bindings/` the way the repo does it
+- [X] T023 `cargo test -p mixtape-session`, `cargo clippy -p mixtape-session -- -D warnings`, `cargo check -p mixtape`
 
 ---
 
