@@ -84,6 +84,7 @@ pub fn plugin(host: Arc<dyn Host>) -> TauriPlugin<Wry> {
             commands::mix::track_set_liked,
             commands::mix::track_download,
             commands::mix::mix_start,
+            commands::mix::mix_start_seeds,
             commands::mix::mix_select_chip,
             commands::mix::mix_continue_local,
             commands::home::home_get,

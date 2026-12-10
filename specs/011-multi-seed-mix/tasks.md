@@ -54,11 +54,11 @@ Crates `mixtape-player`, `mixtape-sync`, `mixtape-yt` only.
 
 ## Phase 3: PC backend — `crates/session` (US1, US3)
 
-- [ ] T020 [US1] `crates/session/src/commands/mix.rs`: `mix_start_seeds(track_ids) -> CmdResult<MixStartReport>` per plan Rules (`prepare_seeds` with `st.audio` as `source_of`, `play_seeds` at once, then no request when offline / no account / no YouTube seed, else `radio_mix::start`, `PLAY_REQUESTS` check, `start_blend`); returns `radio_mix::report(..)`; failures map through `yt_error` (`Auth` → `account::auth_failed`)
-- [ ] T021 [US1] Same file: `mix_start(track_id)` keeps today's flow on the new code (`need_account`, `radio_mix::start(&[id])`, `NotFound` when the blend is empty, `PLAY_REQUESTS`, `start_blend`); `top_up` → `radio_mix::more` with `player.queued_ids()`, the `mix:offline` emit unchanged; delete the local `page_of`; `mix_select_chip` and `crates/session/src/commands/home.rs` (`mix_start_playlist`) call `radio_mix::page_of`; register `mix_start_seeds` in `commands/mod.rs` and `generate_handler!`
-- [ ] T022 [US1] Tests in `crates/session/src/commands/mix.rs` via a seam over `RadioSource` (no network, no audio device): report for blend / partial failure / all failed / offline (no request sent) / no account (no request sent, seeds queued) / only local / spread 7 → 5 / duplicates only → 1 seed; superseded request leaves the newer queue; one-seed `mix_start` produces the same queue as before and leaves the queue alone on error
-- [ ] T023 Regenerate ts-rs bindings (`MixStartReport`, `QueueView`) into `ui/src/lib/ipc/bindings/` the way the repo does it
-- [ ] T024 `cargo test -p mixtape-session` and `cargo clippy -p mixtape-session -- -D warnings` green; `cargo check -p mixtape`
+- [X] T020 [US1] `crates/session/src/commands/mix.rs`: `mix_start_seeds(track_ids) -> CmdResult<MixStartReport>` per plan Rules (`prepare_seeds` with `st.audio` as `source_of`, `play_seeds` at once, then no request when offline / no account / no YouTube seed, else `radio_mix::start`, `PLAY_REQUESTS` check, `start_blend`); returns `radio_mix::report(..)`; failures map through `yt_error` (`Auth` → `account::auth_failed`)
+- [X] T021 [US1] Same file: `mix_start(track_id)` keeps today's flow on the new code (`need_account`, `radio_mix::start(&[id])`, `NotFound` when the blend is empty, `PLAY_REQUESTS`, `start_blend`); `top_up` → `radio_mix::more` with `player.queued_ids()`, the `mix:offline` emit unchanged; delete the local `page_of`; `mix_select_chip` and `crates/session/src/commands/home.rs` (`mix_start_playlist`) call `radio_mix::page_of`; register `mix_start_seeds` in `commands/mod.rs` and `generate_handler!`
+- [X] T022 [US1] Tests in `crates/session/src/commands/mix.rs` via a seam over `RadioSource` (no network, no audio device): report for blend / partial failure / all failed / offline (no request sent) / no account (no request sent, seeds queued) / only local / spread 7 → 5 / duplicates only → 1 seed; superseded request leaves the newer queue; one-seed `mix_start` produces the same queue as before and leaves the queue alone on error
+- [X] T023 Regenerate ts-rs bindings (`MixStartReport`, `QueueView`) into `ui/src/lib/ipc/bindings/` the way the repo does it
+- [X] T024 `cargo test -p mixtape-session` and `cargo clippy -p mixtape-session -- -D warnings` green; `cargo check -p mixtape`
 
 ---
 

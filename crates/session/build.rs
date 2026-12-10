@@ -26,6 +26,7 @@ const COMMANDS: &[&str] = &[
     "track_set_liked",
     "track_download",
     "mix_start",
+    "mix_start_seeds",
     "recognize_start",
     "recognize_cancel",
     "recognize_level",
