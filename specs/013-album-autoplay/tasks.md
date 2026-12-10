@@ -24,34 +24,34 @@ build, clippy, tests and the mutation check run once after the merge. No agent b
 
 ## Phase 2: Core — `mixtape-player`, `mixtape-sync` (blocks everything)
 
-- [ ] T002 [US1] `crates/player/src/autoplay.rs` (new, `pub mod`, re-exports in `lib.rs`): `AUTOPLAY_AHEAD`,
+- [X] T002 [US1] `crates/player/src/autoplay.rs` (new, `pub mod`, re-exports in `lib.rs`): `AUTOPLAY_AHEAD`,
   `AUTOPLAY_TIMEOUT`, `AutoplayRequest`, `Facts`, `Phase`, `Autoplay` with `set_enabled`, `reset`, `due`, `begin`,
   `accepts`, `appended`, `failed`, `retry`, `dismiss`, `ran_out`, `take_waiting` per plan; `mix::next_generation`
   becomes `pub(crate)`
-- [ ] T003 [US1][US2] Tests in `autoplay.rs`: `due` truth table (disabled; `Mix` context; mix session in an album
+- [X] T003 [US1][US2] Tests in `autoplay.rs`: `due` truth table (disabled; `Mix` context; mix session in an album
   context; repeat Off/All/One; Playing/Buffering/Loading vs Paused/Idle; remaining 0, 1, 2; each phase; empty queue);
   `begin` twice → `None` the second time; `reset` → new generation, `accepts(old)` false; `failed(gen, true)` → one
   `retry`, then `failed(gen, true)` again → no retry; `failed(gen, false)` → no retry; stale `failed` ignored; `dismiss`
   → never due until `reset`; `ran_out` false outside `Loading`; `take_waiting` true once
-- [ ] T004 [US1] `crates/player/src/mix.rs`: `MixSession::continue_from(seed, page, queued)` (011 feed shape, one
+- [X] T004 [US1] `crates/player/src/mix.rs`: `MixSession::continue_from(seed, page, queued)` (011 feed shape, one
   feed); tests: queued ids and the seed skipped, page order kept, all-queued page → empty, a later `accept_more` page
   with a queued id skips it
-- [ ] T005 [US2] `crates/player/src/queue.rs`: `shuffle_upcoming` stops at the first upcoming `Origin::Mix` item in a
+- [X] T005 [US2] `crates/player/src/queue.rs`: `shuffle_upcoming` stops at the first upcoming `Origin::Mix` item in a
   non-`Mix` context; `mix_items_ahead()`; tests: shuffle on with an album of 8 + 5 mix items keeps the mix items last
   and in order (100 seeded runs); shuffle off restores album order then mix; mix appended while shuffled lands last
   and survives shuffle off; `Mix` context still shuffles everything ahead; `mix_items_ahead` ignores played mix items;
   current item being a mix item → shuffles the rest as today
-- [ ] T006 [US1][US4] `crates/player/src/player.rs`: `Inner.autoplay`, `PlayerEvent::AutoplayDue`, `check_autoplay`
+- [X] T006 [US1][US4] `crates/player/src/player.rs`: `Inner.autoplay`, `PlayerEvent::AutoplayDue`, `check_autoplay`
   (after the lock) at the end of `Started`, `edit_queue`, `set_repeat`, `set_shuffle`, `set_autoplay`, `play()`;
   `set_autoplay`; `reset()` in `play_tracks`, `start_mix_from`, 011's `play_seeds`/`start_blend`, `restore_snapshot`
-- [ ] T007 [US1][US4] Same file: `queue_ran_out` in the `Ended` `last` path (not on sleep `StopOnNext`), in
+- [X] T007 [US1][US4] Same file: `queue_ran_out` in the `Ended` `last` path (not on sleep `StopOnNext`), in
   `start_current` when `advance(false)` is `None` (not when `MAX_SKIPS` ran out), in the `Error` path when
   `advance(false)` is `None`; waiting cleared on any `Started`
-- [ ] T008 [US1][US2] Same file: `autoplay_accept`, `autoplay_failed`, `autoplay_retry`, `autoplay_dismiss`; the
+- [X] T008 [US1][US2] Same file: `autoplay_accept`, `autoplay_failed`, `autoplay_retry`, `autoplay_dismiss`; the
   dismiss-on-edit rule after `edit_queue` (drops `inner.mix`); `mix_accept_chip` keeps every surviving item in `kept`;
   `QueueView.autoplay_seed` (`crates/player/src/state.rs`, `#[ts(optional)]`, skipped when `None`);
   `crates/player/tests/shutdown.rs` gains the `AutoplayDue` arm
-- [ ] T009 [US1][US2][US4] Tests in `player.rs` with the existing test player (test sink, fake streams, temp db; no
+- [X] T009 [US1][US2][US4] Tests in `player.rs` with the existing test player (test sink, fake streams, temp db; no
   sound): 5-track album → one `AutoplayDue { seed: t5 }` at t4's `Started`; repeat all / one → none; repeat switched
   off while t5 plays → due at once; album of 1 track → due at its `Started`; a single unplayable track → no event,
   `Idle`; double trigger (t4 `Started` twice, an edit, repeat toggled Off→All→Off while `Loading`) → one event;
@@ -66,14 +66,14 @@ build, clippy, tests and the mutation check run once after the merge. No agent b
   track → no event until `play()`; sleep «until end of track» on t5 while `Loading` → `Idle`, the later page only
   appends; chip switch after autoplay → no album track among the chip's fresh tracks; shuffle on with the seed
   being the last item in play order; `QueueView` serde without `autoplaySeed` when `None`
-- [ ] T010 [P] [US1] `crates/sync/src/radio_mix.rs`: `MAX_EMPTY_PAGES`, `after_queue(src, http, db, covers, seed,
+- [X] T010 [P] [US1] `crates/sync/src/radio_mix.rs`: `MAX_EMPTY_PAGES`, `after_queue(src, http, db, covers, seed,
   queued, source_of)` reusing `start`'s fetch / `Avoid` / store code with `Avoid` pre-filled from `queued`
-- [ ] T011 [US1][US4] Tests for T010 with the fake `RadioSource` and a temp db: queue ids dropped; a clip of a queue
+- [X] T011 [US1][US4] Tests for T010 with the fake `RadioSource` and a temp db: queue ids dropped; a clip of a queue
   track mapped by `source_of` dropped; «Song (Official Video)» twin of a queue track dropped; «Song (Live)» kept;
   first page all queue tracks → page 2 read and used; pages 1–3 all queue tracks → `NoRadio` after exactly 3 calls;
   page 1 empty without continuation → `NoRadio` after 1 call; `Network` → `Offline`; `Auth` → `Auth`; tracks stored
   in the library
-- [ ] T012 `cargo test -p mixtape-player -p mixtape-sync` and `cargo clippy -p mixtape-player -p mixtape-sync
+- [X] T012 `cargo test -p mixtape-player -p mixtape-sync` and `cargo clippy -p mixtape-player -p mixtape-sync
   --all-targets -- -D warnings` green
 
 **Checkpoint**: merge core to the feature branch; then T013 (phone tag) and Phases 3–4 in parallel.

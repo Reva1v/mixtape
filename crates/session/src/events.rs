@@ -134,6 +134,8 @@ pub fn on_player_event(app: &AppHandle, ev: PlayerEvent) {
         }
         // The discovery game took it above (`discover:preview ended`).
         PlayerEvent::PreviewEnded { .. } => {}
+        // Spec 013 T014 wires the fetch; until then the album ends as before.
+        PlayerEvent::AutoplayDue(_) => {}
     }
 }
 
