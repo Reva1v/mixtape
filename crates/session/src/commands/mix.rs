@@ -3,14 +3,14 @@
 
 use super::{CmdResult, blocking};
 use crate::commands::library::emit_changed;
-use crate::commands::player::PLAY_REQUESTS;
+use crate::commands::player::{PLAY_REQUESTS, PlayRequests};
 use crate::state::Session;
 use mixtape_core::{AppError, ErrorKind, TrackId, TrackState, tr};
 use mixtape_library::views::ViewKind;
 use mixtape_library::cache_lru::Promote;
 use mixtape_library::{cache_lru, jobs, likes, repo};
-use mixtape_player::{CursorUpdate, MorePage};
-use mixtape_sync::radio_mix;
+use mixtape_player::{MixPage, MorePage, MoreRequest, Player};
+use mixtape_sync::radio_mix::{self, Attempt, BlendError, BlendErrorKind, MixStartReport, RadioSource, SeedsOnlyReason, SourceOf};
 use mixtape_yt::YtError;
 use mixtape_yt::radio::RadioChip;
 use std::sync::Arc;
@@ -44,27 +44,118 @@ pub(super) fn yt_error(st: &Session, e: YtError) -> AppError {
     e.into()
 }
 
-#[tauri::command]
-pub async fn mix_start(state: St<'_>, track_id: TrackId) -> CmdResult<()> {
-    let st = state.inner().clone();
-    need_account(&st)?;
-    let req = PLAY_REQUESTS.begin();
-    let mut radio = st.yt.radio(&track_id).await.map_err(|e| yt_error(&st, e))?;
-    // A clip seed comes back as its audio version first; keep one of the two.
-    let seed_title = st
-        .db
-        .read(|c| repo::track(c, &track_id))
-        .ok()
-        .flatten()
-        .map(|t| t.title.to_lowercase());
-    if let Some(first) = radio.tracks.first()
-        && first.id != track_id
-        && seed_title.as_deref() == Some(first.title.to_lowercase().as_str())
-    {
-        radio.tracks.remove(0);
+// ---------- the flows, behind a seam ----------
+//
+// The commands only gather the shell's parts (`Env`); the logic below takes them as arguments so
+// a test can fake the radios and the player: no network, no audio device (spec 011 T022).
+// `PlayRequests` is passed in for the same reason: the global one is shared by every test.
+
+/// What the flows need from the player. The real one is [`Live`].
+///
+/// The writing calls return a `Send` future because the real ones run on the blocking pool
+/// (they save the queue); the rest only take a lock.
+pub(crate) trait MixPlayer: Sync {
+    /// Queues `seeds` and starts the first at once.
+    // 013 (autoplay): `Player::play_seeds` and `start_blend` reset autoplay themselves, so a
+    // new selection never inherits a half-run autoplay; nothing here has to know about it.
+    fn play_seeds(&self, seeds: Vec<TrackId>) -> impl Future<Output = CmdResult<()>> + Send;
+    fn start_blend(&self, seeds: Vec<TrackId>, page: MixPage) -> impl Future<Output = CmdResult<()>> + Send;
+    fn accept_more(&self, generation: u64, page: MorePage) -> impl Future<Output = CmdResult<()>> + Send;
+    fn more_failed(&self, generation: u64);
+    fn queued_ids(&self) -> Vec<TrackId>;
+}
+
+/// The engine's player.
+pub(crate) struct Live(pub Arc<Player>);
+
+impl MixPlayer for Live {
+    fn play_seeds(&self, seeds: Vec<TrackId>) -> impl Future<Output = CmdResult<()>> + Send {
+        let p = self.0.clone();
+        blocking(move || {
+            p.play_seeds(seeds);
+            Ok(())
+        })
     }
-    let page = radio_mix::page_of(st.yt.http(), &st.db, &st.covers, radio).await?;
-    if page.tracks.is_empty() {
+
+    fn start_blend(&self, seeds: Vec<TrackId>, page: MixPage) -> impl Future<Output = CmdResult<()>> + Send {
+        let p = self.0.clone();
+        blocking(move || {
+            p.start_blend(seeds, page);
+            Ok(())
+        })
+    }
+
+    fn accept_more(&self, generation: u64, page: MorePage) -> impl Future<Output = CmdResult<()>> + Send {
+        let p = self.0.clone();
+        blocking(move || {
+            p.mix_accept_more(generation, page);
+            Ok(())
+        })
+    }
+
+    fn more_failed(&self, generation: u64) {
+        self.0.mix_more_failed(generation);
+    }
+
+    fn queued_ids(&self) -> Vec<TrackId> {
+        self.0.queued_ids()
+    }
+}
+
+/// Everything a flow touches outside itself.
+pub(crate) struct Env<'a, S, P> {
+    pub src: &'a S,
+    pub player: &'a P,
+    pub http: &'a reqwest::Client,
+    pub db: &'a mixtape_library::Db,
+    pub covers: &'a mixtape_artwork::CoverStore,
+    pub requests: &'a PlayRequests,
+    pub source_of: SourceOf<'a>,
+    /// An expired sign-in was seen: tell the account module (the PC's `yt_error` path).
+    pub on_auth: &'a (dyn Fn() + Sync),
+}
+
+/// What the shell knows about the connection before any request.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Ready {
+    pub online: bool,
+    pub account: bool,
+}
+
+fn blend_error(on_auth: &(dyn Fn() + Sync), e: BlendError) -> AppError {
+    if e.kind == BlendErrorKind::Auth {
+        on_auth();
+    }
+    if let Some(cause) = e.cause {
+        return cause;
+    }
+    let kind = match e.kind {
+        BlendErrorKind::Auth => ErrorKind::Auth,
+        BlendErrorKind::Offline => ErrorKind::Network,
+        BlendErrorKind::NoRadio | BlendErrorKind::Library => ErrorKind::NotFound,
+    };
+    AppError::new(kind, e.to_string())
+}
+
+/// A one-track mix, as before spec 011: waits for the radio, and an error leaves the queue alone.
+pub(crate) async fn start_one<S: RadioSource + Sync, P: MixPlayer>(
+    env: &Env<'_, S, P>,
+    track_id: TrackId,
+) -> CmdResult<()> {
+    let req = env.requests.begin();
+    let blend = radio_mix::start(
+        env.src,
+        env.http,
+        env.db,
+        env.covers,
+        std::slice::from_ref(&track_id),
+        env.source_of,
+    )
+    .await
+    .map_err(|e| blend_error(env.on_auth, e))?;
+    // `start` drops the seed's own clip/audio twin and anything else the queue should not repeat;
+    // a radio that is nothing but those leaves nothing to play.
+    if blend.page.tracks.is_empty() {
         return Err(AppError::new(
             ErrorKind::NotFound,
             tr(
@@ -74,14 +165,138 @@ pub async fn mix_start(state: St<'_>, track_id: TrackId) -> CmdResult<()> {
             ),
         ));
     }
-    if !PLAY_REQUESTS.is_latest(req) {
+    if !env.requests.is_latest(req) {
         return Ok(());
     }
-    blocking(move || {
-        st.player()?.start_mix(track_id, page);
-        Ok(())
-    })
-    .await
+    env.player.start_blend(vec![track_id], blend.page).await
+}
+
+/// The selection flow (see [`mix_start_seeds`]).
+pub(crate) async fn start_seeds<S: RadioSource + Sync, P: MixPlayer>(
+    env: &Env<'_, S, P>,
+    ready: Ready,
+    track_ids: Vec<TrackId>,
+) -> CmdResult<MixStartReport> {
+    let seeds = radio_mix::prepare_seeds(env.db, &track_ids, env.source_of)?;
+    if seeds.queue_seeds.is_empty() {
+        return Err(AppError::new(
+            ErrorKind::NotFound,
+            tr(
+                "Nothing to play in the selection",
+                "У виділеному нічого грати",
+                "В выбранном нечего играть",
+            ),
+        ));
+    }
+    // Begun before the seeds start so that anything the user plays meanwhile (or a second mix)
+    // supersedes this blend instead of being overwritten by it.
+    let req = env.requests.begin();
+    env.player.play_seeds(seeds.queue_seeds.clone()).await?;
+
+    // No YouTube seed, no connection or no account: the seeds are all there will be, and no
+    // request is sent.
+    let skip = if seeds.picked.is_empty() {
+        Some(SeedsOnlyReason::LocalOnly)
+    } else if !ready.online {
+        Some(SeedsOnlyReason::Offline)
+    } else if !ready.account {
+        Some(SeedsOnlyReason::NoAccount)
+    } else {
+        None
+    };
+    if let Some(why) = skip {
+        return Ok(radio_mix::report(&seeds, Attempt::Skipped(why)));
+    }
+
+    match radio_mix::start(env.src, env.http, env.db, env.covers, &seeds.picked, env.source_of).await {
+        Ok(blend) => {
+            // A newer play request owns the queue now; this blend must not replace it.
+            if env.requests.is_latest(req) {
+                env.player
+                    .start_blend(blend.queue_order(&seeds.queue_seeds), blend.page.clone())
+                    .await?;
+            }
+            Ok(radio_mix::report(&seeds, Attempt::Blend(&blend)))
+        }
+        Err(e) => {
+            if e.kind == BlendErrorKind::Auth {
+                (env.on_auth)();
+            }
+            tracing::warn!(kind = ?e.kind, failed = e.failed.len(), "mix from a selection did not start");
+            Ok(radio_mix::report(&seeds, Attempt::Failed(&e)))
+        }
+    }
+}
+
+/// The next page of every feed of the running mix. Returns the error when the fetch failed (the
+/// player has been told), for the shell's offline hint.
+pub(crate) async fn top_up_run<S: RadioSource + Sync, P: MixPlayer>(
+    env: &Env<'_, S, P>,
+    req: MoreRequest,
+) -> Option<AppError> {
+    let generation = req.generation;
+    let queued = env.player.queued_ids();
+    let page = radio_mix::more(env.src, env.http, env.db, env.covers, &req, &queued, env.source_of).await;
+    let failure = match page {
+        Ok(page) => match env.player.accept_more(generation, page).await {
+            Ok(()) => return None,
+            Err(e) => e,
+        },
+        Err(e) => {
+            if e.kind == ErrorKind::Auth {
+                (env.on_auth)();
+            }
+            e
+        }
+    };
+    tracing::warn!(error = %failure.message, "mix continuation failed");
+    env.player.more_failed(generation);
+    Some(failure)
+}
+
+#[tauri::command]
+pub async fn mix_start(state: St<'_>, track_id: TrackId) -> CmdResult<()> {
+    let st = state.inner().clone();
+    need_account(&st)?;
+    let player = st.player()?;
+    let source_of = |id: &TrackId| st.audio.source(id);
+    let env = Env {
+        src: &*st.yt,
+        player: &Live(player),
+        http: st.yt.http(),
+        db: &st.db,
+        covers: &st.covers,
+        requests: &PLAY_REQUESTS,
+        source_of: &source_of,
+        on_auth: &|| crate::account::auth_failed(&st.app, false),
+    };
+    start_one(&env, track_id).await
+}
+
+/// «Включить микс» on a selection: the selected tracks play at once, the blend of their radios
+/// replaces the queue when it arrives (spec 011). Every outcome is an `Ok` report; only "nothing
+/// to play" and engine failures are errors. The seeds are queued before any network question, so
+/// offline, no account, or a failed radio all still play the selection.
+#[tauri::command]
+pub async fn mix_start_seeds(state: St<'_>, track_ids: Vec<TrackId>) -> CmdResult<MixStartReport> {
+    let st = state.inner().clone();
+    let player = st.player()?;
+    let source_of = |id: &TrackId| st.audio.source(id);
+    let env = Env {
+        src: &*st.yt,
+        player: &Live(player),
+        http: st.yt.http(),
+        db: &st.db,
+        covers: &st.covers,
+        requests: &PLAY_REQUESTS,
+        source_of: &source_of,
+        on_auth: &|| crate::account::auth_failed(&st.app, false),
+    };
+    let ready = Ready {
+        online: st.online.load(Ordering::SeqCst),
+        account: st.yt.is_authenticated(),
+    };
+    start_seeds(&env, ready, track_ids).await
 }
 
 #[tauri::command]
@@ -144,7 +359,7 @@ pub async fn mix_continue_local(state: St<'_>) -> CmdResult<()> {
     .await
 }
 
-/// Called on every queue change: fetches the next page when the running mix is low.
+/// Called on every queue change: fetches the next page of every feed when the running mix is low.
 pub fn top_up(st: &Arc<Session>) {
     let Some(player) = st.running_player() else {
         return;
@@ -153,31 +368,23 @@ pub fn top_up(st: &Arc<Session>) {
         return;
     };
     let st = st.clone();
-    // One-radio mixes only so far: the request carries a single cursor.
-    let Some(cursor) = req.cursors.first().cloned() else {
-        return;
-    };
     tauri::async_runtime::spawn(async move {
-        let page = match st.yt.radio_more(&cursor.playlist_id, &cursor.continuation).await {
-            Ok(radio) => radio_mix::page_of(st.yt.http(), &st.db, &st.covers, radio).await,
-            Err(e) => Err(yt_error(&st, e)),
+        let source_of = |id: &TrackId| st.audio.source(id);
+        let env = Env {
+            src: &*st.yt,
+            player: &Live(player.clone()),
+            http: st.yt.http(),
+            db: &st.db,
+            covers: &st.covers,
+            requests: &PLAY_REQUESTS,
+            source_of: &source_of,
+            on_auth: &|| crate::account::auth_failed(&st.app, false),
         };
-        match page {
-            Ok(page) => {
-                let update = CursorUpdate {
-                    feed: cursor.feed,
-                    playlist_id: page.playlist_id,
-                    continuation: page.continuation,
-                };
-                player.mix_accept_more(req.generation, MorePage { tracks: page.tracks, updates: vec![update] });
-            }
-            Err(e) => {
-                tracing::warn!(error = %e.message, "mix continuation failed");
-                player.mix_more_failed(req.generation);
-                if e.kind == ErrorKind::Network && player.remaining() <= 1 {
-                    crate::host::emit(&st.app, "mix:offline", ());
-                }
-            }
+        if let Some(e) = top_up_run(&env, req).await
+            && e.kind == ErrorKind::Network
+            && player.remaining() <= 1
+        {
+            crate::host::emit(&st.app, "mix:offline", ());
         }
     });
 }
@@ -329,3 +536,7 @@ pub fn autosave(st: &Arc<Session>, id: &TrackId, full_plays: u32) {
         Err(e) => tracing::warn!(error = %e, "autosave failed"),
     }
 }
+
+#[cfg(test)]
+#[path = "mix_tests.rs"]
+mod tests;

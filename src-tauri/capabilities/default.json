@@ -45,6 +45,7 @@
     "mixtape:allow-track-set-liked",
     "mixtape:allow-track-download",
     "mixtape:allow-mix-start",
+    "mixtape:allow-mix-start-seeds",
     "mixtape:allow-recognize-start",
     "mixtape:allow-recognize-cancel",
     "mixtape:allow-recognize-level",
