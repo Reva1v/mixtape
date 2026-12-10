@@ -4,7 +4,7 @@
 // library. Commands it doesn't know fail the way a missing core does.
 //
 // URL switches: `lang=en|uk|ru` (interface language), `mock=off` (no account),
-// `scene=home|album|library|stats|fullscreen|queue|mini|discover` (open that screen with a track playing),
+// `scene=home|album|library|stats|fullscreen|queue|autoplay|mini|discover` (open that screen with a track playing),
 // `peer=paired|firewall` (Settings → «Phone» paired, or not paired with the firewall rule missing).
 // `discover=offline|empty|short|guest` (the discovery game: no network, nothing new, a short round, a guest account).
 // `mix=offline|noRadio|local|failed` (the mix from selected tracks plays only the seeds: no network, no radio, local files
@@ -349,6 +349,21 @@ const queue: QueueView = {
   })),
 };
 
+// An album that ended into autoplay's mix (`scene=autoplay`): the album part, then the divider
+// «Up next: mix from …» before the mix items, with the mix's chips.
+const albumPart = albumTracks(0).slice(0, 6);
+const autoplayQueue: QueueView = {
+  items: [...albumPart, ...albumTracks(4).slice(0, 5)].map((track, uid) => ({
+    uid: 100 + uid,
+    origin: uid < albumPart.length ? "context" : "mix",
+    track,
+  })),
+  current: albumPart.length - 1,
+  context: { kind: "album", id: albums[0].id },
+  autoplaySeed: albumPart[albumPart.length - 1].id,
+  chips: queue.chips,
+};
+
 const LYRICS = [
   "Streetlights hum a slower song",
   "The avenue is warm and wide",
@@ -612,7 +627,7 @@ mockIPC(
       case "app_ready":
         return null;
       case "prefs_get":
-        return { smoothBackground: true, crossfade: false, crossfadeSec: 6, mixFullscreen: false, autoUpdate: true, ytdlpAutoUpdate: true, iconStyle: "outline", language: lang, closeToTray: true, discordPresence: true, normalizeVolume: true, smartTransitions: false, streamLinks: "auto" };
+        return { smoothBackground: true, crossfade: false, crossfadeSec: 6, mixFullscreen: false, autoUpdate: true, ytdlpAutoUpdate: true, iconStyle: "outline", language: lang, closeToTray: true, discordPresence: true, normalizeVolume: true, smartTransitions: false, streamLinks: "auto", autoplay: true };
       case "prefs_set":
         streamMode = (a.prefs as { streamLinks?: StreamLinksStatus["mode"] } | undefined)?.streamLinks ?? "auto";
         return null;
@@ -789,7 +804,7 @@ mockIPC(
         return new Promise((r) => setTimeout(() => r(report), 600));
       }
       case "queue_get":
-        return scene ? queue : { items: [], context: { kind: "none" }, mixSource: startedMix };
+        return scene === "autoplay" ? autoplayQueue : scene ? queue : { items: [], context: { kind: "none" }, mixSource: startedMix };
       case "lyrics_get":
         return a.trackId === NOW.id ? lyrics : null;
       case "album_get": {
@@ -911,6 +926,7 @@ switch (scene) {
     router.current = { name: "discover" };
     break;
   case "queue":
+  case "autoplay":
     layout.drawer = "queue";
     break;
   case "fullscreen":

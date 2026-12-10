@@ -53,4 +53,9 @@ discordPresence: boolean,
 /**
  * Where stream links come from (direct clients first, or yt-dlp only).
  */
-streamLinks: StreamLinks, };
+streamLinks: StreamLinks, 
+/**
+ * When an album or playlist ends, a mix from its last track plays on (spec 013). Needs a
+ * YouTube Music account; without one the queue simply ends.
+ */
+autoplay: boolean, };

@@ -16,6 +16,7 @@
   import { t } from "$lib/i18n";
   import { trackMenu } from "./trackMenu";
   import { queueTitle } from "$lib/stores/mixSeeds";
+  import { dividerAt, queueRows, toQueueIndex, toRow, type QueueRow } from "$lib/stores/queueRows";
   import Cover from "./Cover.svelte";
   import Equalizer from "./Equalizer.svelte";
   import IconButton from "./IconButton.svelte";
@@ -68,6 +69,14 @@
 
   const shown = $derived(building ? items.slice(0, currentIndex + 1) : items);
   const hasUpcoming = $derived(!building && items.length > currentIndex + 1);
+
+  // After an album or playlist, autoplay's mix follows it; a divider row marks the seam. The list,
+  // the drag and the scroll all work in rows, the core in queue indexes: `toQueueIndex` / `toRow`
+  // translate around the divider (row number `divAt`, -1 without one).
+  const context = $derived(view?.context ?? { kind: "none" as const });
+  const divAt = $derived(dividerAt(shown, context));
+  const rows = $derived(queueRows(shown, context, view?.autoplaySeed));
+  const currentRow = $derived(currentIndex < 0 ? -1 : toRow(currentIndex, divAt));
 
   // Rows that appear in an update (new mix, another chip, the next page of a mix, tracks
   // added) slide up and fade in, staggered; only rows mounted right then (the ones in
@@ -203,8 +212,11 @@
     if (!drag || !listEl) return;
     drag.dy = drag.y - drag.startY + (listEl.scrollTop - drag.startScroll);
     const at = drag.from + drag.dy / drag.step;
-    drag.replace = currentIndex >= 0 && Math.abs(at - currentIndex) < 0.35;
-    drag.to = drag.replace ? drag.from : Math.max(0, Math.min(items.length - 1, drag.from + Math.round(drag.dy / drag.step)));
+    drag.replace = currentRow >= 0 && Math.abs(at - currentRow) < 0.35;
+    let to = drag.replace ? drag.from : Math.max(0, Math.min(rows.length - 1, drag.from + Math.round(drag.dy / drag.step)));
+    // The divider is not a slot: the row stays on its own side until it is dragged past it.
+    if (to === divAt) to = drag.from < divAt ? divAt - 1 : divAt + 1;
+    drag.to = to;
   }
 
   function move(ev: PointerEvent) {
@@ -259,18 +271,20 @@
     // Glide into the target slot, then commit without animating the reflow.
     d.settling = true;
     d.dy = (d.to - d.from) * d.step;
+    const fromAt = toQueueIndex(d.from, divAt);
+    const toAt = toQueueIndex(d.to, divAt);
     setTimeout(() => {
-      if (!view) return;
+      if (!view || fromAt === null || toAt === null) return;
       const next = [...view.items];
-      const [moved] = next.splice(d.from, 1);
-      next.splice(d.to, 0, moved);
+      const [moved] = next.splice(fromAt, 1);
+      next.splice(toAt, 0, moved);
       // Keep the highlight on the playing track while the core catches up.
       const playingUid = view.current != null ? view.items[view.current].uid : null;
       const current = playingUid == null ? view.current : next.findIndex((x) => x.uid === playingUid);
       instant = true;
       view = { ...view, items: next, current };
       drag = null;
-      void invoke("queue_move", { uid: d.uid, toIndex: d.to });
+      void invoke("queue_move", { uid: d.uid, toIndex: toAt });
       requestAnimationFrame(() => requestAnimationFrame(() => (instant = false)));
     }, 220);
   }
@@ -279,11 +293,12 @@
   // the old one (which stays in history) and switch to it.
   function playInstead(d: Drag) {
     d.settling = true;
-    d.dy = (currentIndex - d.from) * d.step;
+    d.dy = (currentRow - d.from) * d.step;
+    const fromAt = toQueueIndex(d.from, divAt);
     setTimeout(() => {
-      if (!view) return;
+      if (!view || fromAt === null) return;
       const next = [...view.items];
-      const [moved] = next.splice(d.from, 1);
+      const [moved] = next.splice(fromAt, 1);
       const playingAt = next.findIndex((x) => x.uid === view!.items[currentIndex].uid);
       next.splice(playingAt + 1, 0, moved);
       instant = true;
@@ -311,7 +326,7 @@
   $effect(() => {
     if (scrolledOnce || !view || !vlist) return;
     scrolledOnce = true;
-    const at = currentIndex;
+    const at = currentRow;
     if (at > 0) queueMicrotask(() => vlist?.scrollToIndex(at, { align: "center" }));
   });
 
@@ -386,6 +401,20 @@
   </div>
 {/snippet}
 
+{#snippet divider(title: string | null, i: number)}
+  <!-- Same height as a row, so the list's arithmetic and the drag's slide distance hold. -->
+  <div
+    role="separator"
+    data-divider=""
+    class="flex h-14 items-center gap-3 px-2 text-[12px] font-medium text-ink-3 {cards ? 'mb-2 h-16 px-3' : ''}"
+    style={rowStyle(i)}
+  >
+    <span class="h-px flex-1 bg-fill-3"></span>
+    <span class="min-w-0 truncate">{title === null ? t.queue.autoplay : t.queue.autoplayFrom(title)}</span>
+    <span class="h-px flex-1 bg-fill-3"></span>
+  </div>
+{/snippet}
+
 <div class="flex h-full flex-col">
   <div class="flex h-14 shrink-0 items-center justify-between px-5" data-queue-header>
     <h2 class="min-w-0 truncate text-[16px] font-semibold">{queueTitle(view?.mixSeedCount)}</h2>
@@ -423,15 +452,19 @@
            neighbours (each item is its own stacking context). -->
       <Virtualizer
         bind:this={vlist}
-        data={shown}
+        data={rows}
         scrollRef={listEl}
         itemSize={ROW}
-        getKey={(e) => e.uid}
+        getKey={(r: QueueRow) => (r.kind === "divider" ? -1 : r.entry.uid)}
         keepMounted={drag?.active ? [drag.from] : undefined}
         itemProps={({ index }) => (drag?.active && index === drag.from ? { style: { "z-index": "10" } } : undefined)}
       >
-        {#snippet children(e: QueueEntry, i: number)}
-          {@render row(e, i, i === currentIndex)}
+        {#snippet children(r: QueueRow, i: number)}
+          {#if r.kind === "divider"}
+            {@render divider(r.title, i)}
+          {:else}
+            {@render row(r.entry, i, i === currentRow)}
+          {/if}
         {/snippet}
       </Virtualizer>
       {#if building}

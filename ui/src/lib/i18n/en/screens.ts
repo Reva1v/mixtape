@@ -25,6 +25,8 @@ export const screens = {
       seconds: (n: number) => `${n} s`,
       mixFullscreen: "Go full screen when a mix starts",
       mixFullscreenHint: "“Start mix” opens the full-screen player right away.",
+      autoplay: "Autoplay",
+      autoplayHint: "When an album or playlist ends, a mix from its last track plays on. Needs a YouTube Music account.",
     },
     storage: {
       title: "Storage",

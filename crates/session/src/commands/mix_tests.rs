@@ -6,7 +6,8 @@ use mixtape_artwork::CoverStore;
 use mixtape_core::ArtistRef;
 use mixtape_library::Db;
 use mixtape_library::repo::TrackMeta;
-use mixtape_player::MixSession;
+use mixtape_player::autoplay::{Autoplay, Facts, Phase};
+use mixtape_player::{MixSession, Repeat};
 use mixtape_sync::radio_mix::Outcome;
 use mixtape_yt::api::{VideoKind, YtTrack};
 use mixtape_yt::radio::RadioPage;
@@ -88,6 +89,8 @@ struct Fake {
     next: HashMap<String, Plan>,
     calls: Mutex<Vec<String>>,
     on_radio: Option<Box<dyn Fn() + Send + Sync>>,
+    /// The first-page request never answers (a hung connection).
+    stall: bool,
 }
 
 impl Fake {
@@ -126,6 +129,9 @@ impl RadioSource for Fake {
         if let Some(hook) = &self.on_radio {
             hook();
         }
+        if self.stall {
+            std::future::pending::<()>().await;
+        }
         self.answer(format!("radio {seed}"), self.first.get(seed).cloned())
     }
 
@@ -147,9 +153,19 @@ struct FakePlayer {
     queue: Mutex<Vec<TrackId>>,
     mix: Mutex<Option<MixSession>>,
     log: Mutex<Vec<String>>,
+    /// The player's own autoplay rules (the real, pure state machine), switched on.
+    autoplay: Arc<Mutex<Autoplay>>,
 }
 
 impl FakePlayer {
+    /// A player that holds the queue `ids` and has autoplay on.
+    fn album(ids: &[u32]) -> Self {
+        let p = FakePlayer::default();
+        *p.queue.lock().unwrap() = ids_of(ids);
+        p.autoplay.lock().unwrap().set_enabled(true);
+        p
+    }
+
     fn queue(&self) -> Vec<TrackId> {
         self.queue.lock().unwrap().clone()
     }
@@ -160,6 +176,39 @@ impl FakePlayer {
 
     fn begin_more(&self, remaining: usize) -> Option<MoreRequest> {
         self.mix.lock().unwrap().as_mut()?.begin_more(remaining)
+    }
+
+    /// What the real player reads under its lock at the end of an album: one track left.
+    fn facts(&self) -> Facts {
+        let queue = self.queue();
+        Facts {
+            is_mix: false,
+            repeat: Repeat::Off,
+            active: true,
+            remaining: 0,
+            last: queue.last().cloned(),
+        }
+    }
+
+    /// The queue reached its end: the request the player would send to the shell.
+    fn autoplay_due(&self) -> Option<AutoplayRequest> {
+        let facts = self.facts();
+        self.autoplay.lock().unwrap().begin(&facts)
+    }
+
+    /// `Player::autoplay_retry`.
+    fn autoplay_retry(&self) -> Option<AutoplayRequest> {
+        let facts = self.facts();
+        self.autoplay.lock().unwrap().retry(&facts)
+    }
+
+    fn autoplay_phase(&self) -> Phase {
+        self.autoplay.lock().unwrap().phase().clone()
+    }
+
+    /// The owner replaced the queue.
+    fn autoplay_reset(&self) {
+        self.autoplay.lock().unwrap().reset();
     }
 }
 
@@ -199,6 +248,33 @@ impl MixPlayer for FakePlayer {
     fn queued_ids(&self) -> Vec<TrackId> {
         self.queue()
     }
+
+    async fn autoplay_accept(&self, generation: u64, page: MixPage) -> CmdResult<()> {
+        let mut ap = self.autoplay.lock().unwrap();
+        let Some(seed) = ap.seed().filter(|_| ap.accepts(generation)).cloned() else {
+            self.log.lock().unwrap().push("autoplay_stale".into());
+            return Ok(());
+        };
+        let (session, tracks) = MixSession::continue_from(seed, page, &self.queue());
+        if tracks.is_empty() {
+            self.log.lock().unwrap().push("autoplay_empty".into());
+            ap.failed(generation, false);
+        } else {
+            self.log.lock().unwrap().push("autoplay_accept".into());
+            ap.appended();
+            *self.mix.lock().unwrap() = Some(session);
+            self.queue.lock().unwrap().extend(tracks);
+        }
+        Ok(())
+    }
+
+    fn autoplay_failed(&self, generation: u64, network: bool) {
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("autoplay_failed network={network}"));
+        self.autoplay.lock().unwrap().failed(generation, network);
+    }
 }
 
 struct Lab {
@@ -225,6 +301,8 @@ fn lab() -> Lab {
         auth_seen: AtomicBool::new(false),
     }
 }
+
+const HOUR: Duration = Duration::from_secs(3600);
 
 const ONLINE: Ready = Ready {
     online: true,
@@ -289,6 +367,23 @@ impl Lab {
             on_auth: &on_auth,
         };
         run(start_one(&env, id))
+    }
+
+    /// The shell's side of an `AutoplayDue` on `lab.player`.
+    fn autoplay(&self, fake: &Fake, account: bool, limit: Duration, req: AutoplayRequest) {
+        let source_of = |id: &TrackId| id.clone();
+        let on_auth = || self.auth_seen.store(true, Ordering::SeqCst);
+        let env = Env {
+            src: fake,
+            player: &self.player,
+            http: &self.http,
+            db: &self.db,
+            covers: &self.covers,
+            requests: &self.requests,
+            source_of: &source_of,
+            on_auth: &on_auth,
+        };
+        run(autoplay_run(&env, account, limit, req))
     }
 
     fn top_up(&self, fake: &Fake, req: MoreRequest) -> Option<AppError> {
@@ -602,4 +697,132 @@ fn a_page_for_a_superseded_mix_is_dropped() {
     let before = lab.player.queue();
     assert!(lab.top_up(&fake, req).is_none());
     assert_eq!(lab.player.queue(), before);
+}
+
+// ---------- autoplay (spec 013) ----------
+
+/// A lab whose player holds the album `1..=3` and has asked for autoplay (seed: track 3).
+fn album_lab() -> (Lab, AutoplayRequest) {
+    let mut lab = lab();
+    lab.player = FakePlayer::album(&[1, 2, 3]);
+    let req = lab.player.autoplay_due().expect("due at the end of the album");
+    assert_eq!(req, AutoplayRequest { seed: yt(3), generation: req.generation });
+    (lab, req)
+}
+
+#[test]
+fn autoplay_appends_the_radio_after_the_album_without_its_own_tracks() {
+    let (lab, req) = album_lab();
+    // The radio of track 3 starts with the seed and brings back album track 1 and a new song.
+    let fake = Fake::default().page(3, &[1, 31, 32]);
+    lab.autoplay(&fake, true, HOUR, req);
+    assert_eq!(lab.player.queue(), ids_of(&[1, 2, 3, 31, 32]));
+    assert_eq!(lab.player.log(), ["autoplay_accept"]);
+    assert_eq!(lab.player.autoplay_phase(), Phase::Active);
+    assert_eq!(fake.calls(), ["radio vid00000003"]);
+}
+
+#[test]
+fn autoplay_without_an_account_fails_quietly_and_asks_nothing() {
+    let (lab, req) = album_lab();
+    let fake = Fake::default().page(3, &[31]);
+    lab.autoplay(&fake, false, HOUR, req);
+    assert!(fake.calls().is_empty(), "no request without an account");
+    assert_eq!(lab.player.log(), ["autoplay_failed network=false"]);
+    assert_eq!(lab.player.queue(), ids_of(&[1, 2, 3]));
+    // A missing account is no reason to retry when the network returns.
+    assert_eq!(lab.player.autoplay_phase(), Phase::Failed { retry: false });
+    assert!(lab.player.autoplay_retry().is_none());
+    assert!(!lab.auth_seen.load(Ordering::SeqCst), "not an expired sign-in");
+}
+
+#[test]
+fn a_radio_that_does_not_answer_in_time_fails_as_a_network_error() {
+    let (lab, req) = album_lab();
+    let fake = Fake {
+        stall: true,
+        ..Fake::default().page(3, &[31])
+    };
+    lab.autoplay(&fake, true, Duration::from_millis(50), req);
+    assert_eq!(lab.player.log(), ["autoplay_failed network=true"]);
+    assert_eq!(lab.player.queue(), ids_of(&[1, 2, 3]));
+    assert_eq!(lab.player.autoplay_phase(), Phase::Failed { retry: true });
+}
+
+#[test]
+fn offline_fails_then_the_network_returning_retries_exactly_once() {
+    let (lab, req) = album_lab();
+    let down = Fake::default().plan(3, Plan::Net);
+    lab.autoplay(&down, true, HOUR, req.clone());
+    assert_eq!(lab.player.log(), ["autoplay_failed network=true"]);
+    assert_eq!(lab.player.autoplay_phase(), Phase::Failed { retry: true });
+
+    // `net.rs`: the network is back. The player asks again, for the same queue.
+    let again = lab.player.autoplay_retry().expect("one retry");
+    assert_eq!(again, req);
+    // Still down: the second failure is final.
+    lab.autoplay(&down, true, HOUR, again);
+    assert_eq!(lab.player.autoplay_phase(), Phase::Failed { retry: false });
+    assert!(lab.player.autoplay_retry().is_none(), "never a second retry");
+    assert_eq!(lab.player.queue(), ids_of(&[1, 2, 3]));
+}
+
+#[test]
+fn the_retry_that_gets_through_appends_the_mix() {
+    let (lab, req) = album_lab();
+    lab.autoplay(&Fake::default().plan(3, Plan::Net), true, HOUR, req);
+    let again = lab.player.autoplay_retry().expect("one retry");
+    lab.autoplay(&Fake::default().page(3, &[31]), true, HOUR, again);
+    assert_eq!(lab.player.queue(), ids_of(&[1, 2, 3, 31]));
+    assert_eq!(lab.player.autoplay_phase(), Phase::Active);
+}
+
+#[test]
+fn a_radio_with_nothing_new_fails_without_a_retry() {
+    let (lab, req) = album_lab();
+    // Only the seed and tracks the album already has.
+    let fake = Fake::default().page(3, &[1, 2]);
+    lab.autoplay(&fake, true, HOUR, req);
+    assert_eq!(lab.player.log(), ["autoplay_failed network=false"]);
+    assert_eq!(lab.player.autoplay_phase(), Phase::Failed { retry: false });
+    assert_eq!(lab.player.queue(), ids_of(&[1, 2, 3]));
+}
+
+#[test]
+fn a_track_the_radio_cannot_make_a_mix_for_fails_without_a_retry() {
+    let (lab, req) = album_lab();
+    lab.autoplay(&Fake::default(), true, HOUR, req);
+    assert_eq!(lab.player.log(), ["autoplay_failed network=false"]);
+    assert_eq!(lab.player.autoplay_phase(), Phase::Failed { retry: false });
+}
+
+#[test]
+fn an_expired_sign_in_is_reported_and_not_retried() {
+    let (lab, req) = album_lab();
+    lab.autoplay(&Fake::default().plan(3, Plan::Auth), true, HOUR, req);
+    assert!(lab.auth_seen.load(Ordering::SeqCst));
+    assert_eq!(lab.player.log(), ["autoplay_failed network=false"]);
+    assert_eq!(lab.player.autoplay_phase(), Phase::Failed { retry: false });
+}
+
+#[test]
+fn a_page_for_a_replaced_queue_is_ignored() {
+    let (lab, req) = album_lab();
+    // The owner plays something else while the radio is on its way: the generation moves on.
+    let state = lab.player.autoplay.clone();
+    let mut fake = Fake::default().page(3, &[31]);
+    fake.on_radio = Some(Box::new(move || state.lock().unwrap().reset()));
+    lab.autoplay(&fake, true, HOUR, req);
+    assert_eq!(lab.player.log(), ["autoplay_stale"]);
+    assert_eq!(lab.player.queue(), ids_of(&[1, 2, 3]));
+    assert_eq!(lab.player.autoplay_phase(), Phase::Idle);
+}
+
+#[test]
+fn a_failure_for_a_replaced_queue_changes_nothing() {
+    let (lab, req) = album_lab();
+    lab.player.autoplay_reset();
+    lab.autoplay(&Fake::default().plan(3, Plan::Net), true, HOUR, req);
+    assert_eq!(lab.player.autoplay_phase(), Phase::Idle, "the new queue is not marked failed");
+    assert!(lab.player.autoplay_retry().is_none());
 }

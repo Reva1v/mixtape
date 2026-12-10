@@ -86,37 +86,37 @@ build, clippy, tests and the mutation check run once after the merge. No agent b
 
 ## Phase 3: PC backend — `crates/session` (US1, US2, US4)
 
-- [ ] T014 [US1] `crates/session/src/commands/mix.rs`: `autoplay(st, req)` per plan (account check, `timeout(
+- [X] T014 [US1] `crates/session/src/commands/mix.rs`: `autoplay(st, req)` per plan (account check, `timeout(
   AUTOPLAY_TIMEOUT, radio_mix::after_queue(..))`, error mapping, no toast, no `PLAY_REQUESTS`);
   `crates/session/src/events.rs`: `AutoplayDue` arm
-- [ ] T015 [US4] `crates/session/src/net.rs`: `autoplay_retry()` on the network's return;
+- [X] T015 [US4] `crates/session/src/net.rs`: `autoplay_retry()` on the network's return;
   `crates/session/src/commands/player.rs` `queue_clear`: `autoplay_dismiss()` first
-- [ ] T016 [US2] `crates/session/src/commands/settings.rs`: `Prefs.autoplay` (default `true`), `apply_engine` →
+- [X] T016 [US2] `crates/session/src/commands/settings.rs`: `Prefs.autoplay` (default `true`), `apply_engine` →
   `set_autoplay`
-- [ ] T017 Tests in `crates/session`: `Prefs` JSON without `autoplay` → `true`; default `true`; `autoplay` without an
+- [X] T017 Tests in `crates/session`: `Prefs` JSON without `autoplay` → `true`; default `true`; `autoplay` without an
   account → `autoplay_failed(gen, false)` and the fake source saw no call; elapsed timeout → `failed(gen, true)`;
   `Offline` → `failed(gen, true)`; `NoRadio` → `failed(gen, false)`; `queue_clear` during `Loading` → late page dropped
-- [ ] T018 Regenerate ts-rs bindings (`QueueView`, `Prefs`) into `ui/src/lib/ipc/bindings/` the way the repo does it
-- [ ] T019 `cargo test -p mixtape-session`, `cargo clippy -p mixtape-session -- -D warnings`, `cargo check -p mixtape`
+- [X] T018 Regenerate ts-rs bindings (`QueueView`, `Prefs`) into `ui/src/lib/ipc/bindings/` the way the repo does it
+- [X] T019 `cargo test -p mixtape-session`, `cargo clippy -p mixtape-session -- -D warnings`, `cargo check -p mixtape`
 
 ---
 
 ## Phase 4: PC UI — `ui/` (US2, US3)
 
-- [ ] T020 [P] [US3] `ui/src/lib/stores/queueRows.ts`: `queueRows`, `toQueueIndex`, `toRow` per plan
-- [ ] T021 [US3] `ui/src/lib/stores/queueRows.test.ts`: mix context → no divider; no mix items → none; divider right
+- [X] T020 [P] [US3] `ui/src/lib/stores/queueRows.ts`: `queueRows`, `toQueueIndex`, `toRow` per plan
+- [X] T021 [US3] `ui/src/lib/stores/queueRows.test.ts`: mix context → no divider; no mix items → none; divider right
   before the first mix item with the seed's title; seed not in the queue → `null`; user items before the mix stay
   above it; a queue that is only mix items after the current album track; `toQueueIndex`/`toRow` round-trip for every
   index around the divider; the divider is never a drag source or drop target; current index maps past the divider
-- [ ] T022 [US3] `ui/src/lib/ui/QueuePanel.svelte`: rows from `queueRows`, divider row (`ROW` height, `role="separator"`,
+- [X] T022 [US3] `ui/src/lib/ui/QueuePanel.svelte`: rows from `queueRows`, divider row (`ROW` height, `role="separator"`,
   key `-1`, not draggable), drag / current / scroll through `toQueueIndex`/`toRow`
-- [ ] T023 [P] [US2] `ui/src/screens/Settings.svelte` (Playback): `Switch` «Autoplay» with its hint, bound to
+- [X] T023 [P] [US2] `ui/src/screens/Settings.svelte` (Playback): `Switch` «Autoplay» with its hint, bound to
   `prefs.autoplay`
-- [ ] T024 [P] i18n (skill `i18n-keys`): `ui/src/lib/i18n/{en,ru,uk}/base.ts` `queue.autoplayFrom`, `queue.autoplay`;
+- [X] T024 [P] i18n (skill `i18n-keys`): `ui/src/lib/i18n/{en,ru,uk}/base.ts` `queue.autoplayFrom`, `queue.autoplay`;
   `ui/src/lib/i18n/{en,ru,uk}/screens.ts` `settings.playback.autoplay`, `autoplayHint` (texts in plan); same shape in
   all three
-- [ ] T025 `ui/src/lib/ipc/mock.ts`: `prefs.autoplay: true`, a mock queue with an album part, a divider case and chips
-- [ ] T026 `pnpm --dir ui test`, `pnpm --dir ui check`
+- [X] T025 `ui/src/lib/ipc/mock.ts`: `prefs.autoplay: true`, a mock queue with an album part, a divider case and chips
+- [X] T026 `pnpm --dir ui test`, `pnpm --dir ui check`
 
 ---
 
