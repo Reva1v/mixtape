@@ -71,7 +71,9 @@
   /** «Выбрать» in the track's own menu: the way into a multi-select without knowing Ctrl/Shift. */
   function withSelect(items: ReturnType<typeof trackMenu>): ReturnType<typeof trackMenu> {
     if (!onselect || selected) return items;
-    return [{ label: t.trackRow.select, icon: IconSelect, action: () => onselect!("toggle") }, "separator", ...items];
+    // Right after «Start mix», its neighbour in meaning: both start from this track (owner, 2026-12-10).
+    const [first, ...rest] = items;
+    return [first, { label: t.trackRow.select, icon: IconSelect, action: () => onselect!("toggle") }, ...rest];
   }
 </script>
 
