@@ -9,10 +9,9 @@ use mixtape_core::{AppError, ErrorKind, TrackId, TrackState, tr};
 use mixtape_library::views::ViewKind;
 use mixtape_library::cache_lru::Promote;
 use mixtape_library::{cache_lru, jobs, likes, repo};
-use mixtape_player::{MixChip, MixPage};
-use mixtape_sync::sources;
+use mixtape_sync::radio_mix;
 use mixtape_yt::YtError;
-use mixtape_yt::radio::{RadioChip, RadioPage};
+use mixtape_yt::radio::RadioChip;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::State;
@@ -44,27 +43,6 @@ pub(super) fn yt_error(st: &Session, e: YtError) -> AppError {
     e.into()
 }
 
-/// Stores the page's tracks (they stay `remote`) and turns it into the player's shape.
-pub(super) async fn page_of(st: &Session, radio: RadioPage) -> CmdResult<MixPage> {
-    let tracks = sources::store_tracks(st.yt.http(), &st.db, &st.covers, radio.tracks).await?;
-    Ok(MixPage {
-        tracks,
-        chips: radio
-            .chips
-            .into_iter()
-            .map(|c| MixChip {
-                id: c.id,
-                title: c.title,
-                playlist_id: c.playlist_id,
-                params: c.params,
-                selected: c.selected,
-            })
-            .collect(),
-        continuation: radio.continuation,
-        playlist_id: radio.playlist_id,
-    })
-}
-
 #[tauri::command]
 pub async fn mix_start(state: St<'_>, track_id: TrackId) -> CmdResult<()> {
     let st = state.inner().clone();
@@ -84,7 +62,7 @@ pub async fn mix_start(state: St<'_>, track_id: TrackId) -> CmdResult<()> {
     {
         radio.tracks.remove(0);
     }
-    let page = page_of(&st, radio).await?;
+    let page = radio_mix::page_of(st.yt.http(), &st.db, &st.covers, radio).await?;
     if page.tracks.is_empty() {
         return Err(AppError::new(
             ErrorKind::NotFound,
@@ -131,7 +109,7 @@ pub async fn mix_select_chip(state: St<'_>, chip_id: String) -> CmdResult<()> {
         .radio_by_chip(&seed, &chip)
         .await
         .map_err(|e| yt_error(&st, e))?;
-    let page = page_of(&st, radio).await?;
+    let page = radio_mix::page_of(st.yt.http(), &st.db, &st.covers, radio).await?;
     blocking(move || {
         st.player()?.mix_accept_chip(generation, page);
         Ok(())
@@ -176,7 +154,7 @@ pub fn top_up(st: &Arc<Session>) {
     let st = st.clone();
     tauri::async_runtime::spawn(async move {
         let page = match st.yt.radio_more(&req.playlist_id, &req.continuation).await {
-            Ok(radio) => page_of(&st, radio).await,
+            Ok(radio) => radio_mix::page_of(st.yt.http(), &st.db, &st.covers, radio).await,
             Err(e) => Err(yt_error(&st, e)),
         };
         match page {
