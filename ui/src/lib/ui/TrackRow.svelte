@@ -5,8 +5,9 @@
   import { t } from "$lib/i18n";
   import { router } from "$lib/stores/router.svelte";
   import ArtistLinks from "./ArtistLinks.svelte";
-  import { trackMenu, setLiked } from "./trackMenu";
-  import { clickIntent } from "$lib/stores/selection";
+  import { trackMenu, selectionMenu, setLiked } from "./trackMenu";
+  import { clickIntent, rowClick } from "$lib/stores/selection";
+  import { selection } from "$lib/stores/selection.svelte";
   import Cover from "./Cover.svelte";
   import Equalizer from "./Equalizer.svelte";
   import IconPlay from "~icons/solar/play-bold";
@@ -38,11 +39,11 @@
 
   function click(e: MouseEvent) {
     if ((e.target as HTMLElement).closest("button, a")) return;
-    const intent = onselect ? clickIntent(e) : "plain";
+    const action = rowClick(e, !!onselect, current);
     // Even on the playing row, a modified click selects instead of pausing it.
-    if (intent === "toggle" || intent === "extend") return onselect!(intent);
+    if (action === "toggle" || action === "extend") return onselect!(action);
     onselect?.("clear");
-    if (current) void player.toggle();
+    if (action === "pause") void player.toggle();
     else onplay();
   }
 
@@ -54,7 +55,10 @@
   function openMenu(e: MouseEvent) {
     if (!track) return;
     e.preventDefault();
-    menu.show(trackMenu(track), e.clientX, e.clientY);
+    // Right-click inside a selection of several rows acts on all of them; on any other row it
+    // is that track's own menu, and the selection stays as it was.
+    const many = selected && selection.size >= 2;
+    menu.show(many ? selectionMenu() : trackMenu(track), e.clientX, e.clientY);
   }
 </script>
 

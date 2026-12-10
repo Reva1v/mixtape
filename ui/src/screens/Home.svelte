@@ -31,6 +31,7 @@
   import { albumMenu } from "$lib/ui/collectionMenu";
   import { trackMenu } from "$lib/ui/trackMenu";
   import Cover from "$lib/ui/Cover.svelte";
+  import DiscoverCard from "$lib/ui/DiscoverCard.svelte";
   import Equalizer from "$lib/ui/Equalizer.svelte";
   import Skeleton from "$lib/ui/Skeleton.svelte";
   import TrackList from "$lib/ui/TrackList.svelte";
@@ -354,6 +355,9 @@
         </div>
       {/each}
     </div>
+
+    <!-- The way into the discovery game; below the quick picks so they stay where they were. -->
+    <div class="mb-12 px-8"><DiscoverCard /></div>
 
     {#if page.recent.length}
       <section class="mb-10">
