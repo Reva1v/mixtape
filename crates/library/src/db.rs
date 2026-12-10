@@ -19,6 +19,7 @@ const MIGRATIONS_SLICE: &[M<'static>] = &[
     M::up(include_str!("../migrations/010_recent_search.sql")),
     M::up(include_str!("../migrations/011_audio_source_and_tombstones.sql")),
     M::up(include_str!("../migrations/012_discover.sql")),
+    M::up(include_str!("../migrations/013_live_tracks.sql")),
 ];
 
 /// For every migration, in the same order as [`MIGRATIONS_SLICE`]: the oldest schema version an
@@ -40,11 +41,11 @@ const MIGRATIONS_SLICE: &[M<'static>] = &[
 /// - 8: `media_files` rebuilt with wider CHECKs; older code cannot read the new containers.
 /// - 9: `play_events` rebuilt with NOT NULL `device` and `seq`; older inserts fail. 10: ADD only.
 /// - 11: tombstones and the audio version: sync carries removals, so an app that does not know
-///   them would bring removed tracks back. 12: ADD only.
+///   them would bring removed tracks back. 12, 13 (the `live_tracks` hint table): ADD only.
 ///
 /// Only a build with the floor check (this one and later) can open a newer schema at all: the
 /// builds shipped before it refuse any version above their own, whatever the floor says.
-const SCHEMA_FLOORS: &[u32] = &[1, 1, 1, 4, 4, 4, 4, 8, 9, 9, 11, 11];
+const SCHEMA_FLOORS: &[u32] = &[1, 1, 1, 4, 4, 4, 4, 8, 9, 9, 11, 11, 11];
 
 /// The floor stored in a database that has every migration of this build.
 fn newest_floor() -> u32 {
@@ -283,20 +284,22 @@ mod tests {
                 assert!(*floor >= SCHEMA_FLOORS[i - 1], "migration {number}: the floor goes down");
             }
         }
-        // 012 only adds a table: a build that knows 011 still works on it.
+        // 012 and 013 only add a table: a build that knows 011 still works on them.
         assert_eq!(SCHEMA_FLOORS[11], 11);
+        assert_eq!(SCHEMA_FLOORS[12], 11);
         assert_eq!(newest_floor(), 11);
     }
 
     #[test]
-    fn a_schema_12_database_keeps_its_version_and_gains_the_floor() {
+    fn a_schema_12_database_migrates_to_13_and_gains_the_floor() {
         // What the shipped builds (0.10.0, the island) leave: schema 12, no `schema_compat`.
         // The table must not come from a migration, or those builds would refuse the library.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.db");
         {
             let mut conn = Connection::open(&path).unwrap();
-            Migrations::from_slice(MIGRATIONS_SLICE).to_latest(&mut conn).unwrap();
+            Migrations::from_slice(&MIGRATIONS_SLICE[..12]).to_latest(&mut conn).unwrap();
+            conn.execute("INSERT INTO tracks(id, title) VALUES ('keep', 'Kept')", []).unwrap();
             let has: i64 = conn
                 .query_row("SELECT count(*) FROM sqlite_master WHERE name = 'schema_compat'", [], |r| r.get(0))
                 .unwrap();
@@ -305,9 +308,26 @@ mod tests {
         assert_eq!(user_version(&path), 12);
         let conn = open_writer(&path).unwrap();
         let floor: u32 = conn.query_row("SELECT min_known FROM schema_compat", [], |r| r.get(0)).unwrap();
-        assert_eq!(floor, 11);
+        assert_eq!(floor, 11, "013 only adds, so the floor stays 011");
+        // 12 -> 13 keeps the data and adds the live marks.
+        let title: String = conn.query_row("SELECT title FROM tracks WHERE id = 'keep'", [], |r| r.get(0)).unwrap();
+        assert_eq!(title, "Kept");
+        conn.execute("INSERT INTO live_tracks(track_id, seen_at) VALUES ('x', 1)", []).unwrap();
         drop(conn);
-        assert_eq!(user_version(&path), 12, "the version is not bumped");
+        assert_eq!(user_version(&path), 13);
+    }
+
+    #[test]
+    fn a_build_that_knows_schema_12_opens_a_schema_13_database() {
+        // 0.10.1 knows 12 migrations and floor 11: the library migrated to 13 (floor 11) opens as is.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        drop(open_writer(&path).unwrap());
+        let c = Connection::open(&path).unwrap();
+        let floor: u32 = c.query_row("SELECT min_known FROM schema_compat", [], |r| r.get(0)).unwrap();
+        assert!(floor <= 12, "the stored floor {floor} is within what 0.10.1 knows (12)");
+        let version: u32 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, 13);
     }
 
     #[test]

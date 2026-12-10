@@ -22,6 +22,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     HomeItem::Playlist(p) => ("playlist", p.thumbnail.clone()),
                     HomeItem::Artist(a) => ("artist", a.thumbnail.clone()),
                     HomeItem::Track(t) => ("track", t.thumbnail.clone()),
+                    HomeItem::Live(t) => ("live", t.thumbnail.clone()),
                 };
                 total += 1;
                 match url {

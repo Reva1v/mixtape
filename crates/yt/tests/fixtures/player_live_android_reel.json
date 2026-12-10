@@ -1,0 +1,133 @@
+{
+  "playabilityStatus": {
+    "contextParams": "Q0FFU0FnZ0M=",
+    "liveStreamability": {
+      "liveStreamabilityRenderer": {
+        "broadcastId": "1",
+        "creatorRedirect": {
+          "hideAutoplayToggle": true
+        },
+        "pollDelayMs": "30000",
+        "videoId": "rFZHOHl-L8A"
+      }
+    },
+    "miniplayer": {
+      "miniplayerRenderer": {
+        "enableStashedPlayback": false,
+        "playbackMode": "PLAYBACK_MODE_ALLOW"
+      }
+    },
+    "offlineability": {
+      "offlineabilityRenderer": {
+        "clickTrackingParams": "CAQQxzciEwi11dCp28mYAxXRxL4IHQHQC-8yC29mZmxpbmVsaXN0ygEESHy0Vw==",
+        "infoRenderer": {
+          "confirmDialogRenderer": {
+            "cancelButton": {
+              "buttonRenderer": {
+                "isDisabled": false,
+                "size": "SIZE_DEFAULT",
+                "style": "STYLE_TEXT",
+                "text": {
+                  "runs": [
+                    {
+                      "text": "Dismiss"
+                    }
+                  ]
+                },
+                "trackingParams": "CAYQ8FsiEwi11dCp28mYAxXRxL4IHQHQC-8="
+              }
+            },
+            "dialogMessages": [
+              {
+                "runs": [
+                  {
+                    "text": "This video can't be downloaded"
+                  }
+                ]
+              }
+            ],
+            "title": {
+              "runs": [
+                {
+                  "text": "Download unavailable"
+                }
+              ]
+            },
+            "trackingParams": "CAUQxjgiEwi11dCp28mYAxXRxL4IHQHQC-8="
+          }
+        },
+        "offlineable": false
+      }
+    },
+    "pictureInPicture": {
+      "pictureInPictureRenderer": {
+        "pictureInPicturePlayability": "PICTURE_IN_PICTURE_PLAYABILITY_ALL",
+        "pictureInPictureStyleConfig": {
+          "enableNavigationControls": true,
+          "enableScrubbing": true
+        },
+        "playableInPip": true
+      }
+    },
+    "playableInEmbed": true,
+    "status": "OK"
+  },
+  "streamingData": {
+    "adaptiveFormats": [
+      {
+        "bitrate": 4199987,
+        "fps": 30,
+        "height": 1080,
+        "itag": 137,
+        "maxDvrDurationSec": 43200,
+        "mimeType": "video/mp4; codecs=\"avc1.640028\"",
+        "projectionType": "RECTANGULAR",
+        "quality": "hd1080",
+        "qualityLabel": "1080p",
+        "qualityOrdinal": "QUALITY_ORDINAL_1080P",
+        "targetDurationSec": 5,
+        "width": 1920
+      },
+      {
+        "audioChannels": 2,
+        "audioQuality": "AUDIO_QUALITY_LOW",
+        "audioSampleRate": "22050",
+        "bitrate": 64000,
+        "itag": 139,
+        "maxDvrDurationSec": 43200,
+        "mimeType": "audio/mp4; codecs=\"mp4a.40.5\"",
+        "projectionType": "RECTANGULAR",
+        "quality": "tiny",
+        "qualityOrdinal": "QUALITY_ORDINAL_UNKNOWN",
+        "targetDurationSec": 5
+      },
+      {
+        "audioChannels": 2,
+        "audioQuality": "AUDIO_QUALITY_MEDIUM",
+        "audioSampleRate": "44100",
+        "bitrate": 144000,
+        "highReplication": true,
+        "itag": 140,
+        "maxDvrDurationSec": 43200,
+        "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+        "projectionType": "RECTANGULAR",
+        "quality": "tiny",
+        "qualityOrdinal": "QUALITY_ORDINAL_UNKNOWN",
+        "targetDurationSec": 5
+      }
+    ],
+    "expiresInSeconds": "21540",
+    "hlsManifestUrl": "https://manifest.googlevideo.com/api/manifest/hls_variant/expire/1796957352/ei/x/ip/x/id/rFZHOHl-L8A.1/source/yt_live_broadcast/requiressl/yes/xpc/x/hfr/x/playlist_duration/x/manifest_duration/x/maudio/x/ss/x/ssa/x/bui/x/spc/x/vprv/x/go/x/rqh/x/reg/x/pacing/x/epbp/x/nvgoi/x/ncsapi/x/keepalive/x/fexp/x/dover/x/itag/0/playlist_type/DVR/sparams/x/sig/x/file/index.m3u8"
+  },
+  "videoDetails": {
+    "author": "Lofi Girl",
+    "channelId": "UCSJ4gkVC6NrvII8umztf0Ow",
+    "isLive": true,
+    "isLiveContent": true,
+    "isLowLatencyLiveStream": false,
+    "lengthSeconds": "0",
+    "liveChunkReadahead": 2,
+    "title": "lofi hip hop radio 📚 beats to relax/study to",
+    "videoId": "rFZHOHl-L8A"
+  }
+}

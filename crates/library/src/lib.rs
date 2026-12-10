@@ -11,6 +11,7 @@ pub mod discover_store;
 pub mod integrity;
 pub mod jobs;
 pub mod likes;
+pub mod live;
 pub mod lyrics;
 pub mod normalize;
 pub mod paths;
