@@ -1,0 +1,67 @@
+{
+  "playabilityStatus": {
+    "playableInEmbed": true,
+    "status": "OK"
+  },
+  "streamingData": {
+    "adaptiveFormats": [
+      {
+        "bitrate": 4199987,
+        "fps": 30,
+        "height": 1080,
+        "itag": 137,
+        "maxDvrDurationSec": 43200,
+        "mimeType": "video/mp4; codecs=\"avc1.640028\"",
+        "projectionType": "RECTANGULAR",
+        "quality": "hd1080",
+        "qualityLabel": "1080p",
+        "qualityOrdinal": "QUALITY_ORDINAL_1080P",
+        "targetDurationSec": 5,
+        "url": "https://rr1---sn-example.googlevideo.com/videoplayback?expire=1796957352&ei=x&ip=x&id=rFZHOHl-L8A.1&itag=137&aitags=x&source=yt_live_broadcast&requiressl=yes&xpc=x&hcs=x&met=x&mh=x&mm=x&mn=x&ms=x&mv=x&mvi=x&pl=x&rmhost=x&rms=x&smhost=x&pcm2=x&initcwndbps=x&bui=x&vprv=x&live=1&hang=x&noclen=x&svpuc=x&mime=video%2Fmp4&rqh=x&reg=x&gir=x&mt=x&fvip=x&epbp=x&keepalive=x&fexp=x&c=x&sparams=x&sig=x&lsparams=x&lsig=x",
+        "width": 1920
+      },
+      {
+        "audioChannels": 2,
+        "audioQuality": "AUDIO_QUALITY_LOW",
+        "audioSampleRate": "22050",
+        "bitrate": 64000,
+        "itag": 139,
+        "maxDvrDurationSec": 43200,
+        "mimeType": "audio/mp4; codecs=\"mp4a.40.5\"",
+        "projectionType": "RECTANGULAR",
+        "quality": "tiny",
+        "qualityOrdinal": "QUALITY_ORDINAL_UNKNOWN",
+        "targetDurationSec": 5,
+        "url": "https://rr1---sn-example.googlevideo.com/videoplayback?expire=1796957352&ei=x&ip=x&id=rFZHOHl-L8A.1&itag=139&aitags=x&source=yt_live_broadcast&requiressl=yes&xpc=x&hcs=x&met=x&mh=x&mm=x&mn=x&ms=x&mv=x&mvi=x&pl=x&rmhost=x&rms=x&smhost=x&pcm2=x&initcwndbps=x&bui=x&vprv=x&live=1&hang=x&noclen=x&svpuc=x&mime=audio%2Fmp4&rqh=x&reg=x&gir=x&mt=x&fvip=x&epbp=x&keepalive=x&fexp=x&c=x&sparams=x&sig=x&lsparams=x&lsig=x"
+      },
+      {
+        "audioChannels": 2,
+        "audioQuality": "AUDIO_QUALITY_MEDIUM",
+        "audioSampleRate": "44100",
+        "bitrate": 144000,
+        "highReplication": true,
+        "itag": 140,
+        "maxDvrDurationSec": 43200,
+        "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+        "projectionType": "RECTANGULAR",
+        "quality": "tiny",
+        "qualityOrdinal": "QUALITY_ORDINAL_UNKNOWN",
+        "targetDurationSec": 5,
+        "url": "https://rr1---sn-example.googlevideo.com/videoplayback?expire=1796957352&ei=x&ip=x&id=rFZHOHl-L8A.1&itag=140&aitags=x&source=yt_live_broadcast&requiressl=yes&xpc=x&hcs=x&met=x&mh=x&mm=x&mn=x&ms=x&mv=x&mvi=x&pl=x&rmhost=x&rms=x&smhost=x&pcm2=x&initcwndbps=x&bui=x&vprv=x&live=1&hang=x&noclen=x&svpuc=x&mime=audio%2Fmp4&rqh=x&reg=x&gir=x&mt=x&fvip=x&epbp=x&keepalive=x&fexp=x&c=x&sparams=x&sig=x&lsparams=x&lsig=x"
+      }
+    ],
+    "expiresInSeconds": "21540",
+    "hlsManifestUrl": "https://manifest.googlevideo.com/api/manifest/hls_variant/expire/1796957352/ei/x/ip/x/id/rFZHOHl-L8A.1/source/yt_live_broadcast/requiressl/yes/xpc/x/hfr/x/playlist_duration/x/manifest_duration/x/demuxed/x/bui/x/vprv/x/go/x/rqh/x/reg/x/pacing/x/epbp/x/nvgoi/x/short_key/x/ncsapi/x/keepalive/x/fexp/x/dover/x/itag/0/playlist_type/DVR/sparams/x/sig/x/file/index.m3u8"
+  },
+  "videoDetails": {
+    "author": "Lofi Girl",
+    "channelId": "UCSJ4gkVC6NrvII8umztf0Ow",
+    "isLive": true,
+    "isLiveContent": true,
+    "isLowLatencyLiveStream": false,
+    "lengthSeconds": "0",
+    "liveChunkReadahead": 2,
+    "title": "lofi hip hop radio 📚 beats to relax/study to",
+    "videoId": "rFZHOHl-L8A"
+  }
+}

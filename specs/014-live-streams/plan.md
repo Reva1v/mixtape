@@ -49,6 +49,12 @@ network, no sound. No new dependency.
   (audio-only `protocol` starting with `m3u8` and `vcodec == "none"` with the highest `abr`, ties → itag 234; else
   the `m3u8*` format with the lowest `tbr`) → `Container::Hls`; none → `Unavailable(«No playable stream for this
   broadcast»)`. `live_status` `is_upcoming` / `post_live` keep today's `classify` errors.
+- **yt-dlp run (T002/T013)**: the batch run's `-f 251/140/…` selector names no live format (live audio is `ext mp4`,
+  `m3u8_native`, `vcodec none`, `abr` null), so yt-dlp answered `Requested format is not available` and printed `null`.
+  The run now also passes `--ignore-no-formats-error`: a live video then prints its full `-J` object with `formats`
+  and no selected format, and `parse_info` takes the live branch. The same flag lets a VOD without a matching format and
+  an upcoming broadcast through as objects with `formats` and no selection; `parse_info` answers those with the same
+  error `classify` gave from the old `ERROR:` line («No suitable audio track», «hasn't started yet»).
 - `direct.rs::parse_player_with`: `videoDetails.isLive == true`, or `isLiveContent == true` with
   `streamingData.hlsManifestUrl` and no adaptive format having `contentLength` → `Container::Hls` with the master
   URL; live without `hlsManifestUrl` → `no_direct_url()` (the chain passes it to yt-dlp, as for any direct failure).
@@ -100,7 +106,7 @@ network, no sound. No new dependency.
   `reload_delay(target_ms, got_new: bool) -> Duration` (target, or target/2 after an empty reload, min 1 s).
 - `ts.rs` (new, pure): `to_adts(segment: &[u8]) -> Result<Vec<u8>, FormatError>`: sniff — `0x47` every 188 bytes →
   demux (PAT, PMT, first PID with stream_type 0x0F; PES reassembly across packets, adaptation fields, continuity);
-  bytes starting with an ADTS sync word (`0xFFF`) → passed through; else `FormatError::Unsupported`. Output = whole
+  bytes starting with an ID3v2 tag (`ID3`; skip 10 + synchsafe size, +10 with a footer) then an ADTS sync word (`0xFFF`), or with a bare ADTS sync word → the ADTS passed through (this is what the audio-only renditions 233/234 really send, T002); else `FormatError::Unsupported`. Output = whole
   ADTS frames only (a trailing partial frame is dropped and logged).
 - `live.rs` (new): `LiveFill::start(client, url: String, buffer: Arc<LiveBuffer>, on_expired: impl Fn() + Send + Sync
   + 'static) -> LiveFill` on the current runtime; `retarget(url)`; `cancel()`; `async ended() -> LiveEnd { Ended,
@@ -256,16 +262,37 @@ the HLS/TS code is small, pure and tested; the mark is a table, not a model chan
 
 ## Risks
 
-- R1: segments may be fMP4 rather than TS for some clients/renditions → T002 captures real segments first; if fMP4,
+- R1 **(T002 result, 2026-12-10, «lofi hip hop radio», `rFZHOHl-L8A`)**: the audio-only renditions (itag 233, 234)
+  are **not MPEG-TS and not fMP4: each segment is raw ADTS AAC behind an ID3v2 tag** (`49 44 33`, one `PRIV`
+  frame `com.apple.streaming.transportStreamTimestamp`, 73 bytes), ~5 s, ~81 KB, 215 whole ADTS frames, `seg.ts` in
+  the URL notwithstanding. So `ts::to_adts` must (1) skip a leading ID3v2 tag (10-byte header, synchsafe size at
+  bytes 6-9, plus 10 if the footer flag is set) before the ADTS sniff, otherwise the ID3 bytes land in the middle of
+  the concatenated ADTS stream; (2) keep the TS demux for the video renditions and for any muxed rendition that
+  appears (the captured video rendition 229 is real TS: `0x47` sync, PAT, PMT 4095, video PID 256, no audio PID —
+  `live_seg_229_video.ts`, useful as «TS without an AAC stream»). No muxed 91–96 rendition was on offer in this
+  broadcast, so there is no muxed fixture; the TS demux is only exercised by synthetic tests and the video segment.
+  The master playlist is demuxed too: `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="234",URI="…/itag/234/…/index.m3u8"` lines
+  carry the audio rendition URLs (no `#EXT-X-STREAM-INF` line points at them), `#EXT-X-STREAM-INF` lines are video
+  variants with `AUDIO="234"`; the `/itag/<n>/` of the URI is the itag. Media playlist: `#EXT-X-VERSION:3`,
+  `TARGETDURATION:5`, `MEDIA-SEQUENCE`, `DISCONTINUITY-SEQUENCE`, `PROGRAM-DATE-TIME`, 720 segments (a 1 h DVR
+  window), absolute segment URLs, `#EXTINF:5.0,`, no `ENDLIST`.
+- R1 (original text): segments may be fMP4 rather than TS for some clients/renditions → T002 captures real segments first; if fMP4,
   `ts::to_adts` gains an fMP4 branch through symphonia's isomp4 reader per segment (same buffer, decoded PCM is not
   needed — re-mux to ADTS from the `mp4a` samples), and the plan is amended before T008.
-- R2: YouTube may refuse HLS segment requests without the client's headers (UA, cookies) → the fill uses the same
+- R2 **(T002 result)**: plain GETs with no headers, no cookies and no visitor id work for the master, the media
+  playlists and the segments (all `200`, the playlist `application/vnd.apple.mpegurl`, segments
+  `application/octet-stream`); URLs are signed and carry the requester's IP (`/ip/…/`), so a link must be fetched from
+  the machine that resolved it (true for the app). R2: YouTube may refuse HLS segment requests without the client's headers (UA, cookies) → the fill uses the same
   `reqwest::Client` as streaming (`yt.http()`); T002's capture records whether plain GETs work.
 - R3: direct clients may lack `hlsManifestUrl` → yt-dlp fallback (chain), seconds slower on the first join only (URL
   cached ~6 h).
 - R4: the first play of an unmarked broadcast sends a Last.fm «now playing» (accepted in FR-014).
 - R5: island/phone literal constructions of changed structs — flagged above.
-- R6: none of the phone's direct clients returns `hlsManifestUrl` for live → FR-019's added client; if YouTube refuses
+- R6 **(T002 result)**: with a visitor id (as the app sends it) `visionOS` and `Android Reel` return `OK`,
+  `isLive: true` and `hlsManifestUrl`; both `Android VR` entries answer the bot check («Sign in to confirm you're not a
+  bot», as for ordinary videos today, no `isLive`). Without a visitor id only `Android Reel` answered. The adaptive
+  formats of a live answer have no `contentLength`; `Android Reel`'s have no `url` at all. `dashManifestUrl` is present
+  for Reel. No client had to be added: FR-019 holds with the existing list. R6 (original text): none of the phone's direct clients returns `hlsManifestUrl` for live → FR-019's added client; if YouTube refuses
   that too, live on the phone fails with the clear message while the PC still works through yt-dlp (reported to the
   owner, not hidden).
 - R7: Media3 notification look for a dynamic item varies by Android version → checked live on the owner's phone
