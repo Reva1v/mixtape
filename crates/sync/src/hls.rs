@@ -552,7 +552,9 @@ https://cdn.example/itag/91/a.m3u8
     #[test]
     fn a_reload_without_news_is_nothing() {
         assert_eq!(plan_fetch(Some(17), &window(10..=17)), Fetch::Nothing);
-        assert_eq!(plan_fetch(None, &window(1..=0)), Fetch::Nothing);
+        let mut empty = window(1..=1);
+        empty.segments.clear();
+        assert_eq!(plan_fetch(None, &empty), Fetch::Nothing);
     }
 
     #[test]
@@ -581,5 +583,34 @@ https://cdn.example/itag/91/a.m3u8
         assert_eq!(reload_delay(5000, false), Duration::from_millis(2500));
         assert_eq!(reload_delay(1200, false), s(1), "never under a second");
         assert_eq!(reload_delay(0, true), s(1));
+    }
+
+    fn fixture(name: &str) -> String {
+        std::fs::read_to_string(format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    }
+
+    #[test]
+    fn the_real_master_offers_audio_renditions_and_picks_itag_234() {
+        let v = master(&fixture("live_master.m3u8"));
+        let audio: Vec<_> = v.iter().filter(|v| v.audio_only).map(|v| v.itag).collect();
+        assert_eq!(audio, [Some(233), Some(234)]);
+        // Every video stream carries audio too, so none of them counts as audio only.
+        assert!(v.iter().filter(|v| !v.audio_only).all(|v| v.itag.is_some_and(|i| i >= 229)));
+        let best = pick_variant(&v).unwrap();
+        assert_eq!(best.itag, Some(234));
+        assert!(best.url.starts_with("https://manifest.googlevideo.com/"));
+        assert!(best.url.ends_with("/playlist/index.m3u8"));
+    }
+
+    #[test]
+    fn the_real_media_playlist_parses() {
+        let m = media(&fixture("live_media_234.m3u8"));
+        assert_eq!((m.target_ms, m.media_seq, m.ended), (5000, 1_961_982, false));
+        assert_eq!(m.segments.len(), 8);
+        assert!(m.segments.iter().all(|s| s.dur_ms == 5000 && s.url.contains("/itag/234/")));
+        assert_eq!(m.segments[7].seq, 1_961_989);
+        // A reload showing the same window has nothing new; one further on continues.
+        assert_eq!(plan_fetch(Some(1_961_989), &m), Fetch::Nothing);
+        assert_eq!(seqs(&plan_fetch(Some(1_961_986), &m)), [1_961_987, 1_961_988, 1_961_989]);
     }
 }

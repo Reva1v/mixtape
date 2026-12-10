@@ -41,6 +41,16 @@ fn bodies(seqs: impl IntoIterator<Item = u64>) -> Vec<u8> {
     seqs.into_iter().flat_map(body).collect()
 }
 
+/// A segment of 96 frames (~18 KB, more than a decode step's read-ahead), for tests where a
+/// listener must not look starved.
+fn big_body(seq: u64) -> Vec<u8> {
+    body(seq).repeat(24)
+}
+
+fn big_bodies(seqs: impl IntoIterator<Item = u64>) -> Vec<u8> {
+    seqs.into_iter().flat_map(big_body).collect()
+}
+
 #[derive(Clone, Copy)]
 enum Fail {
     Status(u16),
@@ -55,6 +65,7 @@ struct Inner {
     dead_after: HashMap<u32, Duration>,
     fail_seg: HashMap<u64, Fail>,
     junk_from: Option<u64>,
+    big: bool,
     freeze_at: Option<Duration>,
     hang_from: Option<Duration>,
     log: Vec<String>,
@@ -80,6 +91,7 @@ impl World {
                 dead_after: HashMap::new(),
                 fail_seg: HashMap::new(),
                 junk_from: None,
+                big: false,
                 freeze_at: None,
                 hang_from: None,
                 log: Vec::new(),
@@ -92,12 +104,12 @@ impl World {
         self.clone()
     }
 
-    fn master(gen: u32) -> String {
-        format!("{HOST}/m{gen}/master.m3u8")
+    fn master(ver: u32) -> String {
+        format!("{HOST}/m{ver}/master.m3u8")
     }
 
-    fn media(gen: u32) -> String {
-        format!("{HOST}/g{gen}/itag/234/index.m3u8")
+    fn media(ver: u32) -> String {
+        format!("{HOST}/g{ver}/itag/234/index.m3u8")
     }
 
     fn elapsed(&self) -> Duration {
@@ -151,24 +163,24 @@ impl World {
             if g.junk_from.is_some_and(|j| seq >= j) {
                 return Some(Ok(b"<html>not audio</html>".to_vec()));
             }
-            return Some(Ok(body(seq)));
+            return Some(Ok(if g.big { big_body(seq) } else { body(seq) }));
         }
         // A playlist of generation `n`: /g<n>/… or /m<n>/…, maybe behind /expire/<ts>/.
         let seg = path
             .split('/')
             .find(|s| s.len() > 1 && (s.starts_with('g') || s.starts_with('m')) && s[1..].bytes().all(|b| b.is_ascii_digit()))
             .expect("a generation in the path");
-        let gen: u32 = seg[1..].parse().unwrap();
-        if g.dead_after.get(&gen).is_some_and(|d| el >= *d) {
+        let ver: u32 = seg[1..].parse().unwrap();
+        if g.dead_after.get(&ver).is_some_and(|d| el >= *d) {
             return Some(Err(GetError::Status(403)));
         }
         if seg.starts_with('m') {
             return Some(Ok(format!(
                 "#EXTM3U\n\
                  #EXT-X-STREAM-INF:BANDWIDTH=300000,CODECS=\"avc1.4d400c,mp4a.40.2\",RESOLUTION=256x144\n\
-                 {HOST}/g{gen}/itag/91/index.m3u8\n\
-                 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"low\",URI=\"{HOST}/g{gen}/itag/233/index.m3u8\"\n\
-                 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"high\",URI=\"{HOST}/g{gen}/itag/234/index.m3u8\"\n"
+                 {HOST}/g{ver}/itag/91/index.m3u8\n\
+                 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"low\",URI=\"{HOST}/g{ver}/itag/233/index.m3u8\"\n\
+                 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"high\",URI=\"{HOST}/g{ver}/itag/234/index.m3u8\"\n"
             )
             .into_bytes()));
         }
@@ -306,7 +318,10 @@ async fn endlist_ends_the_fill_and_finishes_the_buffer() {
 
 #[tokio::test(start_paused = true)]
 async fn an_expired_playlist_asks_once_and_continues_after_the_retarget() {
-    let world = World::new(102, 12).with(|w| w.dead_after.insert(0, Duration::from_secs(12)));
+    let world = World::new(102, 12).with(|w| {
+        w.big = true;
+        w.dead_after.insert(0, Duration::from_secs(12));
+    });
     let buffer = LiveBuffer::new();
     let mut early = buffer.reader();
     let mut run = start(&world, &World::media(0), &buffer);
@@ -323,7 +338,7 @@ async fn an_expired_playlist_asks_once_and_continues_after_the_retarget() {
     // sequence number, without gaps or repeats.
     assert!(all.len() > before.len());
     assert_eq!(all, (all[0]..all[0] + all.len() as u64).collect::<Vec<_>>(), "{all:?}");
-    assert_eq!(read_all(&mut early), bodies(all.iter().copied()));
+    assert_eq!(read_all(&mut early), big_bodies(all.iter().copied()));
     run.fill.cancel();
     assert_eq!(run.fill.ended().await, LiveEnd::Cancelled);
 }
@@ -331,7 +346,9 @@ async fn an_expired_playlist_asks_once_and_continues_after_the_retarget() {
 #[tokio::test(start_paused = true)]
 async fn a_fresh_playlist_that_does_not_overlap_rejoins_at_the_newest_three() {
     // A 4-segment window: after 40 s of waiting nothing of the old window is left.
-    let world = World::new(102, 4).with(|w| w.dead_after.insert(0, Duration::from_secs(12)));
+    let world = World::new(102, 4).with(|w| {
+        w.dead_after.insert(0, Duration::from_secs(12));
+    });
     let buffer = LiveBuffer::new();
     let mut early = buffer.reader();
     let mut run = start(&world, &World::media(0), &buffer);
@@ -354,6 +371,7 @@ async fn a_segment_failing_three_times_is_skipped() {
     let world = World::new(102, 6).with(|w| {
         w.last_seq = Some(110);
         w.fail_seg.insert(105, Fail::Status(500));
+        w.fail_seg.insert(107, Fail::Network);
     });
     let buffer = LiveBuffer::new();
     let mut early = buffer.reader();
@@ -361,7 +379,8 @@ async fn a_segment_failing_three_times_is_skipped() {
     assert_eq!(run.fill.ended().await, LiveEnd::Ended);
     let reqs = world.seg_requests();
     assert_eq!(reqs.iter().filter(|s| **s == 105).count(), 3, "three attempts: {reqs:?}");
-    assert_eq!(read_all(&mut early), bodies((100..=110).filter(|s| *s != 105)));
+    assert_eq!(reqs.iter().filter(|s| **s == 107).count(), 3, "network errors too: {reqs:?}");
+    assert_eq!(read_all(&mut early), bodies((100..=110).filter(|s| *s != 105 && *s != 107)));
 }
 
 #[tokio::test(start_paused = true)]
@@ -428,6 +447,7 @@ async fn a_server_that_never_answers_fails_by_the_request_timeout() {
 async fn a_short_outage_continues_without_a_gap_when_the_buffer_did_not_run_dry() {
     // Nobody has drained the buffer: the next segment after the outage follows the last one.
     let world = World::new(102, 12).with(|w| {
+        w.big = true;
         w.last_seq = Some(125);
         w.down.push((Duration::from_secs(15), Duration::from_secs(45)));
     });
@@ -436,7 +456,7 @@ async fn a_short_outage_continues_without_a_gap_when_the_buffer_did_not_run_dry(
     let run = start(&world, &World::media(0), &buffer);
     assert_eq!(run.fill.ended().await, LiveEnd::Ended);
     assert_eq!(world.seg_requests(), (100..=125).collect::<Vec<_>>());
-    assert_eq!(read_all(&mut early), bodies(100..=125));
+    assert_eq!(read_all(&mut early), big_bodies(100..=125));
 }
 
 #[tokio::test(start_paused = true)]
@@ -445,7 +465,7 @@ async fn after_an_outage_that_drained_the_buffer_playback_rejoins_the_live_edge(
     let buffer = LiveBuffer::new();
     let mut listener = buffer.reader();
     let run = start(&world, &World::media(0), &buffer);
-    secs(15).await;
+    tokio::time::sleep(Duration::from_millis(15_500)).await;
     // The listener has heard everything there was; the network drops for 30 s.
     let heard = read_all(&mut listener);
     assert!(heard.len() > 16 * 1024 || !heard.is_empty());
@@ -459,6 +479,25 @@ async fn after_an_outage_that_drained_the_buffer_playback_rejoins_the_live_edge(
     assert!(!run.fill.done(), "no failure: the outage was shorter than the give-up");
     assert!(newest_now >= 111);
     run.fill.cancel();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_rejoin_never_repeats_what_was_already_pushed() {
+    // A short outage (down 11..21 s) after which the newest three overlap what was pushed:
+    // the listener has drained everything, but the audio it heard is not played again.
+    let world = World::new(102, 20).with(|w| {
+        w.last_seq = Some(112);
+        w.down.push((Duration::from_secs(11), Duration::from_secs(21)));
+    });
+    let buffer = LiveBuffer::new();
+    let mut listener = buffer.reader();
+    let run = start(&world, &World::media(0), &buffer);
+    secs(10).await;
+    read_all(&mut listener);
+    assert_eq!(run.fill.ended().await, LiveEnd::Ended);
+    let seqs = world.seg_requests();
+    assert!(seqs.windows(2).all(|w| w[0] < w[1]), "no segment twice: {seqs:?}");
+    assert_eq!(seqs.last(), Some(&112));
 }
 
 #[tokio::test(start_paused = true)]
@@ -605,6 +644,20 @@ async fn the_first_join_waits_for_three_segments_to_open() {
     assert_eq!(run.buffer.segments(), 3);
     assert!(run.buffer.can_open());
     run.fill.cancel();
+}
+
+#[test]
+fn real_youtube_segments_decode_to_every_frame() {
+    // Two consecutive segments of the broadcast, as captured: ID3 tag, then ADTS.
+    let read = |n: &str| std::fs::read(format!("{}/tests/fixtures/{n}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let (a, b) = (to_adts(&read("live_seg_234_0.aac")).unwrap(), to_adts(&read("live_seg_234_1.aac")).unwrap());
+    let buffer = LiveBuffer::new();
+    let _early = buffer.reader();
+    buffer.push_segment(&a);
+    buffer.push_segment(&b);
+    buffer.finish();
+    // 215 + 216 AAC frames of 1024 samples (~5 s each).
+    assert_eq!(decode_live_to_end(&buffer).unwrap(), 431 * 1024);
 }
 
 /// One request over a real socket: the status handling of the reqwest client.

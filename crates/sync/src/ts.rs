@@ -122,7 +122,9 @@ fn pat_pmt_pid(section: &[u8]) -> Option<u16> {
     let end = section.len().checked_sub(4)?;
     section
         .get(8..end)?
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .find(|e| u16::from_be_bytes([e[0], e[1]]) != 0)
         .map(|e| (u16::from(e[2] & 0x1F) << 8) | u16::from(e[3]))
 }
@@ -158,13 +160,13 @@ fn demux(segment: &[u8]) -> Result<Vec<u8>, FormatError> {
     let mut pes: Option<Vec<u8>> = None;
     let mut last_cc: Option<u8> = None;
 
-    let mut flush = |pes: &mut Option<Vec<u8>>, es: &mut Vec<u8>| {
+    let flush = |pes: &mut Option<Vec<u8>>, es: &mut Vec<u8>| {
         if let Some(p) = pes.take() {
             es.extend_from_slice(&p);
         }
     };
 
-    for raw in segment.chunks_exact(PACKET) {
+    for raw in segment.as_chunks::<PACKET>().0 {
         let Some(p) = packet(raw) else { continue };
         if p.pid == PAT_PID && pmt_pid.is_none() {
             if let Some(s) = pat.push(p.pusi, p.payload) {
@@ -617,5 +619,40 @@ mod tests {
         raw.extend(frames.concat());
         assert_eq!(to_adts(&raw).unwrap(), frames.concat());
         assert_eq!(frames_in(&frames.concat()), 3);
+    }
+
+    fn fixture(name: &str) -> Vec<u8> {
+        std::fs::read(format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    }
+
+    #[test]
+    fn real_audio_segments_are_adts_behind_an_id3_tag() {
+        // YouTube's audio-only rendition (itag 234): `seg.ts` in the URL, raw ADTS in the body.
+        for (name, frames) in [("live_seg_234_0.aac", 215), ("live_seg_234_1.aac", 216)] {
+            let seg = fixture(name);
+            assert_eq!(&seg[..3], b"ID3");
+            let out = to_adts(&seg).unwrap();
+            // The 63-byte tag (+ 10 header bytes) is gone, every byte after it is a whole frame.
+            assert_eq!(out, seg[73..], "{name}");
+            assert_eq!(frames_in(&out), frames, "{name}");
+        }
+    }
+
+    #[test]
+    fn real_segments_join_into_one_clean_stream() {
+        let a = to_adts(&fixture("live_seg_234_0.aac")).unwrap();
+        let b = to_adts(&fixture("live_seg_234_1.aac")).unwrap();
+        let joined = [a.clone(), b.clone()].concat();
+        // Neither segment leaves an ID3 tag or a partial frame in the middle.
+        assert_eq!(frames_in(&joined), frames_in(&a) + frames_in(&b));
+        assert_eq!(frames(&joined), joined);
+    }
+
+    #[test]
+    fn a_real_video_rendition_segment_has_no_audio() {
+        // MPEG-TS from itag 229: PAT, PMT, video only.
+        let seg = fixture("live_seg_229_video.ts");
+        assert_eq!(seg[0], SYNC);
+        assert_eq!(to_adts(&seg), Err(FormatError::NoAudio));
     }
 }

@@ -48,34 +48,34 @@ Proposed split (≤ 10 tasks each, disjoint trees per phase):
 
 ### Agent A
 
-- [ ] T003 [P] [US1] `crates/audio/src/live.rs` (new, `pub use` in `lib.rs`): `LiveBuffer`, `LiveReader`, `LiveState`,
+- [X] T003 [P] [US1] `crates/audio/src/live.rs` (new, `pub use` in `lib.rs`): `LiveBuffer`, `LiveReader`, `LiveState`,
   constants `LIVE_START_SEGMENTS = 3`, `LIVE_READ_AHEAD = 16 KiB`, `LIVE_MAX_BUFFER = 4 MiB`, per plan («`crates/audio`»)
-- [ ] T004 [US1][US3] Tests in `crates/audio/src/live.rs`: `can_open` false below 3 segments and true at 3 or when
+- [X] T004 [US1][US3] Tests in `crates/audio/src/live.rs`: `can_open` false below 3 segments and true at 3 or when
   ended with bytes; `WouldBlock` when drained and open; EOF when ended and drained; failed → the reason through the
   `LiveFailed` io error; trimming keeps the newest 3 segments plus unread bytes; cap 4 MiB drops the oldest; a new
   reader starts 3 segments from the end; `readers()` / `idle_for()` across reader drop; `jump_to_newest`;
   `is_seekable() == false`, `byte_len() == None`
-- [ ] T005 [US1] `crates/audio/src/lib.rs`, `decoder.rs`: `SourceOpener::Live`, `Source::live` (`hint_ext "aac"`,
+- [X] T005 [US1] `crates/audio/src/lib.rs`, `decoder.rs`: `SourceOpener::Live`, `Source::live` (`hint_ext "aac"`,
   `crossfade = false`), `Source::is_live`, `Error::Live(String)` (Display = reason); decoder: no `mp4_edit` for live,
   `ready()` by `LIVE_READ_AHEAD`, a dry live read reopens at the newest segment (no `wait_at`), `seek` no-op,
   `pending()` maps `LiveFailed` → `Error::Live`
-- [ ] T006 [US1][US3] Tests in `crates/audio/src/decoder.rs`: a `LiveBuffer` fed with ADTS fixture chunks
+- [X] T006 [US1][US3] Tests in `crates/audio/src/decoder.rs`: a `LiveBuffer` fed with ADTS fixture chunks
   (`crates/audio/tests/fixtures/live_*.aac`, produced from T002's segments by `ts::to_adts` once and checked in) decodes
   to the exact frame count with `duration_frames() == None`; `Buffering` (not an error) while short of
   `LIVE_READ_AHEAD`, then continues when a segment is pushed; ended → `next_chunk` false after draining; failed →
   `Error::Live(reason)`; seek is a no-op; a dry reader reopens at the newest segment; `Source::live(..).crossfade` false
-- [ ] T007 [P] [US1] `crates/sync/src/hls.rs` (new, pure) per plan + tests: master with audio renditions → itag 234;
+- [X] T007 [P] [US1] `crates/sync/src/hls.rs` (new, pure) per plan + tests: master with audio renditions → itag 234;
   master without → lowest bandwidth; media playlist (relative URIs, `#EXT-X-MEDIA-SEQUENCE`, float `#EXTINF`,
   `#EXT-X-ENDLIST`, unknown tags ignored); malformed → `HlsError`; `plan_fetch`: first join = newest 3, continuation =
   only newer, duplicate reload = `Nothing`, fell behind = `Behind` newest 3, sequence reset = `Behind`;
   `reload_delay` (target; half after an empty reload; ≥ 1 s); T002's real playlists parse
-- [ ] T008 [P] [US1] `crates/sync/src/ts.rs` (new, pure) `to_adts` per plan + tests: T002's audio-only segment → ADTS
+- [X] T008 [P] [US1] `crates/sync/src/ts.rs` (new, pure) `to_adts` per plan + tests: T002's audio-only segment → ADTS
   frame count; muxed segment → audio only; PES split across packets; adaptation field; PID change in a later segment;
   raw ADTS passthrough; fMP4 / junk → `Unsupported`; trailing partial frame dropped
-- [ ] T009 [US1][US3] `crates/sync/src/live.rs` (new) `LiveFill` per plan (playlist loop, master → media once,
+- [X] T009 [US1][US3] `crates/sync/src/live.rs` (new) `LiveFill` per plan (playlist loop, master → media once,
   segment retries and skip, `ENDLIST`, expiry/403/404/410 → `on_expired` + `retarget`, `LIVE_STALL`,
   `LIVE_OFFLINE_GIVE_UP`, format failure, `LIVE_IDLE_STOP`; messages via `tr!` in en/uk/ru)
-- [ ] T010 [US1][US3] Tests for T009 with a fake HTTP server on 127.0.0.1 (tokio, `start_paused`): 20 fixture
+- [X] T010 [US1][US3] Tests for T009 with a fake HTTP server on 127.0.0.1 (tokio, `start_paused`): 20 fixture
   segments over 3 reloads with one playlist 403 + `retarget` in between pushed in order, none twice, and the buffer
   decoded through `Source::live` (mixtape-audio, `no-device`) gives exactly the sum of the segments' frames (SC-002); `ENDLIST` → `Ended` + `finish`; playlist 403 → one `on_expired`, `retarget` →
   continues at the next sequence; non-overlapping playlist after retarget → newest 3; a segment failing 3× → skipped;
@@ -83,7 +83,7 @@ Proposed split (≤ 10 tasks each, disjoint trees per phase):
   without failure; stalled sequence →
   `on_expired`, then offline path; junk segment → `Failed(format)`; no reader 10 s → `Idle`; reloads use the media URL,
   not the master; `cancel` → `Cancelled`
-- [ ] T011 `cargo test -p mixtape-audio -p mixtape-sync` and `cargo clippy -p mixtape-audio -p mixtape-sync
+- [X] T011 `cargo test -p mixtape-audio -p mixtape-sync` and `cargo clippy -p mixtape-audio -p mixtape-sync
   --all-targets -- -D warnings` green
 
 ### Agent B

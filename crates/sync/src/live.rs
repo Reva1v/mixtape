@@ -494,7 +494,12 @@ impl Job {
             && self.buffer.starved()
             && matches!(plan, Fetch::Segments(_))
         {
-            plan = plan_fetch(None, &pl);
+            // (Not what was already taken: that part of the newest three was heard.)
+            if let Fetch::Segments(mut newest) = plan_fetch(None, &pl) {
+                let last = self.last;
+                newest.retain(|s| Some(s.seq) > last);
+                plan = Fetch::Behind(newest);
+            }
         }
         let segments = match plan {
             Fetch::Segments(s) | Fetch::Behind(s) => s,

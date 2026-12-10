@@ -107,7 +107,15 @@ network, no sound. No new dependency.
 - `ts.rs` (new, pure): `to_adts(segment: &[u8]) -> Result<Vec<u8>, FormatError>`: sniff — `0x47` every 188 bytes →
   demux (PAT, PMT, first PID with stream_type 0x0F; PES reassembly across packets, adaptation fields, continuity);
   bytes starting with an ID3v2 tag (`ID3`; skip 10 + synchsafe size, +10 with a footer) then an ADTS sync word (`0xFFF`), or with a bare ADTS sync word → the ADTS passed through (this is what the audio-only renditions 233/234 really send, T002); else `FormatError::Unsupported`. Output = whole
-  ADTS frames only (a trailing partial frame is dropped and logged).
+  ADTS frames only (a trailing partial frame is dropped and logged). `FormatError` has two variants: `Unsupported`
+  (neither TS nor ADTS) and `NoAudio` (TS without an AAC stream, e.g. the video rendition); the fill treats both as
+  «format isn't supported».
+- Implemented (agent A): `LiveBuffer::starved()` (open, a reader exists, every reader has < `LIVE_READ_AHEAD` unread)
+  is the fill's «the buffer ran dry» test; the rejoin after an outage takes the newest 3 segments **newer than the last
+  one already pushed** (never replays what was heard). `LiveBuffer::had_reader()`: the fill's idle clock runs only
+  after a first reader existed (the player may open late). `mixtape_audio::decode_live_to_end` (`no-device` feature,
+  `#[doc(hidden)]`) decodes a buffer headless for the sync tests. The fill talks to the network through a private
+  `Http` trait (reqwest in production, a scripted broadcast in tests, so `start_paused` time is deterministic).
 - `live.rs` (new): `LiveFill::start(client, url: String, buffer: Arc<LiveBuffer>, on_expired: impl Fn() + Send + Sync
   + 'static) -> LiveFill` on the current runtime; `retarget(url)`; `cancel()`; `async ended() -> LiveEnd { Ended,
   Failed(String), Cancelled, Idle }`; `done()`. Loop: get the playlist (a master → `pick_variant` → its media
