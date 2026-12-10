@@ -4,6 +4,8 @@
 
 /* Pages inside a narrow content area (`<main data-narrow>`, see lib/stores/narrow.ts). */
 @custom-variant narrow (&:where([data-narrow] *));
+/* A short window (Droplet Island's panel): pages that stack tall lay out side by side. */
+@custom-variant short (@media (max-height: 640px));
 
 /* Registered so the artwork glow can be animated between tracks. */
 @property --vx {

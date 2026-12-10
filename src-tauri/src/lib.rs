@@ -27,18 +27,38 @@ fn install_runtime() {
     std::mem::forget(rt);
 }
 
-/// The session could not open (e.g. a newer Mixtape moved the library on): say why in a box
-/// and leave, instead of the panic that `Builder::run` would turn this into.
-fn startup_failed(e: Box<dyn std::error::Error>) -> ! {
+/// The session could not open: say why in a box and leave, instead of the panic that
+/// `Builder::run` would turn this into. When a newer Mixtape moved the library on in a way this
+/// version cannot work with, the box first offers this app's own update (Yes: download and
+/// install, the installer restarts the app; no update or a failure: the message and exit).
+fn startup_failed(app: &tauri::AppHandle, e: Box<dyn std::error::Error>) -> ! {
     use mixtape_core::l10n::{Lang, set_lang};
     set_lang(Lang::from_locale(mixtape_win::ui_language()));
-    let text = match e.downcast::<mixtape_library::Error>() {
-        Ok(lib) => mixtape_core::AppError::from(*lib).to_string(),
-        Err(e) => e.to_string(),
+    let (text, too_new) = match e.downcast::<mixtape_library::Error>() {
+        Ok(lib) => {
+            let too_new = matches!(*lib, mixtape_library::Error::TooNew { .. });
+            (mixtape_core::AppError::from(*lib).to_string(), too_new)
+        }
+        Err(e) => (e.to_string(), false),
     };
     tracing::error!("startup failed: {text}");
+    if too_new && mixtape_win::ask_box("Mixtape", &update_question()) {
+        match updates::install_blocking(app) {
+            Ok(()) => std::process::exit(0),
+            Err(why) => tracing::warn!("startup update: {why}"),
+        }
+    }
     mixtape_win::error_box("Mixtape", &text);
     std::process::exit(1)
+}
+
+fn update_question() -> String {
+    mixtape_core::tr(
+        "Your library was updated by a newer version of Mixtape. Update now?",
+        "Бібліотеку оновила новіша версія Mixtape. Оновити зараз?",
+        "Библиотеку обновила более новая версия Mixtape. Обновить сейчас?",
+    )
+    .to_owned()
 }
 
 pub fn run() {
@@ -90,7 +110,7 @@ pub fn run() {
         .setup(|app| {
             let state = match mixtape_session::open(app.handle()) {
                 Ok(state) => state,
-                Err(e) => startup_failed(e),
+                Err(e) => startup_failed(app.handle(), e),
             };
             let prefs = commands::settings::Prefs::load(&state);
             prefs.apply_language(&state);

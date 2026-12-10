@@ -70,30 +70,57 @@ pub async fn update_check(app: AppHandle) -> CmdResult<Option<UpdateInfo>> {
     Ok(find(&app).await?.map(|u| UpdateInfo { version: u.version, notes: u.body }))
 }
 
-/// Downloads and starts the installer; reports `update:progress` {done, total}. The
-/// installer closes the app, so on success this does not return to the UI.
-#[tauri::command]
-pub async fn update_install(app: AppHandle, state: State<'_, Arc<Session>>) -> CmdResult<()> {
-    let update = find(&app).await?.ok_or_else(|| {
+/// Looks up the update, then downloads it and starts the installer. `before_download` runs once
+/// an update exists; `progress` gets (bytes so far, total when known). The installer closes the
+/// app, so on success the process usually ends inside this call.
+async fn download_update(
+    app: &AppHandle,
+    before_download: impl FnOnce() + Send,
+    mut progress: impl FnMut(u64, Option<u64>) + Send,
+) -> CmdResult<()> {
+    let update = find(app).await?.ok_or_else(|| {
         AppError::new(ErrorKind::NotFound, mixtape_core::tr("No update available", "Оновлень немає", "Обновлений нет"))
     })?;
-    // The playback position is saved with the queue, so the new version picks up there.
-    if let Some(p) = state.running_player() {
-        p.pause();
-    }
-    let handle = app.clone();
+    before_download();
     let mut done = 0u64;
     update
         .download_and_install(
             move |chunk, total| {
                 done += chunk as u64;
-                let _ = handle.emit("update:progress", serde_json::json!({ "done": done, "total": total }));
+                progress(done, total);
             },
             || {},
         )
         .await
-        .map_err(failed)?;
+        .map_err(failed)
+}
+
+/// Downloads and starts the installer; reports `update:progress` {done, total}. The
+/// installer closes the app, so on success this does not return to the UI.
+#[tauri::command]
+pub async fn update_install(app: AppHandle, state: State<'_, Arc<Session>>) -> CmdResult<()> {
+    let handle = app.clone();
+    download_update(
+        &app,
+        // The playback position is saved with the queue, so the new version picks up there.
+        || {
+            if let Some(p) = state.running_player() {
+                p.pause();
+            }
+        },
+        move |done, total| {
+            let _ = handle.emit("update:progress", serde_json::json!({ "done": done, "total": total }));
+        },
+    )
+    .await?;
     app.restart();
+}
+
+/// The start-up path of an app whose library a newer Mixtape moved on: no session, no window.
+/// Blocks until the installer has started (it closes this process, and `Ok` is returned only
+/// where it does not); `Err` says why there was nothing to install.
+pub fn install_blocking(app: &AppHandle) -> Result<(), String> {
+    tauri::async_runtime::block_on(download_update(app, || {}, |_, _| {})).map_err(|e| e.message)
 }
 
 // ---- yt-dlp: notice, delayed verified update, rollback ----------------------------------

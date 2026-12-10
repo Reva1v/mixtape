@@ -19,12 +19,12 @@ describe("a track row in a selection", () => {
   it("marks itself selected for assistive tech and highlights", () => {
     const out = html(true);
     expect(out).toContain('aria-selected="true"');
-    expect(out).toContain("bg-fill-3");
+    expect(out).toMatch(/role="row"[^>]*class="[^"]*\bsel\b/);
   });
 
   it("is not selected by default", () => {
     const out = html();
     expect(out).toContain('aria-selected="false"');
-    expect(out).not.toContain("bg-fill-3");
+    expect(out).not.toMatch(/role="row"[^>]*class="[^"]*\bsel\b/);
   });
 });

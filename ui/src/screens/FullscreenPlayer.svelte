@@ -6,7 +6,7 @@
   // The backdrop is the 64 px cover stretched over the window in slowly drifting layers
   // (`CoverBackdrop`). While the queue sheet covers the player, everything under its blur
   // holds still, so the blur is not recomputed.
-  import { setContext } from "svelte";
+  import { setContext, untrack } from "svelte";
   import { coverUrl } from "$lib/ipc";
   import { player } from "$lib/stores/player.svelte";
   import { prefs } from "$lib/stores/prefs.svelte";
@@ -23,7 +23,8 @@
   import Transport from "$lib/ui/Transport.svelte";
   import Timeline from "$lib/ui/Timeline.svelte";
   import Volume from "$lib/ui/Volume.svelte";
-  import SleepTimer from "$lib/ui/SleepTimer.svelte";
+  import { openSleepMenu, sleepItemLabel } from "$lib/ui/sleepActions";
+  import IconMoon from "~icons/solar/moon-sleep-linear";
   import ContinueButton from "$lib/ui/ContinueButton.svelte";
   import IconCollapse from "~icons/solar/alt-arrow-down-linear";
   import IconHeart from "~icons/solar/heart-bold";
@@ -48,6 +49,15 @@
   const track = $derived(player.track);
   const bg = $derived(coverUrl(track?.coverKey, 64));
   const lyrics = $derived(layout.lyrics);
+
+  // «Z» opens the sleep timer's menu; with no moon button here it opens mid-screen.
+  let seenSleep = layout.sleepMenu;
+  $effect(() => {
+    const n = layout.sleepMenu;
+    if (n === seenSleep) return;
+    seenSleep = n;
+    if (layout.fullscreen) untrack(() => openSleepMenu(innerWidth / 2 - 100, innerHeight / 2 - 120));
+  });
 
   let height = $state(window.innerHeight);
   const coverSize = $derived(Math.round(Math.min(300, Math.max(200, height * 0.37))));
@@ -182,7 +192,9 @@
           aria-label={track.title}
           oncontextmenu={(e) => {
             e.preventDefault();
-            menu.show(trackMenu(track), e.clientX, e.clientY);
+            // The sleep timer lives here rather than in the button row (owner, 2026-12-10).
+            const { clientX: x, clientY: y } = e;
+            menu.show([...trackMenu(track), "separator", { label: sleepItemLabel(), icon: IconMoon, action: () => openSleepMenu(x, y) }], x, y);
           }}
         >
           <Cover coverKey={track.coverKey} size={coverSize} rounded="lg" class="shadow-[0_30px_80px_-24px_rgb(0_0_0/0.95)]" />
@@ -216,8 +228,7 @@
 
         <div class="mt-6 flex items-center gap-3">
           <Volume class="w-40" />
-          <SleepTimer surface="fullscreen" class="h-7 min-w-7 rounded-full" />
-          <ContinueButton class="size-7 rounded-full" />
+          <ContinueButton class="size-7 rounded-full" icon="size-4" />
           <button
             type="button"
             aria-label={t.player.lyrics}

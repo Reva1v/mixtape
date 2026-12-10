@@ -7,7 +7,8 @@
   import IconPhone from "~icons/solar/smartphone-linear";
   import IconLoader from "~icons/lucide/loader-circle";
 
-  let { class: cls = "" }: { class?: string } = $props();
+  /** `icon`: the glyph's size classes, so it matches the buttons beside it. */
+  let { class: cls = "", icon = "size-[19px]" }: { class?: string; icon?: string } = $props();
 
   const v = $derived(carry.view);
 </script>
@@ -26,6 +27,6 @@
       : 'text-[#8a8a8e] hover:text-ink'} {cls}"
     onclick={() => void carry.send()}
   >
-    {#if v.sending}<IconLoader class="size-[19px] animate-spin" />{:else}<IconPhone class="size-[19px]" />{/if}
+    {#if v.sending}<IconLoader class="{icon} animate-spin" />{:else}<IconPhone class={icon} />{/if}
   </button>
 {/if}

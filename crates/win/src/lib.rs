@@ -152,6 +152,23 @@ pub fn error_box(title: &str, text: &str) {
     eprintln!("{title}: {text}");
 }
 
+/// A modal Yes/No question with a warning icon, for decisions before any window exists. `true`
+/// when the user chose Yes; without Windows, or when the box cannot be shown, `false`.
+pub fn ask_box(title: &str, text: &str) -> bool {
+    #[cfg(windows)]
+    // SAFETY: both strings outlive the call; no owner window.
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{IDYES, MB_ICONWARNING, MB_YESNO, MessageBoxW};
+        use windows::core::HSTRING;
+        MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(title), MB_YESNO | MB_ICONWARNING) == IDYES
+    }
+    #[cfg(not(windows))]
+    {
+        eprintln!("{title}: {text}");
+        false
+    }
+}
+
 /// Posts `WM_CLOSE` to a top-level window, so whatever subclasses it (tauri-plugin-frame's
 /// snap overlay) tears itself down before the window goes.
 pub fn post_close(hwnd: isize) {

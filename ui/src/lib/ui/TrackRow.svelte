@@ -83,7 +83,7 @@
     tabindex="-1"
     aria-selected={selected}
     class="row group grid h-[52px] cursor-pointer grid-cols-[36px_minmax(0,1.6fr)_minmax(0,1fr)_32px_56px_32px] items-center gap-3 rounded-md px-3
-      transition-colors duration-100 {selected ? 'bg-fill-3' : current ? 'bg-fill-1 hover:bg-fill-2' : 'hover:bg-fill-2'}"
+      transition-colors duration-100 {selected ? 'sel' : current ? 'bg-fill-1 hover:bg-fill-2' : 'hover:bg-fill-2'}"
     class:no-album={!showAlbum}
     class:has-note={!!note}
     onmousedown={press}
@@ -178,6 +178,21 @@
 {/if}
 
 <style>
+  /* Selected rows sit back to back: their fill stops 2 px short of each edge, so a run of
+     them reads as separate rows (owner, 2026-12-10). The row is its own stacking context, so
+     the fill stays under the row's content. */
+  .sel {
+    position: relative;
+    isolation: isolate;
+  }
+  .sel::before {
+    content: "";
+    position: absolute;
+    inset: 2px 0;
+    z-index: -1;
+    border-radius: var(--radius-md, 6px);
+    background: var(--color-fill-3);
+  }
   .no-album,
   /* A narrow content area (the queue beside it) has no room for the album column; a note stays. */
   :global([data-narrow]) .row:not(.has-note) {
