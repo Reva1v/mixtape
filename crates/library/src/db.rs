@@ -19,7 +19,6 @@ const MIGRATIONS_SLICE: &[M<'static>] = &[
     M::up(include_str!("../migrations/010_recent_search.sql")),
     M::up(include_str!("../migrations/011_audio_source_and_tombstones.sql")),
     M::up(include_str!("../migrations/012_discover.sql")),
-    M::up(include_str!("../migrations/013_schema_compat.sql")),
 ];
 
 /// For every migration, in the same order as [`MIGRATIONS_SLICE`]: the oldest schema version an
@@ -42,10 +41,10 @@ const MIGRATIONS_SLICE: &[M<'static>] = &[
 /// - 9: `play_events` rebuilt with NOT NULL `device` and `seq`; older inserts fail. 10: ADD only.
 /// - 11: tombstones and the audio version: sync carries removals, so an app that does not know
 ///   them would bring removed tracks back. 12: ADD only.
-/// - 13: ADD only, but the first schema whose builds can read the floor at all. A build that
-///   knows less has the old all-or-nothing guard and refuses anything newer, so 13 is the
-///   honest floor of "must know": it is what lets a build that knows 13 open 14 and later.
-const SCHEMA_FLOORS: &[u32] = &[1, 1, 1, 4, 4, 4, 4, 8, 9, 9, 11, 11, 13];
+///
+/// Only a build with the floor check (this one and later) can open a newer schema at all: the
+/// builds shipped before it refuse any version above their own, whatever the floor says.
+const SCHEMA_FLOORS: &[u32] = &[1, 1, 1, 4, 4, 4, 4, 8, 9, 9, 11, 11];
 
 /// The floor stored in a database that has every migration of this build.
 fn newest_floor() -> u32 {
@@ -118,7 +117,13 @@ fn stored_floor(conn: &Connection) -> Result<Option<u32>> {
 
 /// Records this build's newest floor, after the migrations. Not called on a newer, compatible
 /// schema: its floor belongs to the build that made it.
+///
+/// `schema_compat` is created here and not by a migration, on purpose: a migration would bump
+/// `user_version`, and every installed build that predates the floor check (it refuses any
+/// version above its own) would then refuse the shared library, which is the bug this fixes.
+/// Only a table is added, so such builds keep working; they just ignore it.
 fn store_floor(conn: &Connection) -> Result<()> {
+    conn.execute_batch("CREATE TABLE IF NOT EXISTS schema_compat (min_known INTEGER NOT NULL)")?;
     let floor = newest_floor();
     if stored_floor(conn)? == Some(floor) {
         return Ok(());
@@ -260,14 +265,6 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(read(), [newest_floor()]);
-        // A database from before the table (schema 12) gets it from the migration.
-        {
-            let mut conn = Connection::open(dir.path().join("old.db")).unwrap();
-            Migrations::from_slice(&MIGRATIONS_SLICE[..12]).to_latest(&mut conn).unwrap();
-        }
-        let old = open_writer(&dir.path().join("old.db")).unwrap();
-        let floor: u32 = old.query_row("SELECT min_known FROM schema_compat", [], |r| r.get(0)).unwrap();
-        assert_eq!(floor, newest_floor());
         // A wrong or lost row is put right on the next open.
         let c = Connection::open(&path).unwrap();
         c.execute_batch("DELETE FROM schema_compat; INSERT INTO schema_compat VALUES (1), (2)").unwrap();
@@ -288,11 +285,29 @@ mod tests {
         }
         // 012 only adds a table: a build that knows 011 still works on it.
         assert_eq!(SCHEMA_FLOORS[11], 11);
-        // The migration seeds the row with its own floor.
-        assert!(
-            include_str!("../migrations/013_schema_compat.sql")
-                .contains(&format!("VALUES ({})", SCHEMA_FLOORS[12]))
-        );
+        assert_eq!(newest_floor(), 11);
+    }
+
+    #[test]
+    fn a_schema_12_database_keeps_its_version_and_gains_the_floor() {
+        // What the shipped builds (0.10.0, the island) leave: schema 12, no `schema_compat`.
+        // The table must not come from a migration, or those builds would refuse the library.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        {
+            let mut conn = Connection::open(&path).unwrap();
+            Migrations::from_slice(MIGRATIONS_SLICE).to_latest(&mut conn).unwrap();
+            let has: i64 = conn
+                .query_row("SELECT count(*) FROM sqlite_master WHERE name = 'schema_compat'", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(has, 0, "no migration creates the table");
+        }
+        assert_eq!(user_version(&path), 12);
+        let conn = open_writer(&path).unwrap();
+        let floor: u32 = conn.query_row("SELECT min_known FROM schema_compat", [], |r| r.get(0)).unwrap();
+        assert_eq!(floor, 11);
+        drop(conn);
+        assert_eq!(user_version(&path), 12, "the version is not bumped");
     }
 
     #[test]
