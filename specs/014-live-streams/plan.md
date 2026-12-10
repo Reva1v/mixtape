@@ -1,0 +1,278 @@
+# Plan: Live broadcasts (24/7 streams)
+
+Spec: [spec.md](spec.md). House style (012, 013): research, data model and contracts are folded into this file
+(«Decisions», «Interfaces»); no separate research.md / data-model.md / contracts/.
+
+## Technical context
+
+Rust workspace (stable), Tauri 2, Svelte 5 + TS. Audio: symphonia 0.6.1 (`aac` feature already on: AAC decoder **and**
+the ADTS format reader `AdtsReader`, registered by `register_enabled_formats`; it works on a non-seekable source and
+reports no duration without `byte_len`), cpal. HTTP: reqwest 0.13 (sync crate). Tests: `cargo test -p`, vitest; no
+network, no sound. No new dependency.
+
+## Decisions (research)
+
+- **D1 Where the 206 comes from**: the PC chain tries direct InnerTube clients first; for a live video they return
+  `adaptiveFormats` URLs without `clen`; `exact_len`'s `Range: bytes=0-0` gets `206` with `Content-Range: bytes 0-0/*`
+  and a 1-byte body → `Http(206)`. A yt-dlp answer for a live video carries `m3u8` formats; its playlist text reached
+  symphonia → «no suitable format reader». Fix at the boundary (IV): the resolvers recognise live and answer
+  `Container::Hls`; nothing downstream ever range-fetches a live URL.
+- **D2 Protocol**: HLS (`hlsManifestUrl` / yt-dlp `m3u8_native`), not live DASH (`sq=` fragment fetching needs
+  per-client tricks yt-dlp itself gates behind `--live-from-start`). Audio-only renditions (itag 234 ≈128k AAC, 233
+  ≈48k) first; muxed variants 91–96 (TS, H.264 + AAC) as the fallback, video packets dropped.
+- **D3 Container/decoder**: segments are MPEG-TS; a tiny pure demuxer (PAT → PMT → first stream_type 0x0F AAC PID →
+  PES payloads) yields ADTS frames; the ADTS bytes go into an in-memory `LiveBuffer`; symphonia's `AdtsReader` decodes
+  them (hint `aac`). Rejected: a TS FormatReader for symphonia (more code, same result); ffmpeg (new dependency, V);
+  a disk sparse file (needs a length; a 24/7 stream has none).
+- **D4 Engine integration**: a new `SourceOpener::Live(Arc<LiveBuffer>)`. Reads never block (`WouldBlock` when empty,
+  like `Sparse`); `ready()` asks for `LIVE_READ_AHEAD` unread bytes (≥ one max ADTS frame) so symphonia never stops
+  mid-frame; segments are appended whole, so the buffer only holds whole frames. A live decoder never parks and
+  reseeks: if it ever runs dry mid-read it reopens at the newest segment start (a jump forward is right for live).
+- **D5 Pause**: stop + rejoin (Clarifications Q1). Player: `engine.stop()`, `deferred = (id, 0)`; the fill notices no
+  reader for `LIVE_IDLE_STOP` and ends; Play → `load_track` → `open` → a new reader at the live edge (a running fill is
+  reused).
+- **D6 Live mark**: a library table, not a `Track` field (adding a field to `mixtape_core::Track` touches 89 struct
+  literals across every crate and would serialise agents); badges come through `PlaybackState.live`,
+  `QueueEntry.live` and `ShelfItem::Track.live`.
+- **D7 Successor**: live is never lined up ahead (the PC provider answers `Err(LIVE_NOT_AHEAD)` when asked to open
+  a live id that is not current; the player also drops a live source in `request_next`). The finished track ends, the stalled path
+  starts the live item: a short gap, no crossfade.
+
+## Interfaces
+
+### `crates/yt` (resolver boundary)
+
+- `resolver.rs`: `Container::Hls` (`as_str() == "hls"`): `url` is an HLS playlist (master or media); `duration_ms = 0`,
+  `size = None`, `itag` = the chosen format's itag, 0 for a master. `pub fn is_live(&self) -> bool` on
+  `ResolvedStream` (`container == Hls`).
+- `resolver.rs::parse_info`: `is_live == true || live_status == "is_live"` → `pick_live_format(&v["formats"])`
+  (audio-only `protocol` starting with `m3u8` and `vcodec == "none"` with the highest `abr`, ties → itag 234; else
+  the `m3u8*` format with the lowest `tbr`) → `Container::Hls`; none → `Unavailable(«No playable stream for this
+  broadcast»)`. `live_status` `is_upcoming` / `post_live` keep today's `classify` errors.
+- `direct.rs::parse_player_with`: `videoDetails.isLive == true`, or `isLiveContent == true` with
+  `streamingData.hlsManifestUrl` and no adaptive format having `contentLength` → `Container::Hls` with the master
+  URL; live without `hlsManifestUrl` → `no_direct_url()` (the chain passes it to yt-dlp, as for any direct failure).
+- `home.rs`: `HomeItem::Live(YtTrack)` for a track card whose renderer contains `liveBadgeRenderer` or a badge with
+  `style == "BADGE_STYLE_TYPE_LIVE_NOW"` / `icon.iconType == "LIVE"` (confirmed on the captured fixture, T002).
+- Fixtures (`crates/yt/tests/fixtures/`): `player_live.json` (direct answer of a live video, trimmed),
+  `ytdlp_live.json` (one `-J` object of a live video), `browse_home_live.json` (a shelf with a live card). Captured by
+  `#[ignore] live_capture_live_fixtures` (needs network; run once by the implementer, URLs/tokens scrubbed).
+
+### `crates/library`
+
+- `migrations/013_live_tracks.sql`: `CREATE TABLE live_tracks (track_id TEXT PRIMARY KEY, seen_at INTEGER NOT NULL)`.
+- `live.rs` (new, `pub mod live`): `set_live(conn, id, live: bool, now_ms)` (insert-or-replace / delete),
+  `is_live(conn, id) -> bool`, `live_among(conn, ids: &[TrackId]) -> HashSet<TrackId>`.
+
+### `crates/audio`
+
+- `live.rs` (new): `pub struct LiveBuffer` (`Mutex` state + `Condvar`-free; readers poll through the engine):
+  `new() -> Arc<Self>`; `push_segment(&self, adts: &[u8])` (appends whole frames, records the segment's start
+  offset, trims to the newest `LIVE_START_SEGMENTS` segments plus what any live reader has not read, hard cap
+  `LIVE_MAX_BUFFER` = 4 MiB dropping the oldest); `finish()` (ended: readers get EOF after draining);
+  `fail(reason: String)`; `reader(self: &Arc<Self>) -> LiveReader` (starts at the start of the
+  `LIVE_START_SEGMENTS`-th newest segment); `readers() -> usize`; `idle_for() -> Option<Duration>` (time since the last
+  reader was dropped, `None` while one exists); `can_open() -> bool` (≥ `LIVE_START_SEGMENTS` segments, or ended
+  with any bytes); `state() -> LiveState { Open, Ended, Failed(String) }`.
+- `LiveReader`: `Read` (non-blocking: `WouldBlock` when nothing unread and open; `Ok(0)` when ended and drained;
+  `io::Error::other(LiveFailed(reason))` when failed) + `MediaSource` (`is_seekable() == false`, `byte_len() == None`);
+  `unread() -> u64`; `jump_to_newest()`.
+- Constants: `LIVE_START_SEGMENTS = 3`, `LIVE_READ_AHEAD = 16 KiB`, `LIVE_MAX_BUFFER = 4 MiB`.
+- `lib.rs`: `SourceOpener::Live(Arc<LiveBuffer>)` (`open` → a reader; `ready` → `can_open`; `Debug`);
+  `Source::live(id, buffer, gain_db)` (`hint_ext = "aac"`, `crossfade = false`); `Source::is_live()`;
+  `Error::Live(String)` with `Display` = the reason alone (the toast shows «Ошибка воспроизведения: <reason>»).
+- `decoder.rs`: `try_open` skips `mp4_edit` for `Live`; `ready()` for `Live` = `unread() ≥ LIVE_READ_AHEAD` or not
+  `Open`; a `Buffering` mid-read on `Live` reopens at the newest segment instead of `wait_at`; `seek` on `Live` is a
+  no-op `Ok`; `pending()` maps `LiveFailed` to `Error::Live(reason)`.
+- Engine: no change beyond what `SourceOpener::ready()` and `crossfade = false` already give (a live head has no
+  duration, so no `NeedNext` lead and no automatic fade).
+
+### `crates/sync`
+
+- `hls.rs` (new, pure): `parse_playlist(text, base: &Url) -> Result<Playlist, HlsError>` with
+  `Playlist::Master(Vec<Variant { url, bandwidth, itag: Option<u32>, audio_only: bool }>)` (audio renditions from
+  `#EXT-X-MEDIA TYPE=AUDIO,URI=…`, variants from `#EXT-X-STREAM-INF`) and
+  `Playlist::Media(MediaPlaylist { target_ms, media_seq, segments: Vec<Segment { seq, dur_ms, url }>, ended })`; relative
+  URIs resolved against `base`; itag parsed from `/itag/<n>/` in the URL. `pick_variant(&[Variant]) -> Option<&Variant>`
+  (audio-only by itag rank 234 > 233 > others, else the lowest bandwidth). `plan_fetch(last: Option<u64>, &MediaPlaylist)
+  -> Fetch { Segments(Vec<Segment>) /* after `last`, or the newest LIVE_START_SEGMENTS when `last` is None */,
+  Behind(Vec<Segment>) /* `last + 1` left the window: the newest LIVE_START_SEGMENTS */, Nothing }`;
+  `reload_delay(target_ms, got_new: bool) -> Duration` (target, or target/2 after an empty reload, min 1 s).
+- `ts.rs` (new, pure): `to_adts(segment: &[u8]) -> Result<Vec<u8>, FormatError>`: sniff — `0x47` every 188 bytes →
+  demux (PAT, PMT, first PID with stream_type 0x0F; PES reassembly across packets, adaptation fields, continuity);
+  bytes starting with an ADTS sync word (`0xFFF`) → passed through; else `FormatError::Unsupported`. Output = whole
+  ADTS frames only (a trailing partial frame is dropped and logged).
+- `live.rs` (new): `LiveFill::start(client, url: String, buffer: Arc<LiveBuffer>, on_expired: impl Fn() + Send + Sync
+  + 'static) -> LiveFill` on the current runtime; `retarget(url)`; `cancel()`; `async ended() -> LiveEnd { Ended,
+  Failed(String), Cancelled, Idle }`; `done()`. Loop: get the playlist (a master → `pick_variant` → its media
+  playlist, kept for reloads), `plan_fetch`, fetch each segment (`RETRIES` = 3 with 500 ms × n backoff, then skip),
+  `to_adts`, `push_segment`; sleep `reload_delay`. Rules: `#EXT-X-ENDLIST` → push the rest, `finish()`, `Ended`;
+  playlist 403/404/410 or `expire` within 10 min → `on_expired()` and wait for `retarget` (≤ `LIVE_OFFLINE_GIVE_UP`);
+  media sequence unchanged for `LIVE_STALL` = 6 × target → `on_expired()` once, then as offline; after an outage that let the
+  buffer run dry, the next fetch rejoins at the newest `LIVE_START_SEGMENTS` (as on a first join) instead of
+  continuing from the old sequence, so playback resumes at the live edge (US3.2); no new segment for
+  `LIVE_OFFLINE_GIVE_UP` = 60 s → `fail(«The broadcast is unreachable: no network»)`, `Failed`; `FormatError` →
+  `fail(«This broadcast's format isn't supported»)`; `buffer.idle_for() ≥ LIVE_IDLE_STOP` = 10 s → `Idle`.
+  Messages through `tr!` (en/uk/ru).
+- `downloader.rs::download`: a resolved `Container::Hls` → `live::set_live(id, true)`, `jobs::mark_failed(«Live
+  broadcasts can't be downloaded»)`, `Outcome::OtherError` (no `.part` claimed); a file answer → `set_live(id,
+  false)`.
+
+### `crates/player`
+
+- `state.rs`: `PlaybackState.live: bool` and `QueueEntry.live: bool`, both `#[serde(default, skip_serializing_if =
+  "std::ops::Not::not")]`, `#[ts(optional)]`.
+- `player.rs`:
+  - `load_track`: `state.live = live::is_live(db, id)` (the hint; a track with audio on disk is never live), and
+    `duration_ms = 0` when live.
+  - `open_stream` callback: `state.live = src.is_live()`; when live: `duration_ms = 0`, and an armed «until end of
+    track» is cancelled with `PlayerEvent::Error(«The sleep timer "until end of track" was cancelled: a live broadcast
+    has no end»)`; emit state.
+  - `request_next` callback: a live source is dropped (not handed to the engine; `next_request` cleared).
+  - `seek`: nothing while `state.live`.
+  - `pause`: while live → `engine.stop()`, `deferred = Some((id, 0))`, position 0, status `Paused`.
+  - `Inner.live_id: Option<TrackId>`: the id whose source opened live (cleared when another track loads);
+    `count_play` / `record_end` do nothing for it; the listening log is unchanged (audible time).
+  - `save_snapshot`: position 0 while live.
+  - `set_sleep(EndOfTrack)` while live → `Err(invalid(«A live broadcast has no end»))`.
+  - `autoplay_facts`: `last_live` = the last queue item is marked live; `autoplay::Facts.last_live` → `due` false.
+  - `queue_view`: `QueueEntry.live` from `live::live_among(ids)`.
+- `prefetch.rs`: doc of `StreamProvider::open`: a provider may refuse to open a live id that is not the current track
+  (the player already ignores errors of a successor open; no shared constant needed).
+
+### `crates/session` (PC shell)
+
+- `streaming.rs`: `Active` becomes an enum `File { … }` / `Live { buffer, fill }`. `begin`: after resolving,
+  `Container::Hls` → if `id` is not the current track → `Err(LIVE_NOT_AHEAD)` (a `const` reason string in
+  `streaming.rs`) without a fill; else
+  `LiveBuffer::new()`, `LiveFill::start(.., on_expired = refresh_url)`, `live::set_live(id, true)`; a file answer →
+  `set_live(id, false)` and today's path. `open` → `Source::live(id, buffer, gain)` once `can_open` (the engine waits
+  for that itself). `finish` for `Live`: on any end the slot is removed (the next open starts a fresh fill); `Ended` →
+  emit `live:ended` (payload: track id). `refresh_url` for `Live`: re-resolve; Hls → `retarget` (no itag check);
+  file → `buffer.finish()`; error → retried by the fill until its give-up. A reused live slot (fill running) → a new
+  reader starts at the live edge. Live ids are never prefetched beyond URL resolution.
+- `commands/mix.rs::track_download`: `live::is_live` → `Err(«Live broadcasts can't be downloaded»)`.
+- `commands/home.rs`: `ShelfItem::Track { track, live: bool }` (`#[serde(skip_serializing_if = "Not::not")]`,
+  `#[ts(optional)]`); `HomeItem::Live(t)` → stored like a track, `set_live(true)`, `live: true`; other track cards →
+  `live` from `live_among`.
+- `lastfm.rs`: `TrackChanged` of a marked-live track → `track_changed(id, None, now)` (no now-playing); `State` with
+  `live` → the same once (drops the play: no scrobble).
+- `media.rs`: while `live` → `set_timeline(0, 0)` once (clears a previous timeline), no further timeline updates.
+- `discord.rs`: nothing to change (duration 0 → no end); a test pins it.
+- `commands/carry.rs`: carrying while the player state is `live` → refused with «Live broadcasts can't be moved to
+  the phone yet».
+- `events.rs` / UI: `live:ended` → neutral toast.
+
+### `ui`
+
+- `stores/player.svelte.ts`: mirror `live` (`st.live = s.live ?? false`); `scrubTo`/`seek` no-ops while live;
+  `livePosition` unchanged (duration 0 already means no clamp).
+- `ui/LiveBadge.svelte` (new): red dot + `t.player.live` + listened time (`formatTime(livePosition)`), `role="status"`.
+- `ui/Timeline.svelte`, `ui/MiniPlayer.svelte`: `LiveBadge` instead of the slider / progress when `player.state.live`.
+- `stores/hotkeys.ts`: seek keys (digits, arrows) ignored while live.
+- `ui/SleepTimer.svelte` / `sleepActions.ts`: «until end of track» disabled while live, hint `t.sleep.liveNoEnd`.
+- `ui/trackMenu.ts`: `trackMenu(track, { live })` hides «Download» when `live`; callers pass it from
+  `ShelfItem.live`, `QueueEntry.live`, `player.state.live` (now playing).
+- `screens/Home.svelte` card and `ui/QueuePanel.svelte` row: small LIVE pill instead of the duration when live.
+- `player.svelte.ts` `init`: `live:ended` → `toasts.push(t.playerToasts.liveEnded)`.
+- i18n `{en,ru,uk}`: `player.live` «LIVE» / «ЭФИР» / «НАЖИВО»; `playerToasts.liveEnded` «The broadcast has ended» /
+  «Эфир завершён» / «Ефір завершено»; `sleep.liveNoEnd` «A live broadcast has no end» / «У эфира нет конца» / «Ефір
+  не має кінця». (Error texts come from Rust `tr!`.)
+- ts-rs bindings `PlaybackState.ts`, `QueueEntry.ts`, `ShelfItem.ts` regenerated; `ipc/mock.ts`: a live Home card
+  («SYNE Radio – 24/7») and a live playing state.
+
+## Rules
+
+- Live ⇔ the resolver answered `Container::Hls` for this open. The library mark is only a hint for the UI before a
+  source opens; every resolve corrects it. A track with audio on disk plays its file (never live).
+- A live item: duration 0, position = listened time of this join (resets on every join), no seek, no cache, no
+  analysis, no loudness measurement (YouTube's loudness used if the `player` call has one, else 0 dB).
+- Join: `can_open` (3 segments) → engine starts; buffer empty → `Buffering`; give-up → `Error::Live` → the player's
+  error path (toast, skip or `queue_ran_out(false)`).
+- Ended: `finish()` → the decoder drains → `Ended { completed: true }` → the player's normal end (next item or
+  `Idle`), plus the `live:ended` toast.
+- Never more than one live fill per id; a fill without a reader for 10 s ends; a successor is never a live fill.
+- Repeat-one on a live item: its end reloads it through the resolver (ended → `Unavailable` → error path; VOD → file).
+
+## Android tag and hosts
+
+- Changed shared crates: `mixtape-yt` (`Container::Hls`, live detection — `direct.rs` is the phone's resolver),
+  `mixtape-audio` (`SourceOpener::Live`, `LiveBuffer`), `mixtape-sync` (`hls`, `ts`, `live`, downloader refusal),
+  `mixtape-library` (migration 013 runs on the phone's db too; harmless), `mixtape-player` (`PlaybackState.live`,
+  `QueueEntry.live`, rules). On the next tag the phone's direct resolver starts answering `Container::Hls` for
+  broadcasts: its `StreamProvider` must refuse it (FR-017) in the same bump (`core-release`); exhaustive `match`es on
+  `Container` / `SourceOpener` there gain arms. The phone's real live playback is a mixtape-android follow-up spec.
+- Droplet Island: plays broadcasts with no code change (embeds the session); its player widget should read
+  `PlaybackState.live` for the badge — a follow-up in its repo; it must re-check its build if it constructs
+  `PlaybackState` / `ShelfItem` literally.
+
+## Constitution
+
+I: no new thread (the fill is a tokio task like `StreamFill`); the engine never blocks on live reads; memory ≤ 4 MiB
+per broadcast; no extra events (state on join and on live/duration changes only). II: LIVE badge, joining/buffering
+states, end/offline/format messages, disabled actions explained (sleep hint); keyboard: seek keys inert, everything
+else as before. III: **deviation, justified**: a live stream is not cached to disk — it has no end and no replay value;
+everything else stays local-first, and offline the item fails with a clear message. IV: all YouTube knowledge (isLive,
+hlsManifestUrl, yt-dlp fields, card badges) stays in `crates/yt`; sync only speaks generic HLS/TS. V: no dependency;
+the HLS/TS code is small, pure and tested; the mark is a table, not a model change. VI: not touched.
+
+## Risks
+
+- R1: segments may be fMP4 rather than TS for some clients/renditions → T002 captures real segments first; if fMP4,
+  `ts::to_adts` gains an fMP4 branch through symphonia's isomp4 reader per segment (same buffer, decoded PCM is not
+  needed — re-mux to ADTS from the `mp4a` samples), and the plan is amended before T008.
+- R2: YouTube may refuse HLS segment requests without the client's headers (UA, cookies) → the fill uses the same
+  `reqwest::Client` as streaming (`yt.http()`); T002's capture records whether plain GETs work.
+- R3: direct clients may lack `hlsManifestUrl` → yt-dlp fallback (chain), seconds slower on the first join only (URL
+  cached ~6 h).
+- R4: the first play of an unmarked broadcast sends a Last.fm «now playing» (accepted in FR-014).
+- R5: island/phone literal constructions of changed structs — flagged above.
+
+## Tests
+
+- `crates/yt`: `parse_info` on `ytdlp_live.json` → `Hls`, itag 234, duration 0, expiry from the URL; only muxed m3u8
+  → lowest tbr; no m3u8 → `Unavailable`; `is_upcoming` → today's error; a normal VOD fixture unchanged.
+  `parse_player_with` on `player_live.json` → `Hls` with the master URL; `isLive` without `hlsManifestUrl` →
+  `no_direct_url`; VOD fixtures unchanged. `home::item` on `browse_home_live.json` → `HomeItem::Live`; the plain card
+  next to it stays `Track`.
+- `crates/library`: migration from 12 → 13 keeps data; `set_live` true/false/true; `live_among` subset; unknown id →
+  false.
+- `crates/audio` (`live.rs`, decoder): reader before 3 segments → `can_open` false; `WouldBlock` when drained and
+  open, EOF when ended and drained, `Error::Live(reason)` when failed; trimming keeps the newest 3 segments plus unread
+  bytes, cap 4 MiB drops the oldest; a new reader starts 3 segments from the end; `readers`/`idle_for`; decoder on a
+  buffer of fixture ADTS (from `ts::to_adts` fixtures copied into `crates/audio/tests/fixtures/live_*.aac`) decodes
+  the exact frame count with no duration; seek is a no-op; a dry reader reopens at the newest segment; `Source::live`
+  has `crossfade == false`, `is_live()`.
+- `crates/sync` `hls.rs`: master with audio renditions → 234 picked; master without → lowest bandwidth; media
+  playlist with relative URIs, `#EXT-X-MEDIA-SEQUENCE`, `#EXTINF` floats, `#EXT-X-ENDLIST`; malformed → error;
+  `plan_fetch` first join (3 newest), continuation (only newer), duplicate reload (Nothing), fell behind (Behind),
+  sequence reset (Behind); `reload_delay`. `ts.rs`: fixture TS segment → ADTS frame count and bytes; PES split across
+  packets; adaptation field; a PID change in a later segment; raw ADTS passthrough; fMP4 / junk → `Unsupported`;
+  trailing partial frame dropped.
+- `crates/sync` `live.rs` (fake HTTP server on 127.0.0.1 with tokio, `start_paused` time): 20 segments over 3 reloads
+  → pushed in order, none twice (SC-002); `ENDLIST` → `Ended`, buffer finished; 403 on the playlist → `on_expired`
+  once, `retarget` → continues from the next sequence; non-overlapping playlist after retarget → jump to newest 3;
+  segment failing 3× → skipped, next fetched; server down 60 s → `Failed(unreachable)`; server back at 30 s after the buffer drained → resumes at the
+  newest 3;
+  stalled sequence → `on_expired` then offline path; junk segment → `Failed(format)`; reader dropped 10 s → `Idle`;
+  master → media resolution once, reloads hit the media URL.
+- `crates/sync` downloader: an `Hls` answer → job failed with the live reason, no `.part`, mark set; a file answer
+  clears the mark.
+- `crates/player` (test sink, fake streams, temp db; no sound): a fake provider answering `Source::live` →
+  `state.live`, duration 0; seek ignored; pause → engine stopped, `deferred (id, 0)`, play → `open` again; no
+  `Played` event / `record_play` for a live item, `Listened` still logged; snapshot position 0; `set_sleep(EndOfTrack)`
+  refused while live; armed end-of-track cancelled with an error event when a live source opens; a live successor
+  from `request_next` is not handed to the engine; a marked-live track that opens as a file → `live` false, duration
+  from `Started`; autoplay not due with a marked-live last item; `QueueEntry.live` from the mark; serde: `live` absent
+  when false in both structs.
+- `crates/session`: `streaming` with a fake resolver answering `Hls` for a non-current id → `Err(LIVE_NOT_AHEAD)` and
+  no fill; current id → mark set, a live source; a file answer clears the mark; `refresh_url` Hls → retarget, file →
+  finished; `track_download` on a marked-live id → error; home: `HomeItem::Live` → `ShelfItem::Track { live: true }`
+  and the mark; lastfm: marked-live `TrackChanged` → no now-playing, `State { live }` → play dropped; media: live →
+  one `set_timeline(0, 0)`; discord: live state → `end_ms == None`; carry refused while live.
+- `ui` (vitest): `LiveBadge` renders for `live`; Timeline/MiniPlayer show the badge, not the slider; hotkey seek
+  ignored while live; the sleep menu disables end-of-track while live; `trackMenu` without «Download» when live, with it
+  otherwise; a Home card and a queue row with `live` show the pill; the store mirrors `live` and treats a missing key as
+  false.
+- After merge (once): workspace build, clippy, tests; mutation check of `hls.rs`, `ts.rs`, `audio/live.rs`,
+  `LiveFill` rules; owner live check SC-001 (2 h of SYNE Radio, memory before/after).
