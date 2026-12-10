@@ -6,6 +6,7 @@
   import { router } from "$lib/stores/router.svelte";
   import ArtistLinks from "./ArtistLinks.svelte";
   import { trackMenu, setLiked } from "./trackMenu";
+  import { clickIntent } from "$lib/stores/selection";
   import Cover from "./Cover.svelte";
   import Equalizer from "./Equalizer.svelte";
   import IconPlay from "~icons/solar/play-bold";
@@ -24,12 +25,31 @@
     showAlbum?: boolean;
     /** Shown instead of the album, e.g. the play count. */
     note?: string;
+    /** Part of the list's selection (highlighted, `aria-selected`). */
+    selected?: boolean;
+    /** Ctrl-click / Shift-click on the row; `clear` is a plain click, which also plays. */
+    onselect?: (intent: "toggle" | "extend" | "clear") => void;
     onplay: () => void;
   }
 
-  let { track, index, number, showCover = true, showAlbum = true, note, onplay }: Props = $props();
+  let { track, index, number, showCover = true, showAlbum = true, note, selected = false, onselect, onplay }: Props = $props();
 
   const current = $derived(!!track && player.currentId === track.id);
+
+  function click(e: MouseEvent) {
+    if ((e.target as HTMLElement).closest("button, a")) return;
+    const intent = onselect ? clickIntent(e) : "plain";
+    // Even on the playing row, a modified click selects instead of pausing it.
+    if (intent === "toggle" || intent === "extend") return onselect!(intent);
+    onselect?.("clear");
+    if (current) void player.toggle();
+    else onplay();
+  }
+
+  // A modified press would start a text selection (Shift drags one across rows) before the click.
+  function press(e: MouseEvent) {
+    if (onselect && clickIntent(e) !== "plain") e.preventDefault();
+  }
 
   function openMenu(e: MouseEvent) {
     if (!track) return;
@@ -42,11 +62,13 @@
   <div
     role="row"
     tabindex="-1"
+    aria-selected={selected}
     class="row group grid h-[52px] cursor-pointer grid-cols-[36px_minmax(0,1.6fr)_minmax(0,1fr)_32px_56px_32px] items-center gap-3 rounded-md px-3
-      transition-colors duration-100 hover:bg-fill-2 {current ? 'bg-fill-1' : ''}"
+      transition-colors duration-100 {selected ? 'bg-fill-3' : current ? 'bg-fill-1 hover:bg-fill-2' : 'hover:bg-fill-2'}"
     class:no-album={!showAlbum}
     class:has-note={!!note}
-    onclick={(e) => !(e.target as HTMLElement).closest("button, a") && (current ? player.toggle() : onplay())}
+    onmousedown={press}
+    onclick={click}
     onkeydown={(e) => e.key === "Enter" && e.target === e.currentTarget && (current ? player.toggle() : onplay())}
     oncontextmenu={openMenu}
   >
