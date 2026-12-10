@@ -4,8 +4,9 @@
 // library. Commands it doesn't know fail the way a missing core does.
 //
 // URL switches: `lang=en|uk|ru` (interface language), `mock=off` (no account),
-// `scene=home|album|library|stats|fullscreen|queue|mini` (open that screen with a track playing),
+// `scene=home|album|library|stats|fullscreen|queue|mini|discover` (open that screen with a track playing),
 // `peer=paired|firewall` (Settings → «Phone» paired, or not paired with the firewall rule missing).
+// `discover=offline|empty|short|guest` (the discovery game: no network, nothing new, a short round, a guest account).
 
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { APP_COMMANDS, bare } from "./route";
@@ -28,6 +29,7 @@ import type { StreamLinksStatus } from "./bindings/StreamLinksStatus";
 import type { QueueView } from "./bindings/QueueView";
 import type { SharedKind } from "./bindings/SharedKind";
 import type { Track } from "./bindings/Track";
+import type { Card, PreviewEvent, Reason, Round, Summary, Verdict } from "./discover";
 import type { ViewKind } from "./bindings/ViewKind";
 import { setCoverSource } from "./index";
 import { router } from "$lib/stores/router.svelte";
@@ -521,6 +523,65 @@ function carrySend(): void {
   }, 1200);
 }
 
+// ---- Discovery game (specs/012-discovery-game) ----
+// `discover=offline|empty|short|guest`. Cards are made-up tracks the demo library does not hold;
+// a fragment "plays" for a few seconds, then reports `ended`, like the core does after 30 s.
+
+const discoverMode = params.get("discover");
+const DISCOVER_REASONS: Reason[] = [
+  { kind: "likeArtist", artist: ARTISTS[0] },
+  { kind: "newRelease" },
+  { kind: "chart", rank: 12 },
+  { kind: "forYou" },
+  { kind: "popular" },
+];
+let discoverRound: { id: string; cards: Card[]; judged: { track: Track; verdict: Verdict }[]; short: boolean } | null = null;
+let discoverSeq = 0;
+let discoverFinds = 0;
+let discoverTimers: ReturnType<typeof setTimeout>[] = [];
+
+function discoverCards(n: number): Card[] {
+  const rnd = rng(hash(`discover${discoverSeq}`));
+  const pool = allTracks.filter((t) => !t.liked).sort(() => rnd() - 0.5);
+  return pool.slice(0, n).map((track, i) => ({
+    track: { ...track, liked: false },
+    reason: DISCOVER_REASONS[i % DISCOVER_REASONS.length],
+    startMs: Math.floor(track.durationMs * 0.3),
+    lenMs: 30_000,
+  }));
+}
+
+function discoverPlay(trackId: string) {
+  for (const t of discoverTimers) clearTimeout(t);
+  const say = (state: PreviewEvent["state"]) => void emit("discover:preview", { trackId, state });
+  say("loading");
+  discoverTimers = [setTimeout(() => say("playing"), 500), setTimeout(() => say("ended"), 6500)];
+}
+
+function discoverSummary(): Summary {
+  const r = discoverRound;
+  return {
+    finds: r?.judged.filter((j) => j.verdict === "find").map((j) => j.track) ?? [],
+    judged: r?.judged.length ?? 0,
+    playlistId: "mock-finds",
+    short: r?.short ?? false,
+  };
+}
+
+function discoverStart(size: number): Promise<Round> {
+  discoverSeq++;
+  return new Promise((resolve, reject) =>
+    setTimeout(() => {
+      if (discoverMode === "offline") return reject({ kind: "network", message: "offline" });
+      if (discoverMode === "empty") return reject({ kind: "empty", message: "nothing new" });
+      const short = discoverMode === "short";
+      const cards = discoverCards(short ? Math.min(size, 7) : size);
+      discoverRound = { id: `round${discoverSeq}`, cards, judged: [], short };
+      resolve({ id: discoverRound.id, cards, short, emptyHistory: false });
+    }, 900),
+  );
+}
+
 // ---- Library views ----
 
 const views = new Map<number, unknown[]>();
@@ -612,6 +673,41 @@ mockIPC(
         return null;
       case "downloads_subscribe":
         channel = a.channel as Channel<DownloadsProgress>;
+        return null;
+      case "discover_status":
+        return { online: discoverMode !== "offline", guest: discoverMode === "guest", roundSize: 15, finds: discoverFinds };
+      case "discover_start":
+        return discoverStart(a.size as number);
+      case "discover_play":
+        discoverPlay(a.trackId as string);
+        return null;
+      case "discover_replay":
+      case "discover_full": {
+        const id = discoverRound?.cards.find((c) => !discoverRound?.judged.some((j) => j.track.id === c.track.id))?.track.id;
+        if (id) discoverPlay(id);
+        return null;
+      }
+      case "discover_judge": {
+        const r = discoverRound;
+        const card = r?.cards.find((c) => c.track.id === a.trackId);
+        if (r && card && !r.judged.some((j) => j.track.id === card.track.id)) {
+          r.judged.push({ track: card.track, verdict: a.verdict as Verdict });
+          if (a.verdict === "find") discoverFinds++;
+        }
+        return { judged: r?.judged.length ?? 0, finds: r?.judged.filter((j) => j.verdict === "find").length ?? 0 };
+      }
+      case "discover_undo": {
+        const last = discoverRound?.judged.pop();
+        if (!last) return null;
+        if (last.verdict === "find") discoverFinds--;
+        return discoverRound?.cards.find((c) => c.track.id === last.track.id) ?? null;
+      }
+      case "discover_end":
+        return discoverSummary();
+      case "discover_close":
+      case "discover_play_finds":
+      case "discover_mix_finds":
+        for (const t of discoverTimers) clearTimeout(t);
         return null;
       case "home_get":
         return homePage;
@@ -786,6 +882,9 @@ switch (scene) {
     break;
   case "stats":
     router.current = { name: "stats" };
+    break;
+  case "discover":
+    router.current = { name: "discover" };
     break;
   case "queue":
     layout.drawer = "queue";

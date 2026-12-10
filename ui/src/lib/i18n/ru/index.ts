@@ -15,6 +15,7 @@ import { links } from "./links";
 import { sleep } from "./sleep";
 import { streamLinks } from "./streamLinks";
 import { carry } from "./carry";
+import { discover } from "./discover";
 
 export const ru = {
   ...base,
@@ -32,6 +33,7 @@ export const ru = {
   ...sleep,
   ...streamLinks,
   ...carry,
+  ...discover,
   updates,
   iconStyle,
 };

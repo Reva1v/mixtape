@@ -13,6 +13,7 @@ export type Route =
   | { name: "playlist"; id: string }
   | { name: "stats" }
   | { name: "downloads" }
+  | { name: "discover" }
   | { name: "settings" };
 
 type Entry = { route: Route; scroll: number };
