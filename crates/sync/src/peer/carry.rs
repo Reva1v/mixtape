@@ -893,7 +893,7 @@ mod tests {
     }
 
     fn seeded_mix(seed: &str) -> MixSession {
-        MixSession::start(tid(seed), MixPage { tracks: vec![], chips: vec![], continuation: None, playlist_id: None }).0
+        MixSession::start(tid(seed), MixPage::default()).0
     }
 
     // -----------------------------------------------------------------------------------------

@@ -11,8 +11,8 @@ pub mod state;
 
 pub use analyzer::Analyzer;
 pub use listen::Listen;
-pub use mix::{MixChip, MixPage, MixSession, MoreRequest};
-pub use player::{EventSink, Player, PlayerEvent, Snapshot};
+pub use mix::{Cursor, CursorUpdate, Feed, MixChip, MixPage, MixSession, MorePage, MoreRequest};
+pub use player::{EndPreview, EventSink, Player, PlayerEvent, Snapshot};
 pub use prefetch::{Opened, StreamProvider};
 pub use queue::{Origin, Queue, QueueContext, QueueItem, QueueParts, Repeat};
 pub use sleep::{

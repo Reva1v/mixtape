@@ -96,6 +96,11 @@ pub struct QueueView {
     /// The playlist id of the Home mix card that started the running mix.
     #[ts(optional)]
     pub mix_source: Option<String>,
+    /// How many seeds the running mix was made from (1 for a one-track mix, 2+ for a blend of
+    /// selected tracks); `None` while no mix runs, and before a blend's radios arrive.
+    #[serde(default)]
+    #[ts(optional)]
+    pub mix_seed_count: Option<u32>,
 }
 
 #[cfg(test)]

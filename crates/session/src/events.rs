@@ -103,6 +103,8 @@ pub fn on_player_event(app: &AppHandle, ev: PlayerEvent) {
             crate::host::emit(app, "stats:changed", ());
         }
         PlayerEvent::Error(msg) => toast_error(app, msg),
+        // The discovery game (specs/012) will handle it; nothing plays a preview yet.
+        PlayerEvent::PreviewEnded { .. } => {}
     }
 }
 
