@@ -9,11 +9,13 @@ import { router } from "$lib/stores/router.svelte";
 import { toasts, type MenuItem } from "$lib/stores/overlay.svelte";
 import { playlistPicker } from "$lib/stores/playlistPicker.svelte";
 import { audioVersions, otherVersion } from "$lib/stores/audioVersions.svelte";
+import { mixBlocked, selectionActions, type Ids, type SelectionAction } from "$lib/stores/selectionActions.svelte";
 import { isYtmTrack, share } from "./share";
 import IconMix from "~icons/solar/radio-minimalistic-linear";
 import IconNext from "~icons/solar/list-arrow-up-linear";
 import IconQueue from "~icons/solar/list-arrow-down-linear";
 import IconPlaylist from "~icons/solar/playlist-linear";
+import IconPlay from "~icons/solar/play-linear";
 import IconHeart from "~icons/solar/heart-linear";
 import IconHeartOff from "~icons/solar/heart-unlock-linear";
 import IconAlbum from "~icons/solar/vinyl-linear";
@@ -93,6 +95,29 @@ export async function removeFromLibrary(track: Pick<Track, "id">) {
   } catch (e) {
     toasts.push(e instanceof Error && e.message ? e.message : t.trackMenu.removeFailed, "error");
   }
+}
+
+/**
+ * Right-click on a row inside a selection of several (spec 011): the actions of the selection bar.
+ * Without `ids` it acts on the live selection, loading rows the list has not shown yet when the
+ * item is chosen; with ids (list order, duplicates kept) it acts on exactly those.
+ */
+export function selectionMenu(ids?: Ids): MenuItem[] {
+  const run = (action: SelectionAction) => () => void selectionActions.run(action, ids);
+  return [
+    {
+      label: t.selection.mix,
+      icon: IconMix,
+      // The same reason the bar gives; a menu item has no room for it.
+      disabled: mixBlocked(),
+      action: run("mix"),
+    },
+    "separator",
+    { label: t.selection.play, icon: IconPlay, action: run("play") },
+    { label: t.selection.playNext, icon: IconNext, action: run("next") },
+    { label: t.selection.addToQueue, icon: IconQueue, action: run("queue") },
+    { label: t.selection.addToPlaylist, icon: IconPlaylist, action: run("playlist") },
+  ];
 }
 
 export function trackMenu(track: Track, extra: MenuItem[] = []): MenuItem[] {

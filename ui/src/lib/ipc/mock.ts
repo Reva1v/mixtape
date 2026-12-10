@@ -7,6 +7,8 @@
 // `scene=home|album|library|stats|fullscreen|queue|mini|discover` (open that screen with a track playing),
 // `peer=paired|firewall` (Settings → «Phone» paired, or not paired with the firewall rule missing).
 // `discover=offline|empty|short|guest` (the discovery game: no network, nothing new, a short round, a guest account).
+// `mix=offline|noRadio|local|failed` (the mix from selected tracks plays only the seeds: no network, no radio, local files
+// only; or one seed of the blend got no radio). Without it a mix of more than 5 tracks is spread to 5, as the core does.
 
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { APP_COMMANDS, bare } from "./route";
@@ -27,6 +29,7 @@ import type { SleepRequest } from "./bindings/SleepRequest";
 import type { SleepView } from "./bindings/SleepView";
 import type { StreamLinksStatus } from "./bindings/StreamLinksStatus";
 import type { QueueView } from "./bindings/QueueView";
+import type { MixStartReport } from "./bindings/MixStartReport";
 import type { SharedKind } from "./bindings/SharedKind";
 import type { Track } from "./bindings/Track";
 import type { Card, PreviewEvent, Reason, Round, Summary, Verdict } from "./discover";
@@ -764,6 +767,27 @@ mockIPC(
         queue.mixSource = startedMix = a.playlistId as string;
         void emit("queue:changed", null);
         return null;
+      case "mix_start_seeds": {
+        // The core's answer, not its work: the queue shown stays the demo one except for the seed count.
+        const selected = (a.trackIds as string[]).length;
+        const mode = params.get("mix");
+        const seeds = Math.min(selected, 5);
+        const base = { seeds, selected, failed: 0, localOnly: false };
+        const seedsOnly = (reason: NonNullable<MixStartReport["reason"]>): MixStartReport => ({
+          ...base,
+          localOnly: reason === "localOnly",
+          outcome: "seedsOnly",
+          reason,
+        });
+        if (!account.connected) return seedsOnly("noAccount");
+        if (mode === "offline") return seedsOnly("offline");
+        if (mode === "noRadio") return seedsOnly("noRadio");
+        if (mode === "local") return seedsOnly("localOnly");
+        queue.mixSeedCount = seeds;
+        void emit("queue:changed", null);
+        const report: MixStartReport = { ...base, failed: mode === "failed" ? 1 : 0, outcome: "blend" };
+        return new Promise((r) => setTimeout(() => r(report), 600));
+      }
       case "queue_get":
         return scene ? queue : { items: [], context: { kind: "none" }, mixSource: startedMix };
       case "lyrics_get":

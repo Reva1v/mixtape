@@ -137,6 +137,22 @@ export function clickIntent(e: {
   return "plain";
 }
 
+/**
+ * What a click on a track row does. `pause` is a plain click on the playing row (it toggles
+ * playback instead of restarting); a modified click there still selects, so a row that happens
+ * to be playing can be part of a selection. A list without selection (`selectable` false)
+ * only plays.
+ */
+export function rowClick(
+  e: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean },
+  selectable: boolean,
+  current: boolean,
+): "toggle" | "extend" | "pause" | "play" {
+  const intent = selectable ? clickIntent(e) : "plain";
+  if (intent !== "plain") return intent;
+  return current ? "pause" : "play";
+}
+
 /** The part of a row source `resolveIds` needs; `Paged` and `Fixed` both fit. */
 export interface Resolvable<T> {
   readonly count: number;

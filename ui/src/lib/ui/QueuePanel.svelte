@@ -15,6 +15,7 @@
   import { menu } from "$lib/stores/overlay.svelte";
   import { t } from "$lib/i18n";
   import { trackMenu } from "./trackMenu";
+  import { queueTitle } from "$lib/stores/mixSeeds";
   import Cover from "./Cover.svelte";
   import Equalizer from "./Equalizer.svelte";
   import IconButton from "./IconButton.svelte";
@@ -387,9 +388,9 @@
 
 <div class="flex h-full flex-col">
   <div class="flex h-14 shrink-0 items-center justify-between px-5" data-queue-header>
-    <h2 class="text-[16px] font-semibold">{t.queue.title}</h2>
+    <h2 class="min-w-0 truncate text-[16px] font-semibold">{queueTitle(view?.mixSeedCount)}</h2>
     {#if hasUpcoming}
-      <button type="button" class="-mr-3 h-7 rounded-full px-3 text-[12.5px] text-ink-3 transition-colors hover:bg-fill-2 hover:text-ink" onclick={() => invoke("queue_clear")}>{t.queue.clear}</button>
+      <button type="button" class="-mr-3 h-7 shrink-0 rounded-full px-3 text-[12.5px] text-ink-3 transition-colors hover:bg-fill-2 hover:text-ink" onclick={() => invoke("queue_clear")}>{t.queue.clear}</button>
     {/if}
   </div>
 
