@@ -7,6 +7,7 @@ import { router } from "./router.svelte";
 import { downloads } from "./downloads.svelte";
 import { mini } from "./mini";
 import { carry } from "./carry.svelte";
+import { selection } from "./selection.svelte";
 import { setLiked } from "$lib/ui/trackMenu";
 import { t } from "$lib/i18n";
 
@@ -125,6 +126,9 @@ export function handleHotkey(e: KeyboardEvent): boolean {
   if ((ctrl || e.shiftKey) && e.code === "ArrowLeft") return (void player.prev(), true);
   if (ctrl && e.code === "ArrowUp") return (volumeBy(0.05), true);
   if (ctrl && e.code === "ArrowDown") return (volumeBy(-0.05), true);
+  // Ctrl+A selects the list under the pointer or holding focus; elsewhere the page keeps its own
+  // select-all. Inputs were left out above, and the mini layout never gets this far.
+  if (ctrl && !e.shiftKey && e.code === "KeyA") return selection.selectAllHere();
   if (ctrl) return false;
 
   if (e.key === "?" || (e.shiftKey && e.code === "Slash")) return ((layout.shortcutsOpen = !layout.shortcutsOpen), true);
@@ -190,6 +194,7 @@ export function handleHotkey(e: KeyboardEvent): boolean {
       if (player.track) layout.fullscreen = !layout.fullscreen;
       return true;
     case "Escape":
+      // A selection clears itself on Esc through `escapeLayer` (selection.svelte.ts), which runs first.
       if (layout.shortcutsOpen) return ((layout.shortcutsOpen = false), true);
       if (layout.drawer) return ((layout.drawer = null), true);
       return false;
