@@ -15,12 +15,12 @@
   type="button"
   data-discover-card
   disabled={!online}
-  class="group flex h-16 w-full min-w-0 items-center gap-3.5 overflow-hidden rounded-[5px] bg-white/[0.055] pr-4 text-left transition-colors
+  class="group flex h-14 w-full min-w-0 items-center gap-3.5 overflow-hidden rounded-[5px] bg-white/[0.055] pr-4 text-left transition-colors
     hover:bg-white/[0.09] disabled:pointer-events-none disabled:opacity-50"
   onclick={() => router.go({ name: "discover" })}
   {@attach pressable(0.985)}
 >
-  <div class="grid size-16 shrink-0 place-items-center bg-white/[0.06] text-ink-2">
+  <div class="grid size-14 shrink-0 place-items-center bg-white/[0.06] text-ink-2">
     <IconCompass class="size-6" />
   </div>
   <div class="min-w-0 flex-1">

@@ -11,6 +11,12 @@ export const discover = {
     start: "Start",
     cancel: "Cancel",
     loading: "Picking tracks…",
+    /** The start screen's three steps. */
+    how: {
+      listen: "A fragment of each new song plays",
+      find: "Like it: → or swipe right, it goes to “Finds”",
+      skip: "Not yours: ← or swipe left, it won't come back",
+    },
     findsCount: (n: number) => `In “Finds”: ${n}`,
     emptyHistory: "Not much history yet, so these are popular tracks",
     shortNote: (n: number) => `Only ${n} new ${english(n, "track")} found`,

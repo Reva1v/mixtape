@@ -16,6 +16,8 @@
   import IconMore from "~icons/solar/menu-dots-bold";
   import IconCloud from "~icons/solar/cloud-linear";
   import IconAlert from "~icons/solar/danger-triangle-linear";
+  import IconChecked from "~icons/solar/check-circle-bold";
+  import IconSelect from "~icons/solar/checklist-minimalistic-linear";
 
   interface Props {
     track: Track | undefined;
@@ -37,8 +39,13 @@
 
   const current = $derived(!!track && player.currentId === track.id);
 
+  /** A selection is open: every selectable row shows its check circle and a plain click
+   *  toggles it, so picking several tracks needs no modifier key once it has started. */
+  const selecting = $derived(!!onselect && selection.size > 0);
+
   function click(e: MouseEvent) {
     if ((e.target as HTMLElement).closest("button, a")) return;
+    if (selecting && clickIntent(e) === "plain") return onselect!("toggle");
     const action = rowClick(e, !!onselect, current);
     // Even on the playing row, a modified click selects instead of pausing it.
     if (action === "toggle" || action === "extend") return onselect!(action);
@@ -58,7 +65,13 @@
     // Right-click inside a selection of several rows acts on all of them; on any other row it
     // is that track's own menu, and the selection stays as it was.
     const many = selected && selection.size >= 2;
-    menu.show(many ? selectionMenu() : trackMenu(track), e.clientX, e.clientY);
+    menu.show(many ? selectionMenu() : withSelect(trackMenu(track)), e.clientX, e.clientY);
+  }
+
+  /** «Выбрать» in the track's own menu: the way into a multi-select without knowing Ctrl/Shift. */
+  function withSelect(items: ReturnType<typeof trackMenu>): ReturnType<typeof trackMenu> {
+    if (!onselect || selected) return items;
+    return [{ label: t.trackRow.select, icon: IconSelect, action: () => onselect!("toggle") }, "separator", ...items];
   }
 </script>
 
@@ -77,7 +90,19 @@
     oncontextmenu={openMenu}
   >
     <div class="grid place-items-center text-[13px] text-ink-3 tnum">
-      {#if current}
+      {#if selecting}
+        <!-- In a selection the first column is the row's check box. -->
+        <button
+          type="button"
+          role="checkbox"
+          aria-checked={selected}
+          aria-label={t.trackRow.select}
+          class="grid place-items-center {selected ? 'text-ink' : 'text-ink-3 hover:text-ink'}"
+          onclick={() => onselect!("toggle")}
+        >
+          {#if selected}<IconChecked class="size-5" />{:else}<span class="block size-[17px] rounded-full border-[1.5px] border-current"></span>{/if}
+        </button>
+      {:else if current}
         <span class="group-hover:hidden"><Equalizer playing={player.playing} /></span>
       {:else}
         <span class="group-hover:hidden">{number ?? index + 1}</span>
@@ -86,7 +111,7 @@
       <button
         type="button"
         aria-label={current && player.playing ? t.player.pause : t.player.play}
-        class="hidden text-ink group-hover:block"
+        class="hidden text-ink {selecting ? '' : 'group-hover:block'}"
         onclick={() => (current ? player.toggle() : onplay())}
       >
         {#if current && player.playing}<IconPause class="size-4" />{:else}<IconPlay class="size-4" />{/if}
@@ -137,7 +162,7 @@
       type="button"
       aria-label={t.trackRow.more}
       class="grid place-items-center text-ink-3 opacity-0 group-hover:opacity-100 hover:text-ink"
-      onclick={(e) => menu.showAt(trackMenu(track!), e.currentTarget)}
+      onclick={(e) => menu.showAt(withSelect(trackMenu(track!)), e.currentTarget)}
     >
       <IconMore class="size-4" />
     </button>

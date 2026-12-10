@@ -112,8 +112,9 @@
     : { key: "night", icon: IconMoon };
 
   /** «Быстрый выбор»: smart song picks; until there is a history to pick from, albums. */
-  const picks = $derived(page?.picks ?? []);
-  const tiles = $derived(page && !picks.length ? (page.recent.length ? page.recent : page.added).slice(0, 5) : []);
+  // Nine cells: «Liked», seven picks and the discovery game, which always closes the grid.
+  const picks = $derived((page?.picks ?? []).slice(0, 7));
+  const tiles = $derived(page && !picks.length ? (page.recent.length ? page.recent : page.added).slice(0, 4) : []);
   const empty = $derived(!!page && !page.recent.length && !page.added.length && !page.likedCount);
 
   function playPick(i: number) {
@@ -354,10 +355,9 @@
           </div>
         </div>
       {/each}
+      <!-- The way into the discovery game: always the grid's last cell (owner, 2026-12-10). -->
+      <DiscoverCard />
     </div>
-
-    <!-- The way into the discovery game; below the quick picks so they stay where they were. -->
-    <div class="mb-12 px-8"><DiscoverCard /></div>
 
     {#if page.recent.length}
       <section class="mb-10">

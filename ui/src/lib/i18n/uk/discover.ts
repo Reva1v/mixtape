@@ -11,6 +11,12 @@ export const discover: typeof en = {
     start: "Почати",
     cancel: "Скасувати",
     loading: "Добираємо треки…",
+    /** The start screen's three steps. */
+    how: {
+      listen: "Грає фрагмент кожної нової пісні",
+      find: "Подобається — → або свайп праворуч, трек іде в «Знахідки»",
+      skip: "Не ваше — ← або свайп ліворуч, більше не трапиться",
+    },
     findsCount: (n: number) => `У «Знахідках»: ${n}`,
     emptyHistory: "Історії поки що мало — показую популярне",
     shortNote: (n: number) =>
