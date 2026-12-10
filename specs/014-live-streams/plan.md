@@ -159,8 +159,8 @@ network, no sound. No new dependency.
   `live` → the same once (drops the play: no scrobble).
 - `media.rs`: while `live` → `set_timeline(0, 0)` once (clears a previous timeline), no further timeline updates.
 - `discord.rs`: nothing to change (duration 0 → no end); a test pins it.
-- `commands/carry.rs`: carrying while the player state is `live` → refused with «Live broadcasts can't be moved to
-  the phone yet».
+- `commands/carry.rs`: no refusal (both devices play live); a carried live item goes at position 0 (the player's
+  snapshot already saves 0 while live) and the receiver joins the live edge.
 - `events.rs` / UI: `live:ended` → neutral toast.
 
 ### `ui`
@@ -194,14 +194,52 @@ network, no sound. No new dependency.
 - Never more than one live fill per id; a fill without a reader for 10 s ends; a successor is never a live fill.
 - Repeat-one on a live item: its end reloads it through the resolver (ended → `Unavailable` → error path; VOD → file).
 
-## Android tag and hosts
+## Phone (`../mixtape-android`, in scope — owner 2026-12-10)
 
-- Changed shared crates: `mixtape-yt` (`Container::Hls`, live detection — `direct.rs` is the phone's resolver),
-  `mixtape-audio` (`SourceOpener::Live`, `LiveBuffer`), `mixtape-sync` (`hls`, `ts`, `live`, downloader refusal),
-  `mixtape-library` (migration 013 runs on the phone's db too; harmless), `mixtape-player` (`PlaybackState.live`,
-  `QueueEntry.live`, rules). On the next tag the phone's direct resolver starts answering `Container::Hls` for
-  broadcasts: its `StreamProvider` must refuse it (FR-017) in the same bump (`core-release`); exhaustive `match`es on
-  `Container` / `SourceOpener` there gain arms. The phone's real live playback is a mixtape-android follow-up spec.
+The phone uses the same `mixtape-audio` engine, `mixtape-player` and `mixtape-sync`, so the live path (detection in
+`direct.rs`, `LiveFill`, `LiveBuffer`, `SourceOpener::Live`, the player rules, `PlaybackState.live`,
+`QueueEntry.live`, the live mark) arrives with the tag. The shell adds only wiring; the phone agent works only in
+`../mixtape-android`.
+
+- **Resolving (FR-019)**: `DirectResolver` alone. Core T014 makes a live answer without `hlsManifestUrl` a client
+  failure, so the next client in `clients.json` is tried. T002 records which of ANDROID_VR / visionOS / ANDROID_REEL
+  return `hlsManifestUrl` for a live video; if none do, core T014 also adds a client that does (e.g. an iOS-type client
+  as yt-dlp uses for live) at the end of `crates/yt/src/clients.json` — data only, tried after the others. Risk R6.
+- **`src-tauri/src/streams.rs` (FR-020)**: the PC's T025/T026 logic ported (it is already a port of `streaming.rs`):
+  `Active` enum `File` / `Live`; `begin` → `Container::Hls`: non-current id → `Err(LIVE_NOT_AHEAD)` without a fill,
+  else `LiveBuffer` + `LiveFill::start(.., on_expired = refresh_url)` + `live::set_live(true)`; a file answer →
+  `set_live(false)`; `open` → `Source::live`; `finish` removes a live slot on any end and emits `live:ended`;
+  `refresh_url`: Hls → `retarget`, file → `buffer.finish()`; `drop_unwanted` cancels live fills; `log_first_bytes` and
+  `store`/`trim` skip live; `resolve_length` (used for previews) answers an error for a live id.
+- **`src-tauri/src/media.rs` (FR-021)**: `MediaSnapshot.live: bool` (`#[serde(default)]`); `snapshot()` copies
+  `PlaybackState.live`; `worth_sending` ignores position drift while live (positions mean nothing to the system there).
+  The bridge contract `../mixtape-android/specs/001-prototype/contracts/media-bridge.md` gains the field.
+- **Kotlin (`plugins/mixtape-media/android/src/main/java/app/mixtape/media/`)**: `Snapshot.kt` parses `live`
+  (default false); `RustPlayer.kt`: for a live snapshot the `MediaItemData` is `setIsDynamic(true)`,
+  `setLiveConfiguration(MediaItem.LiveConfiguration.UNSET)`, duration `TIME_UNSET`, position 0, and
+  `COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM` is left out of the available commands; `handleSeek` in-item seeks are ignored
+  while live. `PlaybackService` foreground rules unchanged (`Snapshot.active` already covers playing / loading /
+  buffering). JVM test `src/test/java/app/mixtape/media/SnapshotTest.kt` for the parse and a pure helper
+  `liveCommands(base, live)` / `itemFor(snapshot)` that the test can reach without a device.
+- **Other shell files**: `downloads.rs` — the per-track download command refuses a marked-live id («Live broadcasts
+  can't be downloaded»); bulk jobs are refused by the core downloader. `home.rs` — the phone's shelf DTO gets `live`
+  like the PC's `ShelfItem::Track` (`HomeItem::Live` → stored + marked; others from `live_among`). `lastfm.rs` — same
+  rule as the PC (`track_changed(id, None, now)` for marked-live, once more on `State { live }`). `carry.rs` — no
+  change (a live item travels at position 0). Exhaustive `match`es on `Container`, `SourceOpener`, `HomeItem` gain arms.
+- **UI (`src/`)**: `lib/player.svelte.ts` mirrors `live` (missing → false), `seek` no-op while live, `live:ended`
+  toast; `components/LiveBadge.svelte` (new); `components/PlayerSheet.svelte` shows it instead of `<Seek />` and the
+  queue rows' duration shows a LIVE pill for `live` entries; `components/MiniPlayer.svelte` shows it instead of the
+  progress line and its swipe-to-seek (if any) is off; `components/TrackMenu.svelte` hides «Download» when live;
+  `components/SleepTimer.svelte` / `lib/sleepUi.ts` disable «until end of track» while live; `components/ShelfCard.svelte`
+  LIVE pill; i18n `src/lib/i18n/{en,ru,uk}` same keys and texts as the PC; `lib/mock` a live card and a live state;
+  bindings regenerated from the new tag.
+- **Tag and release order (FR-022)**: the core changes ship in the PC's next minor tag (`v0.11.0` unless another
+  release comes first). While the core is unreleased the phone agent builds against the merged feature branch with a
+  temporary `[patch."https://github.com/Reva1v/mixtape"]` section pointing at the mixtape checkout (skill
+  `core-release`, «Verifying an unreleased core from the shell»). Release: merge 014 to `main` → PC release tag →
+  phone moves all eight `mixtape-*` lines to that tag and drops the `[patch]` in the same commit → `cargo test` in
+  `src-tauri` → phone release (`scripts/release.ps1`). Never ship the phone on a tag with `Container::Hls` without its
+  `streams.rs` live branch.
 - Droplet Island: plays broadcasts with no code change (embeds the session); its player widget should read
   `PlaybackState.live` for the badge — a follow-up in its repo; it must re-check its build if it constructs
   `PlaybackState` / `ShelfItem` literally.
@@ -211,7 +249,7 @@ network, no sound. No new dependency.
 I: no new thread (the fill is a tokio task like `StreamFill`); the engine never blocks on live reads; memory ≤ 4 MiB
 per broadcast; no extra events (state on join and on live/duration changes only). II: LIVE badge, joining/buffering
 states, end/offline/format messages, disabled actions explained (sleep hint); keyboard: seek keys inert, everything
-else as before. III: **deviation, justified**: a live stream is not cached to disk — it has no end and no replay value;
+else as before. The phone repo's own constitution governs its shell; nothing there is copied from the core (it pins the tag). III: **deviation, justified**: a live stream is not cached to disk — it has no end and no replay value;
 everything else stays local-first, and offline the item fails with a clear message. IV: all YouTube knowledge (isLive,
 hlsManifestUrl, yt-dlp fields, card badges) stays in `crates/yt`; sync only speaks generic HLS/TS. V: no dependency;
 the HLS/TS code is small, pure and tested; the mark is a table, not a model change. VI: not touched.
@@ -227,6 +265,11 @@ the HLS/TS code is small, pure and tested; the mark is a table, not a model chan
   cached ~6 h).
 - R4: the first play of an unmarked broadcast sends a Last.fm «now playing» (accepted in FR-014).
 - R5: island/phone literal constructions of changed structs — flagged above.
+- R6: none of the phone's direct clients returns `hlsManifestUrl` for live → FR-019's added client; if YouTube refuses
+  that too, live on the phone fails with the clear message while the PC still works through yt-dlp (reported to the
+  owner, not hidden).
+- R7: Media3 notification look for a dynamic item varies by Android version → checked live on the owner's phone
+  (SC-005).
 
 ## Tests
 
@@ -269,10 +312,21 @@ the HLS/TS code is small, pure and tested; the mark is a table, not a model chan
   no fill; current id → mark set, a live source; a file answer clears the mark; `refresh_url` Hls → retarget, file →
   finished; `track_download` on a marked-live id → error; home: `HomeItem::Live` → `ShelfItem::Track { live: true }`
   and the mark; lastfm: marked-live `TrackChanged` → no now-playing, `State { live }` → play dropped; media: live →
-  one `set_timeline(0, 0)`; discord: live state → `end_ms == None`; carry refused while live.
+  one `set_timeline(0, 0)`; discord: live state → `end_ms == None`; a carried snapshot of a live item has position 0.
 - `ui` (vitest): `LiveBadge` renders for `live`; Timeline/MiniPlayer show the badge, not the slider; hotkey seek
   ignored while live; the sleep menu disables end-of-track while live; `trackMenu` without «Download» when live, with it
   otherwise; a Home card and a queue row with `live` show the pill; the store mirrors `live` and treats a missing key as
   false.
+- Phone shell (`../mixtape-android`, against the `[patch]`ed core): `streams.rs` with its `FakeResolver` answering
+  `Hls` and a fake live server — non-current id → `Err(LIVE_NOT_AHEAD)`, no fill; current → live source and mark; file
+  answer clears the mark; `refresh_url` Hls → retarget, file → ended; ended slot → next open starts a new fill;
+  `resolve_length` errors for live. `media.rs`: live snapshot carries `live: true`, `duration_ms: 0`; position drift
+  alone is not sent while live; old JSON without `live` reads false (Kotlin side too). Kotlin JVM: `Snapshot` parses
+  `live`; `itemFor(live)` is dynamic with unset duration; `liveCommands` drops the seek-in-item command only when live.
+  `downloads.rs` refuses a marked-live id; `home.rs` live card → `live: true`; `lastfm.rs` no now-playing for
+  marked-live. UI (`*.test.mjs`): badge instead of `Seek` in the sheet and of the progress in the mini player; no
+  «Download» in the track menu when live; sleep end-of-track disabled while live; shelf card / queue row pill; store
+  reads a missing `live` as false.
 - After merge (once): workspace build, clippy, tests; mutation check of `hls.rs`, `ts.rs`, `audio/live.rs`,
-  `LiveFill` rules; owner live check SC-001 (2 h of SYNE Radio, memory before/after).
+  `LiveFill` rules; owner live checks SC-001 (PC: 2 h of SYNE Radio, memory before/after) and SC-005 (phone: 1 h
+  screen off, notification, lock-screen Pause/Play).

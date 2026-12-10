@@ -21,6 +21,7 @@ Proposed split (≤ 10 tasks each, disjoint trees per phase):
 | C `sonnet-5.5-high` | 3 | `crates/player` | T018–T024 (7) |
 | D `sonnet-5.5-high` | 3–4 | `crates/session`, `crates/sync/src/downloader.rs` | T025–T033 (9) |
 | E `sonnet-5.5-medium` | 4 | `ui/` | T034–T042 (9) |
+| F `sonnet-5.5-high` | 4 | `../mixtape-android` only (`src-tauri`, Kotlin plugin, `src/`) | T043–T051 (9) |
 
 ## Format: `[ID] [P?] [Story] Description`
 
@@ -32,8 +33,10 @@ Proposed split (≤ 10 tasks each, disjoint trees per phase):
   `/itag/<n>/` and `/expire/<n>/`): `crates/yt/tests/fixtures/player_live.json` (direct answer of a live video),
   `ytdlp_live.json` (one `-J` object), `browse_home_live.json` (a shelf with a live card), plus
   `crates/sync/tests/fixtures/live_master.m3u8`, `live_media_234.m3u8`, two consecutive `live_seg_234_*.ts` (or
-  whatever container they are) and one muxed `live_seg_91.ts`. Record in the plan's R1/R2 lines: segment container,
-  whether plain GETs with `yt.http()` work, and the live card's badge renderer. If segments are not TS, stop and amend
+  whatever container they are) and one muxed `live_seg_91.ts`; and, for the phone (FR-019), one trimmed `player`
+  answer per `clients.json` client (`player_live_<client>.json`). Record in the plan's R1/R2/R6 lines: segment
+  container, whether plain GETs with `yt.http()` work, the live card's badge renderer, and which direct clients return
+  `hlsManifestUrl` for live. If segments are not TS, stop and amend
   the plan (R1) before T008
 
 ---
@@ -92,7 +95,9 @@ Proposed split (≤ 10 tasks each, disjoint trees per phase):
   `Unavailable`; `live_status: is_upcoming` → today's error; `ytdlp_batch.jsonl` VODs unchanged
 - [ ] T014 [US1][US3] `direct.rs::parse_player_with` live branch per plan; tests on `player_live.json` → `Hls` with
   the master URL; `isLive` without `hlsManifestUrl` → `no_direct_url`; `player_ok.json` unchanged; chain test: a
-  direct `no_direct_url` for a live id falls through to the yt-dlp tier answering `Hls`
+  direct `no_direct_url` for a live id falls through to the yt-dlp tier answering `Hls`; `DirectResolver` with two
+  fake clients (first live without `hlsManifestUrl`, second with it) answers `Hls` from the second (FR-019); if T002
+  found no client with `hlsManifestUrl`, add one at the end of `crates/yt/src/clients.json` and a parse test for it
 - [ ] T015 [P] [US5] `crates/yt/src/home.rs`: `HomeItem::Live(YtTrack)` by the badge T002 found; tests on
   `browse_home_live.json` (the live card → `Live`, its neighbour stays `Track`) and `browse_home.json` (no `Live`)
 - [ ] T016 [P] [US3][US5] `crates/library/migrations/013_live_tracks.sql` + `MIGRATIONS_SLICE` entry;
@@ -165,10 +170,10 @@ Proposed split (≤ 10 tasks each, disjoint trees per phase):
 ### Agent D
 
 - [ ] T031 [US4] `crates/session/src/lastfm.rs` (marked-live `TrackChanged` → `track_changed(id, None, now)`; `State {
-  live }` → the same once), `media.rs` (live → one `set_timeline(0, 0)`, no further updates), `commands/carry.rs`
-  (refuse while `live` with «Live broadcasts can't be moved to the phone yet»), `events.rs`/emit for `live:ended`;
-  tests: no now-playing for a marked-live track, play dropped on `State { live }` (no scrobble), one timeline clear,
-  `discord.rs` activity of a live state has `end_ms == None`, carry refused while live and allowed otherwise
+  live }` → the same once), `media.rs` (live → one `set_timeline(0, 0)`, no further updates), `events.rs`/emit for
+  `live:ended`; tests: no now-playing for a marked-live track, play dropped on `State { live }` (no scrobble), one
+  timeline clear, `discord.rs` activity of a live state has `end_ms == None`, `commands/carry` test: a carried
+  snapshot with a live current item has position 0 and is not refused
 - [ ] T032 Regenerate ts-rs bindings (`PlaybackState`, `QueueEntry`, `ShelfItem`) into `ui/src/lib/ipc/bindings/` the
   way the repo does it (before T035–T038 merge)
 - [ ] T033 `cargo test -p mixtape-session`, `cargo clippy -p mixtape-session -- -D warnings`, `cargo check -p mixtape`
@@ -197,22 +202,66 @@ Proposed split (≤ 10 tasks each, disjoint trees per phase):
 
 ---
 
+## Phase 4 (parallel): Phone shell (F) — `../mixtape-android` only (US6)
+
+**Goal**: the phone plays broadcasts on the same core, with a live notification and its own LIVE UI.
+**Independent test**: phone shell tests against the `[patch]`ed core, Kotlin JVM tests, phone UI tests.
+Read first in that repo: `CLAUDE.md`, `docs/STATUS.md`, skill `.claude/skills/core-release`.
+
+- [ ] T043 [US6] `../mixtape-android/src-tauri/Cargo.toml`: temporary `[patch."https://github.com/Reva1v/mixtape"]` for
+  all eight `mixtape-*` crates pointing at the mixtape checkout of the merged 014 branch (skill `core-release`); add the
+  new arms to exhaustive `match`es on `Container`, `SourceOpener`, `HomeItem` in `src-tauri/src`; regenerate the phone's
+  ts bindings (`src/lib/bindings`) from the patched core
+- [ ] T044 [US6] `../mixtape-android/src-tauri/src/streams.rs`: live branch per plan («Phone»): `Active` `File`/`Live`,
+  `LIVE_NOT_AHEAD` for a non-current live id, `LiveBuffer` + `LiveFill`, `set_live` true/false, `Source::live`,
+  `finish` removes live slots and emits `live:ended`, `refresh_url` Hls → `retarget` / file → `finish()`,
+  `drop_unwanted` cancels live fills, `store`/`trim`/`log_first_bytes` skip live, `resolve_length` errors for live
+- [ ] T045 [US6] Tests in `streams.rs` (its `FakeResolver` answering `Hls`, a fake live server like its `serve`): the
+  cases listed in plan «Tests → Phone shell» for `streams.rs`, plus a network drop of 30 s that resumes and one of 60 s
+  that fails with the unreachable message
+- [ ] T046 [US6] `../mixtape-android/src-tauri/src/media.rs`: `MediaSnapshot.live` (`#[serde(default)]`), `snapshot()`
+  copies it, `worth_sending` ignores position drift while live; tests (live snapshot `live: true` + `duration_ms: 0`;
+  drift-only change not sent while live, still sent for a finite track; JSON without `live` reads false); `specs/001-prototype/contracts/media-bridge.md`
+  gains the field
+- [ ] T047 [US6] Kotlin `../mixtape-android/src-tauri/plugins/mixtape-media/android/src/main/java/app/mixtape/media/`:
+  `Snapshot.kt` parses `live` (default false); `RustPlayer.kt` uses pure helpers `itemFor(snapshot)` (live →
+  `setIsDynamic(true)`, `LiveConfiguration.UNSET`, duration `TIME_UNSET`) and `liveCommands(base, live)` (drops
+  `COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM` only when live), `handleSeek` ignores in-item seeks while live; JVM test
+  `src/test/java/app/mixtape/media/SnapshotTest.kt` for the parse and both helpers (finite and live)
+- [ ] T048 [P] [US6] `../mixtape-android/src-tauri/src/downloads.rs` (per-track download of a marked-live id refused),
+  `home.rs` (shelf DTO `live`, `HomeItem::Live` stored + marked, others from `live_among`), `lastfm.rs` (no now-playing
+  for marked-live, play dropped on `State { live }`); tests for each
+- [ ] T049 [US6] Phone UI `../mixtape-android/src/`: `lib/player.svelte.ts` (`live`, seek no-op, `live:ended` toast),
+  `components/LiveBadge.svelte` (new), `components/PlayerSheet.svelte` (badge instead of `<Seek />`, LIVE pill on queue
+  rows), `components/MiniPlayer.svelte` (badge instead of the progress line), `components/TrackMenu.svelte` (no
+  «Download» when live), `components/SleepTimer.svelte` + `lib/sleepUi.ts` (end-of-track disabled while live),
+  `components/ShelfCard.svelte` (LIVE pill), i18n `src/lib/i18n/{en,ru,uk}` (same keys/texts as the PC, plan «ui»),
+  `src/lib/mock` (a live card and a live state)
+- [ ] T050 [US6] Phone UI tests (`src/lib/*.test.mjs`, `pnpm test:ui` = `node --test`): `sleepUi` end-of-track disabled while live;
+  sheet/mini-player choose the badge for `live` and `Seek` otherwise (pure helper if components are not unit-tested);
+  track menu without «Download» when live; store reads a missing `live` as false
+- [ ] T051 Gates in `../mixtape-android`: `cargo test` and `cargo clippy --all-targets -- -D warnings` in `src-tauri`,
+  the Kotlin unit tests (`gradlew testDebugUnitTest` in the plugin's android project, through the hang-guard),
+  `pnpm test:ui` and the repo's svelte check; a «014 live streams» row in `docs/STATUS.md`. The `[patch]` stays until T055
+
+---
+
 ## Phase 5: After merge (orchestrator, once)
 
-- [ ] T043 Workspace `cargo build`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`;
+- [ ] T052 Workspace `cargo build`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`;
   `pnpm --dir ui test`
-- [ ] T044 Mutation check (skill `mutation-check`) on `crates/sync/src/hls.rs`, `crates/sync/src/ts.rs`,
+- [ ] T053 Mutation check (skill `mutation-check`) on `crates/sync/src/hls.rs`, `crates/sync/src/ts.rs`,
   `crates/audio/src/live.rs`, `LiveFill`'s end/stall/give-up rules, the player's live branches; kill survivors with tests
-- [ ] T045 Core tag for the phone (skill `core-release` in `../mixtape-android`) only together with the phone's
-  refusal of `Container::Hls` (FR-017): until that task is ready, do not move the phone to a tag containing this
-  feature. Follow-ups recorded (not written here): mixtape-android spec «live streams on the phone» whose first task,
-  in the same tag bump as this core, makes the phone's `StreamProvider` refuse `Container::Hls` (FR-017) and adds the
-  new `match` arms; Droplet Island task for the LIVE badge from `PlaybackState.live` (and a build check of literal
-  `PlaybackState` / `ShelfItem` constructions)
-- [ ] T046 [US1][US2][US3] Owner's live check (agents play no audio): SC-001 — «SYNE Radio – 24/7» from Home within
-  8 s, 2 h without gap/toast, memory growth < 10 MB; pause/play rejoins live; Wi-Fi off 20 s resumes, 90 s → message;
-  the badge, no «Download», no end-of-track; Island plays it
-- [ ] T047 Skill `clean-cache` (dry run first); release per `mixtape-release` (minor: new feature)
+- [ ] T054 Droplet Island follow-up recorded in its repo's plan (not written here): LIVE badge from
+  `PlaybackState.live`, build check of literal `PlaybackState` / `ShelfItem` constructions
+- [ ] T055 Release together (FR-022): merge 014 to `main`, PC release per `mixtape-release` (minor: new feature, tag
+  `v0.11.0` unless another came first); in `../mixtape-android` move all eight `mixtape-*` lines to that tag and drop
+  the `[patch]` in one commit, `cargo test` in `src-tauri`, phone release (`scripts/release.ps1`)
+- [ ] T056 [US1][US2][US3][US6] Owner's live checks (agents play no audio): SC-001 on the PC — «SYNE Radio – 24/7»
+  from Home within 8 s, 2 h without gap/toast, memory growth < 10 MB; pause/play rejoins live; Wi-Fi off 20 s resumes,
+  90 s → message; the badge, no «Download», no end-of-track; Island plays it. SC-005 on the phone — 1 h screen off,
+  notification live without a seek bar, lock-screen Pause/Play stop and rejoin; carry PC ↔ phone of a live item.
+  Then skill `clean-cache` in both repos (dry run first)
 
 ## Dependencies
 
@@ -222,18 +271,21 @@ Proposed split (≤ 10 tasks each, disjoint trees per phase):
   `Container::Hls`, `library::live`).
 - Phase 3 merged → Phase 4: D's T031 needs `PlaybackState.live`; T032 before E's T035–T038 land; E can start T034,
   T039, T040 against hand-edited bindings and rebase on T032.
-- Phases 2–4 → Phase 5.
+- Phase 3 merged → Phase 4 F (phone) in parallel with D and E: it needs the core crates only (player, sync, audio, yt,
+  library), not `crates/session`; it builds against the merged branch through `[patch]`.
+- Phases 2–4 → Phase 5; T055 only after T052 and T051 are green.
 
 ## Parallel examples
 
 - Phase 2: A on `crates/audio` + `crates/sync/src/{hls,ts,live}.rs`, B on `crates/yt` + `crates/library` at once.
 - Phase 3: C on `crates/player`, D on `crates/session` + `crates/sync/src/downloader.rs` at once.
-- Phase 4: D on `crates/session`, E on `ui/` at once.
+- Phase 4: D on `crates/session`, E on `ui/`, F on `../mixtape-android` at once.
 
 ## Implementation strategy
 
 MVP = Phases 1–3 (US1 + US3 + the player's US2 rules): the broadcast plays, ends and recovers; the UI shows an empty
-timeline until Phase 4. Phase 4 completes US2/US4/US5 visibly. Release only after Phase 5.
+timeline until Phase 4. Phase 4 completes US2/US4/US5 on the PC and US6 on the phone. Release (both apps together)
+only after Phase 5.
 
 ## Analyze (2026-12-10)
 
@@ -241,7 +293,18 @@ timeline until Phase 4. Phase 4 completes US2/US4/US5 visibly. Release only afte
 vs. the fill continuing from the old sequence (plan rule + T010 case added); SC-002's end-to-end frame count had no
 single test (T010 now decodes the filled buffer across a 403/retarget); `LIVE_NOT_AHEAD` would have made the session
 agent depend on the player agent in the same phase (now a session-local reason); «source id live at its end» was vague
-(`Inner.live_id`); `EXPIRY_MARGIN` undefined in the spec (10 min); FR-017 had no gating task (T045 gates the phone
-tag); US4.1's manual blend out of live had no test (T023). Accepted as house style: gate/bindings/i18n tasks inside
+(`Inner.live_id`); `EXPIRY_MARGIN` undefined in the spec (10 min); FR-017 had no gating task (superseded: the phone is now in scope, see the second pass); US4.1's manual blend out of live had no test (T023). Accepted as house style: gate/bindings/i18n tasks inside
 agent phases carry no story label; research/data model/contracts live in plan.md. Coverage: FR-001…FR-018 and
-SC-001…SC-004 all map to ≥ 1 task (SC-001 is the owner's live check, T046).
+SC-001…SC-004 all map to ≥ 1 task (SC-001 is the owner's live check, now T056).
+
+### Second pass (2026-12-10, after the owner's answers)
+
+Owner: Q1, Q3, Q5 confirmed, Q4 kept, Q2 changed (phone in scope). Added US6, FR-019…FR-022, SC-005, the plan's
+«Phone» section and Phase 4 F (T043–T051); the PC's carry refusal is dropped (both devices play live). `/speckit-analyze`
+rerun: 0 critical, 0 high. Fixed: the PC carry refusal still in FR-015 / US4.5 / plan / T031 after the phone came into
+scope (now «carried at position 0»); FR-019's «next client» rule had no test (T014); T002 did not capture per-client
+answers needed to decide R6; the bridge contract path and the phone's UI test runner were unnamed (now
+`specs/001-prototype/contracts/media-bridge.md`, `pnpm test:ui`); the release order could ship the phone on an HLS tag
+without its provider branch (T055 moves the tag and drops the `[patch]` in one commit after T051/T052). Coverage:
+FR-001…FR-022 and SC-001…SC-005 all map to ≥ 1 task (SC-005: T056). Accepted: US6.2 (service stays foreground) needs
+no code — `Snapshot.active` already covers loading/buffering — and is checked live (T056).

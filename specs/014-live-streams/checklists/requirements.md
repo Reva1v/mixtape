@@ -20,7 +20,7 @@
 - [x] Success criteria are technology-agnostic (no implementation details)
 - [x] All acceptance scenarios are defined
 - [x] Edge cases are identified
-- [x] Scope is clearly bounded (PC in; DVR, downloads, phone, Island badge out)
+- [x] Scope is clearly bounded (PC and phone in; DVR, downloads, Island badge out)
 - [x] Dependencies and assumptions identified
 
 ## Feature Readiness

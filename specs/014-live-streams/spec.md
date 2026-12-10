@@ -6,7 +6,8 @@
 **Input**: owner (2026-12-10): the Home shelf «Слушать вместе» shows «SYNE Radio – 24/7», a YouTube live broadcast.
 Play gives two toasts: «Ошибка воспроизведения: сервер ответил ошибкой 206» and «decode: unsupported feature: core
 (probe): no suitable format reader found». Asked what to do, the owner chose «Сделать воспроизведение эфиров»: play 24/7
-live streams for real (HLS), not just a clearer error.
+live streams for real (HLS), not just a clearer error. Owner (2026-12-10, after the first draft): the phone is in
+scope too, «Сразу вместе с ПК».
 
 ## What exists today (2026-12-10)
 
@@ -32,44 +33,50 @@ live streams for real (HLS), not just a clearer error.
   live card. The library has no notion of «live».
 - UI: the Timeline / MiniPlayer progress use `durationMs` (0 → an empty bar that cannot be dragged); hotkeys seek by
   digits/arrows; the track menu offers «Download» for any remote track.
-- Droplet Island embeds `mixtape-session` (and the player, sync, yt crates) by path; the phone (`../mixtape-android`)
-  pins the crates by tag and has its own `StreamProvider` and UI.
+- Droplet Island embeds `mixtape-session` (and the player, sync, yt crates) by path.
+- The phone (`../mixtape-android`) pins every `mixtape-*` crate to one git tag (now `v0.10.0`) and uses the same
+  `mixtape-audio` engine, `mixtape-player` and `mixtape-sync` fill; its resolver is `mixtape_yt::direct::DirectResolver`
+  alone (ANDROID_VR / visionOS / ANDROID_REEL clients from `clients.json`, tried in order, no yt-dlp). Its shell has its
+  own `StreamProvider` (`src-tauri/src/streams.rs`, a port of the PC's `streaming.rs`, same `exact_len` path, so it has
+  the same 206 failure), media bridge (`src-tauri/src/media.rs` → `MediaSnapshot` with `duration_ms`) to a Kotlin Media3
+  `SimpleBasePlayer` (`RustPlayer.kt`: duration `TIME_UNSET` when 0, `COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM` always on) in
+  a foreground `PlaybackService` that stays up while the status is playing / loading / buffering, and its own Svelte UI
+  (`PlayerSheet.svelte` with `Seek.svelte`, `MiniPlayer.svelte`, `TrackMenu.svelte`, `SleepTimer.svelte`).
 
 ## Scope
 
-In: YouTube live broadcasts that are on air (24/7 radios, live sets) wherever a track can be played on the PC: Home
-shelves, search, links, a liked live item, a queue that contains one. Their audio is played from the live edge with a
-LIVE state instead of a timeline. Droplet Island gets the audio for free (it embeds the session); its LIVE badge is a
-follow-up in its repo. Out: rewinding inside the broadcast (DVR), recording/downloading a broadcast, upcoming
-premieres (they keep today's «not started yet» error), the phone (follow-up spec in mixtape-android; this spec only
-keeps it from crashing on the new resolver answer).
+In: YouTube live broadcasts that are on air (24/7 radios, live sets) wherever a track can be played on the PC **and the
+phone**: Home shelves, search, links, a liked live item, a queue that contains one. Their audio is played from the
+live edge with a LIVE state instead of a timeline, the phone's notification and lock screen included. Both ship
+together (one core tag). Droplet Island gets the audio for free (it embeds the session); its LIVE badge is a follow-up
+in its repo. Out: rewinding inside the broadcast (DVR), recording/downloading a broadcast, upcoming premieres (they
+keep today's «not started yet» error).
 
 ## Clarifications
 
 ### Session 2026-12-10
 
-Answered by the spec author from the code and the owner's words (the owner was not asked); each is an assumption the
-owner should confirm before implementation.
+First answered by the spec author from the code; **the owner answered them on 2026-12-10**. They are decisions now.
 
 - Q: What should Pause do on a live broadcast: stop and rejoin the live edge on Play, keep buffering and resume where
   it was paused, or only mute? → A: Stop and rejoin the live edge. A 24/7 radio is expected to behave like radio; a
   resume behind live would drift further behind with each pause, needs an unbounded buffer (or DVR rewind, out of
   scope) and the engine's park/reopen path cannot seek in a live stream. Cost: 1–3 s of joining after every Play.
-  (FR-007, US2.2)
-- Q: Is the phone in scope, or a follow-up? → A: Follow-up. Detection (`direct.rs`), the HLS fetch (`mixtape-sync`) and
-  the live buffer (`mixtape-audio`) are shared crates, so the phone gets them with the next tag, but its
-  `StreamProvider`, foreground-service behaviour and UI live in mixtape-android and need their own spec; here the phone
-  only refuses an HLS link with a clear message. (FR-017)
+  (FR-007, US2.2) **Owner: confirmed.**
+- Q: Is the phone in scope, or a follow-up? → A (draft): follow-up. **Owner: changed — the phone is in scope, together
+  with the PC («Сразу вместе с ПК»).** Detection (`direct.rs`), the HLS fetch (`mixtape-sync`) and the live buffer
+  (`mixtape-audio`) are shared, so the phone adds only its shell wiring (provider, media bridge, Kotlin player, UI);
+  both releases go out on the same core tag. (US6, FR-017, FR-019…FR-022)
 - Q: How should live listening count in statistics and Last.fm? → A: The listening log counts audible time (so total
   listening time stays true); play counts / «full» plays are not touched (a broadcast has no end to complete); nothing
   is scrobbled to Last.fm and no «now playing» is sent once the item is known live (a radio is not one track;
-  Last.fm's rule needs a duration anyway). (FR-014, US4.2–3)
+  Last.fm's rule needs a duration anyway). (FR-014, US4.2–3) **Owner: confirmed.**
 - Q: Is Droplet Island in scope? → A: Its audio yes, for free (it embeds `mixtape-session`); its LIVE badge reads the
   new optional `PlaybackState.live` and is a small follow-up in the island repo, outside this spec's write scope.
-  (FR-017)
+  (FR-017) **Owner: keep.**
 - Q: How far behind the live edge should playback start: one segment (lowest delay) or three (HLS's recommended safety
   margin)? → A: Three segments (≈10–15 s behind real time), the HLS rule of thumb: it absorbs network hiccups without
-  `Buffering`; delay does not matter for a radio. (FR-004, FR-006)
+  `Buffering`; delay does not matter for a radio. (FR-004, FR-006) **Owner: confirmed.**
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -173,8 +180,8 @@ playing» nor a scrobble for live; Discord has no end time; SMTC gets no timelin
 3. **Given** a live item plays, **Then** nothing is scrobbled (and no «now playing» once it is marked live), Discord shows the elapsed time without an end,
    and the Windows media overlay shows no timeline.
 4. **Given** the last queue item is live, **Then** autoplay (013) is not due for it.
-5. **Given** a live item is current, **When** the owner carries playback to the phone, **Then** the PC refuses with
-   «Live broadcasts can't be moved to the phone yet» and keeps playing.
+5. **Given** a live item is current, **When** the owner carries playback to the other device (PC ↔ phone), **Then**
+   the queue is carried with the live item at position 0 and the receiving device joins it at the live edge.
 
 ### User Story 5 - I can tell a live card before pressing it (Priority: P3)
 
@@ -190,6 +197,32 @@ and a resolved live stream mark the track; UI tests for the badge on a shelf car
 1. **Given** a Home card carries YouTube's live badge, **Then** the card shows LIVE.
 2. **Given** an item was found live when it played, **Then** its queue row shows LIVE until it resolves as a normal
    video.
+
+### User Story 6 - The same on the phone (Priority: P1)
+
+The owner plays the same broadcast on the phone, from Home or a link. It joins the live edge, keeps playing with the
+screen off for hours, and survives Wi-Fi ↔ mobile switches like any stream. The player sheet and the mini player show
+the LIVE badge instead of the seek bar; the notification and lock screen show the title and cover with no seek bar
+and no duration; Pause/Play there do what they do in the app. Everything US2–US5 say about disabled actions, errors,
+stats and badges holds on the phone.
+
+**Why this priority**: the owner asked for both at once («Сразу вместе с ПК»); the phone is where he listens most.
+
+**Independent Test**: core tests (shared with the PC) plus phone shell tests: `streams.rs` with a fake resolver
+answering `Hls` and a fake live server opens a live source and refuses a non-current live id; `media.rs` sends
+`live: true`, `duration_ms: 0` and drops position-only updates; a Kotlin JVM test maps a live snapshot to a dynamic
+media item without the seek command; UI tests for the badge in the sheet and the mini player.
+
+**Acceptance Scenarios**:
+
+1. **Given** the phone is on the core tag that ships this, **When** a live item is played, **Then** it plays as on the
+   PC (FR-001…FR-015), resolved by the direct clients alone.
+2. **Given** a live item plays with the screen off, **Then** the foreground service, Wi-Fi lock and audio focus stay
+   for as long as it plays, buffers or joins; Pause releases them as for any pause.
+3. **Given** a live item plays, **Then** the notification and lock screen show no seek bar and no duration (a live
+   item), and a seek from a headset, watch or the system does nothing.
+4. **Given** no direct client returns a live playlist for a broadcast, **Then** the phone shows «No playable stream for
+   this broadcast» (the same message as the PC's yt-dlp path) and the queue moves on as after an error.
 
 ### Edge Cases
 
@@ -208,8 +241,10 @@ and a resolved live stream mark the track; UI tests for the badge on a shelf car
 - A live item restored from the snapshot at start: restored paused at position 0; Play joins the live edge.
 - Sample rate changes between segments (rare): the decoder follows the ADTS header, as today for a rate change.
 - Normalisation: no file is measured; the YouTube loudness value is used when the player answer has one, else 0 dB.
-- Droplet Island and the phone on an old tag never see `Container::Hls` from their own code paths; on the new tag the
-  phone's provider refuses it with a clear message until its follow-up lands.
+- Droplet Island and the phone on an old tag never see `Container::Hls`; the phone moves to the new tag only together
+  with its live wiring (FR-022), so its range fetcher never receives an HLS link.
+- The phone switches networks mid-broadcast: the fill's ordinary retries and the give-up apply (FR-011); no special
+  case.
 
 ## Requirements *(mandatory)*
 
@@ -266,18 +301,34 @@ and a resolved live stream mark the track; UI tests for the badge on a shelf car
   no end time; SMTC gets no timeline (position/duration not set while live).
 - **FR-015 (sleep, autoplay, carry)**: «Until end of track» cannot be armed while the current item is live and is
   cancelled (with a toast) when a live item becomes current; autoplay is not due when the last queue item is live;
-  carrying a live current item to the phone is refused with a reason.
+  carrying a live current item to the other device carries it at position 0 (both devices play live).
 - **FR-016 (UI)**: LIVE badge (accent-red dot + «LIVE» / «ЭФИР» / «НАЖИВО») with the listened time replaces the
   Timeline in the fullscreen player and the progress bar in the MiniPlayer; seek hotkeys/wheel inert; the sleep menu's
   «until end of track» disabled with a hint; the track menu hides «Download» for live items; Home cards and queue rows
   of live items show the badge instead of a duration. Strings in en/ru/uk; the mock IPC has a live Home card and a
   live playing state.
-- **FR-017 (hosts)**: Droplet Island needs no change to play broadcasts (it embeds the session); the phone's
-  `StreamProvider` refuses an HLS link with «Live broadcasts aren't supported on the phone yet» until its follow-up
-  (mixtape-android spec), so the new resolver answer never reaches its range fetcher.
+- **FR-017 (hosts)**: Droplet Island needs no change to play broadcasts (it embeds the session); its badge is a
+  follow-up in its repo. The phone is in scope (FR-019…FR-022).
+- **FR-019 (phone: resolving)**: The phone resolves broadcasts with `DirectResolver` only: a client whose answer is
+  live but has no `hlsManifestUrl` counts as a failed client and the next one is tried; when none has it, the error is
+  «No playable stream for this broadcast». If the fixture capture (plan T002) shows that none of the current
+  `clients.json` clients returns `hlsManifestUrl` for live, a client that does is added to `clients.json` (data, not
+  logic) and used only after the others failed.
+- **FR-020 (phone: playing)**: The phone's `StreamProvider` (`src-tauri/src/streams.rs`) gets the same live branch as
+  the PC's (`LiveBuffer` + `LiveFill`, no live successor ahead, live mark set/cleared, re-resolve on expiry, slot gone
+  when the fill ends, `live:ended` event); the core player rules (seek, pause, stats, sleep, autoplay) come with the tag.
+- **FR-021 (phone: system media)**: `MediaSnapshot` carries `live`; for a live item the Kotlin player publishes a
+  dynamic, live media item (no duration) without the seek-in-item command, so the notification and lock screen show no
+  seek bar; system seeks are ignored by the core anyway. The service stays in the foreground while live audio plays,
+  buffers or joins (status playing / buffering / loading), as today.
+- **FR-022 (phone: UI and release)**: The phone UI mirrors FR-016 (LIVE badge instead of `Seek` in the player sheet
+  and the progress in the mini player, no «Download» in the track menu, no «until end of track», LIVE pill on shelf
+  cards and queue rows, `live:ended` toast; strings in en/ru/uk). The phone moves all `mixtape-*` dependencies to the
+  release tag that ships this core (the PC's next minor) in the same change that adds FR-020…FR-022, and both apps are
+  released together.
 - **FR-018 (tests)**: Offline tests with fixtures and fake HTTP cover detection, variant choice, playlist parsing and
   refresh, demuxing, the live buffer, the fill (refresh, end, stall, network drop, expiry), the player rules and the UI
-  helpers (see plan). No test goes online, plays sound or opens a window.
+  helpers (see plan), on the PC and the phone shell. No test goes online, plays sound or opens a window.
 
 ### Key Entities
 
@@ -297,13 +348,17 @@ and a resolved live stream mark the track; UI tests for the badge on a shelf car
   state and message, and a «was live, now a normal video» track plays as a finite file with its timeline.
 - **SC-004**: While live, the UI never shows a 0:00 timeline, never offers «Download» or «until end of track», and the
   listening log and play counts follow FR-014.
+- **SC-005**: On the phone the owner plays the same broadcast for 1 hour with the screen off: it keeps playing, the
+  notification shows it as live with no seek bar, and Pause/Play from the lock screen stop and rejoin it.
 
 ## Assumptions
 
-- Owner decisions (2026-12-10, not re-asked): play broadcasts for real (HLS), not just a better error.
+- Owner decisions (2026-12-10): play broadcasts for real (HLS), not just a better error; the five Clarifications above
+  (pause = stop and rejoin; the phone together with the PC; time counts, plays and scrobbles do not; Island audio now,
+  badge later; 10–15 s behind live).
 - Defaults chosen here, beyond the Clarifications above: no DVR rewind; no crossfade into live (the successor of a
-  finite track cannot be opened ahead without starting a live fill minutes early); carry to the phone refused while
-  live (the phone cannot play it yet); autoplay never seeds from a live item.
+  finite track cannot be opened ahead without starting a live fill minutes early); carry between devices keeps a live
+  item at position 0 (both play live); autoplay never seeds from a live item.
 - YouTube live HLS segments are MPEG-TS with AAC (audio-only renditions itag 233/234, muxed variants 91–96). The first
   implementation task captures real fixtures to confirm; if they are fMP4, FR-005 changes to the isomp4 path (risk R1 in
   the plan).
