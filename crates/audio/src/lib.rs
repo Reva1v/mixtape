@@ -11,6 +11,7 @@ mod decoder;
 mod engine;
 mod fft;
 mod gain;
+mod live;
 mod loudness;
 mod output;
 mod pipeline;
@@ -30,6 +31,10 @@ pub use decoder::{ProbeInfo, drop_segment_indexes, probe};
 pub use engine::bench;
 pub use engine::{Engine, EngineEvent};
 pub use gain::gain_for;
+pub use live::{
+    LIVE_MAX_BUFFER, LIVE_READ_AHEAD, LIVE_START_SEGMENTS, LiveBuffer, LiveFailed, LiveReader,
+    LiveState,
+};
 pub use loudness::{Loudness, measure_loudness};
 pub use sparse::{READ_TIMEOUT, SparseCacheFile, SparseReader};
 pub use symphonia::core::io::MediaSource;
@@ -51,6 +56,9 @@ pub enum Error {
     /// A streamed source's bytes are not downloaded yet; the engine retries later.
     #[error("waiting for the download")]
     Buffering,
+    /// A live broadcast failed; the text is the reason alone, it is shown to the user as is.
+    #[error("{0}")]
+    Live(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -83,6 +91,9 @@ pub enum SourceOpener {
     /// A file still being downloaded. The engine never waits inside its reads: while the bytes
     /// it needs are missing it skips decoding and reports [`EngineEvent::Buffering`].
     Sparse(Arc<SparseCacheFile>),
+    /// A live broadcast: ADTS frames pushed segment by segment into a [`LiveBuffer`]. Reads
+    /// never block; the stream has no length and cannot be sought.
+    Live(Arc<LiveBuffer>),
 }
 
 impl Source {
@@ -120,6 +131,45 @@ impl Source {
     }
 }
 
+/// Decodes everything a [`LiveBuffer`] still holds, from its oldest byte on, headless: the number
+/// of stereo frames, once the broadcast has ended. For tests of the crates that fill the buffer
+/// (an early [`LiveReader`] keeps the whole run in it).
+#[cfg(feature = "no-device")]
+#[doc(hidden)]
+pub fn decode_live_to_end(buffer: &Arc<LiveBuffer>) -> Result<u64> {
+    let opener = SourceOpener::Live(buffer.clone());
+    let mut dec = decoder::Decoder::try_open(opener, Some("aac"), live::Join::Oldest)?;
+    let (mut frames, mut out) = (0u64, Vec::new());
+    loop {
+        out.clear();
+        match dec.next_chunk(&mut out) {
+            Ok(true) => frames += out.len() as u64 / 2,
+            Ok(false) => return Ok(frames),
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+impl Source {
+    /// A live broadcast read from `buffer` (ADTS, so `aac` is the probe hint). Never
+    /// crossfaded: it has no duration, so the engine neither lines up a successor nor fades.
+    pub fn live(id: impl Into<String>, buffer: Arc<LiveBuffer>, gain_db: f32) -> Self {
+        Self {
+            id: id.into(),
+            open: SourceOpener::Live(buffer),
+            gain_db,
+            hint_ext: Some("aac".into()),
+            crossfade: false,
+            analysis: None,
+        }
+    }
+
+    /// Whether this is a live broadcast.
+    pub fn is_live(&self) -> bool {
+        matches!(self.open, SourceOpener::Live(_))
+    }
+}
+
 impl SourceOpener {
     fn open(self) -> std::io::Result<Box<dyn MediaSource>> {
         match self {
@@ -130,6 +180,7 @@ impl SourceOpener {
                 r.set_nonblocking(true);
                 Ok(Box::new(r))
             }
+            Self::Live(buffer) => Ok(Box::new(buffer.reader())),
         }
     }
 
@@ -137,6 +188,7 @@ impl SourceOpener {
     fn ready(&self) -> bool {
         match self {
             Self::Sparse(file) => decoder::can_open(file),
+            Self::Live(buffer) => buffer.can_open(),
             _ => true,
         }
     }
@@ -160,6 +212,7 @@ impl fmt::Debug for SourceOpener {
             Self::File(p) => f.debug_tuple("File").field(p).finish(),
             Self::Custom(_) => f.write_str("Custom"),
             Self::Sparse(file) => f.debug_tuple("Sparse").field(&file.path()).finish(),
+            Self::Live(buffer) => f.debug_tuple("Live").field(&buffer.state()).finish(),
         }
     }
 }
