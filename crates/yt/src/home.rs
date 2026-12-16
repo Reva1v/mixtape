@@ -251,6 +251,7 @@ fn two_row_track(card: &Value, video_id: &str) -> Option<YtTrack> {
         thumbnail: card.get("thumbnailRenderer").and_then(parse::thumbnail),
         kind: parse::video_kind(card.get("navigationEndpoint")?),
         track_no: None,
+        plays: None,
     })
 }
 
