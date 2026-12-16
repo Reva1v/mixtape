@@ -20,6 +20,7 @@ const track: Track = {
   coverKey: "mock",
   state: "downloaded",
   liked: true,
+  myPlays: 0,
 };
 
 setCoverSource(() => {

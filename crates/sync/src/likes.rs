@@ -394,6 +394,7 @@ mod tests {
             thumbnail: None,
             kind: mixtape_yt::api::VideoKind::Audio,
             track_no: None,
+            plays: None,
         }
     }
 

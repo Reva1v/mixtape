@@ -333,6 +333,30 @@ pub fn record_play(conn: &Connection, id: &TrackId, full: bool) -> Result<u32> {
     )?)
 }
 
+/// Stores YouTube's play count for a track already in the library. `None` does nothing: a
+/// read that carried no count (a playlist row, a search hit) never erases the one a better
+/// page gave. `Some(n)` replaces the stored value even when it is smaller, because the newest
+/// figure from YouTube is the truth, and stamps `at_ms`. An unknown id changes nothing: the
+/// count is written beside `upsert_track`, never instead of it.
+pub fn set_yt_plays(conn: &Connection, id: &TrackId, plays: Option<u64>, at_ms: i64) -> Result<()> {
+    let Some(plays) = plays else { return Ok(()) };
+    // SQLite integers are signed 64-bit; a count above that is not a real count anyway.
+    let plays = plays.min(i64::MAX as u64) as i64;
+    conn.prepare_cached("UPDATE tracks SET yt_plays = ?2, yt_plays_at = ?3 WHERE id = ?1")?
+        .execute(rusqlite::params![id.as_str(), plays, at_ms])?;
+    Ok(())
+}
+
+/// The owner's plays of a track on all devices (`play_stats.play_count`); 0 when never played
+/// or unknown.
+pub fn play_count(conn: &Connection, id: &TrackId) -> Result<u32> {
+    let n: Option<i64> = conn
+        .prepare_cached("SELECT play_count FROM play_stats WHERE track_id = ?1")?
+        .query_row([id.as_str()], |r| r.get(0))
+        .optional()?;
+    Ok(n.unwrap_or(0).clamp(0, u32::MAX as i64) as u32)
+}
+
 // ---------- reads ----------
 
 fn placeholders(n: usize) -> String {
@@ -369,7 +393,9 @@ pub fn liked_twins(conn: &Connection, id: &TrackId) -> Result<Vec<TrackId>> {
 
 /// Loads tracks by id, preserving the order of `ids` and skipping unknown ones. `liked`
 /// is also true for a twin of a liked track (`TWIN_OF_T`). `duration_ms` is the current
-/// source's length when the track plays as an audio version of known length.
+/// source's length when the track plays as an audio version of known length. `yt_plays` is
+/// YouTube's count as last stored (`set_yt_plays`); `my_plays` is `play_stats.play_count`, 0
+/// for a track never played.
 pub fn tracks_by_ids(conn: &Connection, ids: &[TrackId]) -> Result<Vec<Track>> {
     if ids.is_empty() {
         return Ok(Vec::new());
@@ -381,8 +407,10 @@ pub fn tracks_by_ids(conn: &Connection, ids: &[TrackId]) -> Result<Vec<Track>> {
             "SELECT t.id, t.title, t.album_id, a.title, t.track_no,
                     CASE WHEN s.duration_ms > 0 THEN s.duration_ms ELSE t.duration_ms END,
                     COALESCE(t.cover_key, a.cover_key), t.state,
-                    (t.liked = 1 OR EXISTS (SELECT 1 FROM tracks o WHERE o.liked = 1 AND {TWIN_OF_T}))
+                    (t.liked = 1 OR EXISTS (SELECT 1 FROM tracks o WHERE o.liked = 1 AND {TWIN_OF_T})),
+                    t.yt_plays, COALESCE(p.play_count, 0)
              FROM tracks t LEFT JOIN albums a ON a.id = t.album_id
+             LEFT JOIN play_stats p ON p.track_id = t.id
              LEFT JOIN tracks s ON s.id = t.audio_id AND t.audio_pref = 'auto'
              WHERE t.id IN ({ph})"
         ))?;
@@ -399,6 +427,8 @@ pub fn tracks_by_ids(conn: &Connection, ids: &[TrackId]) -> Result<Vec<Track>> {
                 cover_key: r.get(6)?,
                 state: TrackState::parse(&r.get::<_, String>(7)?).unwrap_or(TrackState::Remote),
                 liked: r.get(8)?,
+                yt_plays: r.get::<_, Option<i64>>(9)?.map(|n| n.max(0) as u64),
+                my_plays: r.get::<_, i64>(10)?.clamp(0, u32::MAX as i64) as u32,
             })
         })?;
         for t in rows {
@@ -838,5 +868,164 @@ pub(crate) mod tests {
         .unwrap();
         assert_eq!(get(&db), TrackLoudness { lufs: Some(-9.5), true_peak: Some(-0.3), has_youtube: true });
         assert_eq!(db.read(|c| track_loudness(c, &TrackId::from("x"))).unwrap(), TrackLoudness::default());
+    }
+
+    fn yt_plays(db: &Db, id: &str) -> (Option<i64>, Option<i64>) {
+        db.read(|c| {
+            Ok(c.query_row("SELECT yt_plays, yt_plays_at FROM tracks WHERE id = ?1", [id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?)
+        })
+        .unwrap()
+    }
+
+    fn one(db: &Db, id: &str) -> Track {
+        db.read(|c| tracks_by_ids(c, &[TrackId::from(id)])).unwrap().remove(0)
+    }
+
+    #[test]
+    fn a_read_without_a_count_keeps_the_stored_one() {
+        let (_d, db) = db();
+        let a = TrackId::from("a");
+        db.write(move |t| {
+            upsert_track(t, &meta("a", "A", ("UCx", "X"), None))?;
+            set_yt_plays(t, &a, Some(10), 1_000)?;
+            set_yt_plays(t, &a, None, 2_000)
+        })
+        .unwrap();
+        assert_eq!(yt_plays(&db, "a"), (Some(10), Some(1_000)), "None neither erases nor re-stamps");
+    }
+
+    #[test]
+    fn a_newer_count_replaces_even_a_smaller_one() {
+        let (_d, db) = db();
+        let a = TrackId::from("a");
+        db.write(move |t| {
+            upsert_track(t, &meta("a", "A", ("UCx", "X"), None))?;
+            set_yt_plays(t, &a, Some(10), 1_000)?;
+            set_yt_plays(t, &a, Some(5), 2_000)
+        })
+        .unwrap();
+        assert_eq!(yt_plays(&db, "a"), (Some(5), Some(2_000)));
+        assert_eq!(one(&db, "a").yt_plays, Some(5));
+    }
+
+    #[test]
+    fn a_count_for_an_unknown_track_creates_nothing() {
+        let (_d, db) = db();
+        db.write(|t| set_yt_plays(t, &TrackId::from("ghost"), Some(7), 1_000)).unwrap();
+        let rows: i64 = db.read(|c| Ok(c.query_row("SELECT count(*) FROM tracks", [], |r| r.get(0))?)).unwrap();
+        assert_eq!(rows, 0);
+        assert!(db.read(|c| tracks_by_ids(c, &[TrackId::from("ghost")])).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_huge_count_clamps_to_what_sqlite_stores() {
+        let (_d, db) = db();
+        let a = TrackId::from("a");
+        db.write(move |t| {
+            upsert_track(t, &meta("a", "A", ("UCx", "X"), None))?;
+            set_yt_plays(t, &a, Some(u64::MAX), 1)
+        })
+        .unwrap();
+        assert_eq!(yt_plays(&db, "a").0, Some(i64::MAX));
+        assert_eq!(one(&db, "a").yt_plays, Some(i64::MAX as u64));
+    }
+
+    #[test]
+    fn refreshing_a_track_leaves_its_count_and_likes_alone() {
+        let (_d, db) = db();
+        let a = TrackId::from("a");
+        db.write(move |t| {
+            upsert_track(t, &meta("a", "A", ("UCx", "X"), Some(("MPRE1", "One"))))?;
+            set_yt_plays(t, &a, Some(1_200_000), 1_000)?;
+            set_liked(t, &a, true)?;
+            upsert_track(t, &meta("a", "A (remaster)", ("UCx", "X"), Some(("MPRE1", "One"))))
+        })
+        .unwrap();
+        let t = one(&db, "a");
+        assert_eq!(t.title, "A (remaster)");
+        assert_eq!(t.yt_plays, Some(1_200_000));
+        assert!(t.liked);
+    }
+
+    #[test]
+    fn tracks_carry_both_counts_in_the_order_asked() {
+        let (_d, db) = db();
+        db.write(|t| {
+            for id in ["a", "b", "c"] {
+                upsert_track(t, &meta(id, id, ("UCx", "X"), None))?;
+            }
+            set_yt_plays(t, &TrackId::from("a"), Some(3_456), 1)?;
+            record_play(t, &TrackId::from("b"), true)?;
+            record_play(t, &TrackId::from("b"), false)?;
+            Ok(())
+        })
+        .unwrap();
+        let ids = ["c", "ghost", "b", "a"].map(TrackId::from);
+        let got = db.read(|c| tracks_by_ids(c, &ids)).unwrap();
+        let got: Vec<_> = got.iter().map(|t| (t.id.as_str(), t.yt_plays, t.my_plays)).collect();
+        assert_eq!(got, [("c", None, 0), ("b", None, 2), ("a", Some(3_456), 0)]);
+    }
+
+    #[test]
+    fn plays_merged_from_the_phone_count_with_local_ones() {
+        use crate::peer_store::{PeerEvent, PeerTrack};
+        let (_d, db) = db();
+        let a = TrackId::from("a");
+        db.write(|t| {
+            upsert_track(t, &meta("a", "A", ("UCx", "X"), None))?;
+            record_play(t, &TrackId::from("a"), true)?;
+            Ok(())
+        })
+        .unwrap();
+        let track = PeerTrack {
+            id: a.clone(),
+            title: "A".into(),
+            artists: Vec::new(),
+            album: None,
+            duration_ms: 180_000,
+        };
+        let events: Vec<PeerEvent> = (1..=3)
+            .map(|seq| PeerEvent {
+                device: "phone".into(),
+                seq,
+                started_at: seq * 1_000,
+                listened_ms: 170_000,
+                track: track.clone(),
+            })
+            .collect();
+        assert_eq!(db.write(move |t| crate::peer_store::merge_events(t, &events)).unwrap(), 3);
+        assert_eq!(one(&db, "a").my_plays, 4, "one local play and three from the phone");
+        assert_eq!(db.read(|c| play_count(c, &a)).unwrap(), 4);
+    }
+
+    #[test]
+    fn play_count_is_zero_for_a_track_never_played_or_unknown() {
+        let (_d, db) = db();
+        db.write(|t| upsert_track(t, &meta("a", "A", ("UCx", "X"), None))).unwrap();
+        assert_eq!(db.read(|c| play_count(c, &TrackId::from("a"))).unwrap(), 0);
+        assert_eq!(db.read(|c| play_count(c, &TrackId::from("ghost"))).unwrap(), 0);
+        assert_eq!(one(&db, "a").my_plays, 0);
+    }
+
+    #[test]
+    fn counts_read_back_whole_and_a_damaged_negative_one_reads_as_zero() {
+        let (_d, db) = db();
+        db.write(|t| {
+            upsert_track(t, &meta("a", "A", ("UCx", "X"), None))?;
+            for _ in 0..150 {
+                record_play(t, &TrackId::from("a"), true)?;
+            }
+            upsert_track(t, &meta("b", "B", ("UCx", "X"), None))?;
+            record_play(t, &TrackId::from("b"), true)?;
+            t.execute("UPDATE tracks SET yt_plays = -5 WHERE id = 'b'", [])?;
+            t.execute("UPDATE play_stats SET play_count = -3 WHERE track_id = 'b'", [])?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(one(&db, "a").my_plays, 150, "no small ceiling on the owner's plays");
+        let b = one(&db, "b");
+        assert_eq!((b.yt_plays, b.my_plays), (Some(0), 0));
     }
 }

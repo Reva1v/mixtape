@@ -90,6 +90,7 @@ pub fn from_video_details(player: &Value) -> Option<YtTrack> {
             .map(str::to_owned),
         kind: VideoKind::Audio,
         track_no: None,
+        plays: None,
     })
 }
 

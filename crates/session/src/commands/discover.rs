@@ -531,6 +531,7 @@ fn yt_track(r: &Ranked) -> YtTrack {
         ),
         kind: if c.is_video { VideoKind::Video } else { VideoKind::Audio },
         track_no: None,
+        plays: None,
     }
 }
 

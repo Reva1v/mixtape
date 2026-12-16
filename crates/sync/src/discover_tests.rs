@@ -130,6 +130,7 @@ fn song(n: u32, artist: &str) -> YtTrack {
         thumbnail: None,
         kind: VideoKind::Audio,
         track_no: None,
+        plays: None,
     }
 }
 

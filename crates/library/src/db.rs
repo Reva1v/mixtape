@@ -19,6 +19,7 @@ const MIGRATIONS_SLICE: &[M<'static>] = &[
     M::up(include_str!("../migrations/010_recent_search.sql")),
     M::up(include_str!("../migrations/011_audio_source_and_tombstones.sql")),
     M::up(include_str!("../migrations/012_discover.sql")),
+    M::up(include_str!("../migrations/013_yt_plays.sql")),
 ];
 
 /// For every migration, in the same order as [`MIGRATIONS_SLICE`]: the oldest schema version an
@@ -40,11 +41,11 @@ const MIGRATIONS_SLICE: &[M<'static>] = &[
 /// - 8: `media_files` rebuilt with wider CHECKs; older code cannot read the new containers.
 /// - 9: `play_events` rebuilt with NOT NULL `device` and `seq`; older inserts fail. 10: ADD only.
 /// - 11: tombstones and the audio version: sync carries removals, so an app that does not know
-///   them would bring removed tracks back. 12: ADD only.
+///   them would bring removed tracks back. 12, 13: ADD only.
 ///
 /// Only a build with the floor check (this one and later) can open a newer schema at all: the
 /// builds shipped before it refuse any version above their own, whatever the floor says.
-const SCHEMA_FLOORS: &[u32] = &[1, 1, 1, 4, 4, 4, 4, 8, 9, 9, 11, 11];
+const SCHEMA_FLOORS: &[u32] = &[1, 1, 1, 4, 4, 4, 4, 8, 9, 9, 11, 11, 11];
 
 /// The floor stored in a database that has every migration of this build.
 fn newest_floor() -> u32 {
@@ -283,8 +284,11 @@ mod tests {
                 assert!(*floor >= SCHEMA_FLOORS[i - 1], "migration {number}: the floor goes down");
             }
         }
-        // 012 only adds a table: a build that knows 011 still works on it.
+        // 012 only adds a table and 013 two nullable columns: a build that knows 011 still
+        // works on them.
         assert_eq!(SCHEMA_FLOORS[11], 11);
+        assert_eq!(SCHEMA_FLOORS[12], 11);
+        assert_eq!(SCHEMA_FLOORS.last(), Some(&11));
         assert_eq!(newest_floor(), 11);
     }
 
@@ -296,7 +300,7 @@ mod tests {
         let path = dir.path().join("t.db");
         {
             let mut conn = Connection::open(&path).unwrap();
-            Migrations::from_slice(MIGRATIONS_SLICE).to_latest(&mut conn).unwrap();
+            Migrations::from_slice(&MIGRATIONS_SLICE[..12]).to_latest(&mut conn).unwrap();
             let has: i64 = conn
                 .query_row("SELECT count(*) FROM sqlite_master WHERE name = 'schema_compat'", [], |r| r.get(0))
                 .unwrap();
@@ -307,7 +311,7 @@ mod tests {
         let floor: u32 = conn.query_row("SELECT min_known FROM schema_compat", [], |r| r.get(0)).unwrap();
         assert_eq!(floor, 11);
         drop(conn);
-        assert_eq!(user_version(&path), 12, "the version is not bumped");
+        assert_eq!(user_version(&path), 13, "only migration 13 moves the version; the floor table does not");
     }
 
     #[test]
@@ -528,5 +532,28 @@ mod tests {
         assert_eq!(n, 1);
         let version: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(version, MIGRATIONS_SLICE.len() as u32);
+    }
+
+    #[test]
+    fn v12_database_gains_yt_plays() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        {
+            let mut conn = Connection::open(&path).unwrap();
+            Migrations::from_slice(&MIGRATIONS_SLICE[..12]).to_latest(&mut conn).unwrap();
+            conn.execute("INSERT INTO tracks(id, title, liked) VALUES ('a', 'A', 1)", []).unwrap();
+        }
+        assert_eq!(user_version(&path), 12);
+        let conn = open_writer(&path).unwrap();
+        let (liked, plays, at): (i64, Option<i64>, Option<i64>) = conn
+            .query_row("SELECT liked, yt_plays, yt_plays_at FROM tracks WHERE id = 'a'", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(liked, 1, "old rows are untouched");
+        assert_eq!((plays, at), (None, None), "no count was ever given for an old row");
+        assert_eq!(user_version(&path), 13);
+        let floor: u32 = conn.query_row("SELECT min_known FROM schema_compat", [], |r| r.get(0)).unwrap();
+        assert_eq!(floor, 11, "an older build that knows 11 keeps opening the library");
     }
 }

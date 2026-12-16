@@ -85,6 +85,7 @@ fn yt_track(id_: &str, kind: VideoKind) -> YtTrack {
         thumbnail: None,
         kind,
         track_no: None,
+        plays: None,
     }
 }
 

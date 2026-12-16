@@ -2,7 +2,7 @@
 //! the bridge from player events to the UI and to Windows media controls.
 
 use crate::state::Session;
-use mixtape_core::{Lang, Track};
+use mixtape_core::{Lang, Track, TrackId};
 use mixtape_player::PlayerEvent;
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
@@ -16,6 +16,25 @@ pub struct TrackChanged {
     pub track: Track,
     /// Cover colours, most prominent first; empty when unknown.
     pub palette: Vec<String>,
+}
+
+/// `plays:changed` — the owner's play count of a track grew (a play was counted). Lists patch
+/// the number in place instead of reloading; `library:changed` would rebuild every list.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PlaysChanged {
+    pub track_id: TrackId,
+    /// Plays on all devices (`play_stats.play_count`), this one included.
+    pub my_plays: u32,
+}
+
+/// The event for `track_id` with its stored count; `None` when the library cannot be read
+/// (the next list load shows the number anyway).
+fn plays_changed(db: &mixtape_library::Db, track_id: &TrackId) -> Option<PlaysChanged> {
+    let id = track_id.clone();
+    let my_plays = db.read(move |c| mixtape_library::repo::play_count(c, &id)).ok()?;
+    Some(PlaysChanged { track_id: track_id.clone(), my_plays })
 }
 
 #[derive(Clone, Serialize)]
@@ -122,6 +141,10 @@ pub fn on_player_event(app: &AppHandle, ev: PlayerEvent) {
             if full {
                 crate::commands::mix::autosave(st.inner(), &track_id, full_plays);
             }
+            // Every counted play, full or not; one event per play, far below 10 Hz.
+            if let Some(ev) = plays_changed(&st.db, &track_id) {
+                crate::host::emit(app, "plays:changed", ev);
+            }
         }
         // The statistics screen re-reads its recap (debounced on its side).
         PlayerEvent::Listened(_) => {
@@ -158,5 +181,37 @@ mod tests {
             words(Lang::Ru),
             ["1 трек", "2 трека", "5 треков", "11 треков", "21 трек", "22 трека", "112 треков"]
         );
+    }
+
+    #[test]
+    fn plays_changed_serializes_as_the_interface_reads_it() {
+        let ev = PlaysChanged { track_id: TrackId::new("abcdefghijk"), my_plays: 3 };
+        assert_eq!(serde_json::to_string(&ev).unwrap(), r#"{"trackId":"abcdefghijk","myPlays":3}"#);
+    }
+
+    #[test]
+    fn plays_changed_reads_the_stored_count() {
+        use mixtape_library::repo::{self, TrackMeta};
+        let dir = tempfile::tempdir().unwrap();
+        let db = mixtape_library::Db::open(&dir.path().join("t.db")).unwrap();
+        let id = TrackId::new("abcdefghijk");
+        let meta = TrackMeta {
+            id: id.clone(),
+            title: "Song".into(),
+            artists: Vec::new(),
+            album: None,
+            track_no: None,
+            duration_ms: 1_000,
+            cover_key: None,
+        };
+        db.write(move |t| repo::upsert_track(t, &meta)).unwrap();
+        assert_eq!(plays_changed(&db, &id).unwrap().my_plays, 0);
+        for _ in 0..3 {
+            let id = id.clone();
+            db.write(move |t| repo::record_play(t, &id, true)).unwrap();
+        }
+        assert_eq!(plays_changed(&db, &id).unwrap(), PlaysChanged { track_id: id.clone(), my_plays: 3 });
+        let unknown = plays_changed(&db, &TrackId::new("zzzzzzzzzzz")).unwrap();
+        assert_eq!(unknown.my_plays, 0, "a track the library does not know has no plays");
     }
 }

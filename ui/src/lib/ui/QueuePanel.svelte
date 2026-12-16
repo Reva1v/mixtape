@@ -8,6 +8,7 @@
   import type { TransitionConfig } from "svelte/transition";
   import { dragScroll, springCss, springs } from "$lib/motion";
   import ArtistLinks from "./ArtistLinks.svelte";
+  import TrackCounts from "./TrackCounts.svelte";
   import { invoke } from "$lib/ipc";
   import type { QueueView } from "$lib/ipc/bindings/QueueView";
   import type { QueueEntry } from "$lib/ipc/bindings/QueueEntry";
@@ -388,7 +389,7 @@
           <span class="shrink-0 text-ink-3" title={t.queuePanel.cached}><IconCached class="size-3.5" /></span>
         {/if}
       </div>
-      <div class="truncate text-[12px] text-ink-3"><ArtistLinks artists={e.track.artists} /></div>
+      <div class="truncate text-[12px] text-ink-3"><ArtistLinks artists={e.track.artists} /><TrackCounts track={e.track} lead={e.track.artists.length > 0} /></div>
     </div>
     {#if isCurrent}
       <span class="text-[12px] text-ink-3 tnum">{formatTime(e.track.durationMs)}</span>

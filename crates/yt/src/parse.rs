@@ -2,6 +2,7 @@
 //! reads them through `serde_json::Value` and small helpers, never through rigid structs:
 //! a missing field degrades one item instead of failing the whole page.
 
+use crate::plays::play_count;
 use crate::api::{VideoKind, YtAlbumCard, YtArtistCard, YtPlaylistCard, YtTrack};
 use mixtape_core::{AlbumId, AlbumRef, AlbumType, ArtistId, ArtistRef, PlaylistId, TrackId};
 use serde_json::Value;
@@ -179,12 +180,32 @@ pub fn list_item_track(item: &Value) -> Option<YtTrack> {
     let col1 = runs(flex_column(item, 1));
     let col2 = runs(flex_column(item, 2));
     let mut artists = artists_from_runs(col1);
+    // A count printed beside the artists is not an artist's name («Artist • 12M plays»).
+    artists = artists
+        .into_iter()
+        .filter_map(|mut a| {
+            if a.id.is_none() {
+                let kept: Vec<&str> =
+                    a.name.split('•').map(str::trim).filter(|s| !s.is_empty() && play_count(s).is_none()).collect();
+                a.name = kept.join(" • ");
+            }
+            (!a.name.is_empty()).then_some(a)
+        })
+        .collect();
     // Album pages put play counts in column 1 and no artists at all.
     if col1.iter().all(|r| browse_id(r).is_none()) && col1.len() == 1 && leading_number(run_text(&col1[0])).is_some()
     {
         artists.clear();
     }
     let album = album_from_runs(col2).or_else(|| album_from_runs(col1));
+    // The count is a run of its own («12 млн прослушиваний»), in column 1 (album pages, when
+    // the artists are blank) or after the album (artist pages), or sits next to the artist after
+    // a bullet; scanning every run of the columns after the title finds it wherever it is.
+    let plays = (1..8)
+        .filter_map(|i| flex_column(item, i))
+        .flat_map(|c| runs(Some(c)))
+        .flat_map(|r| run_text(r).split('•'))
+        .find_map(play_count);
     let duration = find_all(item.get("fixedColumns").unwrap_or(&Value::Null), "text")
         .into_iter()
         .map(|t| text(Some(t)))
@@ -200,6 +221,7 @@ pub fn list_item_track(item: &Value) -> Option<YtTrack> {
         thumbnail: item.get("thumbnail").and_then(thumbnail),
         kind: video_kind(item),
         track_no,
+        plays,
     })
 }
 
@@ -284,6 +306,7 @@ pub fn panel_track(item: &Value) -> Option<YtTrack> {
         thumbnail: item.get("thumbnail").and_then(thumbnail),
         kind: video_kind(item),
         track_no: None,
+        plays: None,
     })
 }
 
@@ -368,6 +391,7 @@ mod tests {
         assert_eq!(t.duration_ms, 217_000);
         assert_eq!(t.thumbnail.as_deref(), Some("https://x/a=w120-h120"));
         assert_eq!(t.kind, VideoKind::Audio);
+        assert_eq!(t.plays, None, "a playlist row without a count has none");
     }
 
     #[test]
@@ -384,6 +408,104 @@ mod tests {
         let t = list_item_track(&row).unwrap();
         assert!(t.artists.is_empty());
         assert_eq!(t.track_no, Some(3));
+        assert_eq!(t.plays, Some(10_000_000));
+    }
+
+    fn song_title(id: &str) -> Value {
+        col(vec![json!({"text": "Song", "navigationEndpoint": {"watchEndpoint": {"videoId": id}}})])
+    }
+
+    #[test]
+    fn album_row_with_the_count_in_column_one_has_no_artists() {
+        let row = json!({
+            "flexColumns": [song_title("abcdefghijk"), col(vec![json!({"text": "10\u{a0}млн прослушиваний"})])],
+            "playlistItemData": {"videoId": "abcdefghijk"}
+        });
+        let t = list_item_track(&row).unwrap();
+        assert!(t.artists.is_empty());
+        assert_eq!(t.plays, Some(10_000_000));
+    }
+
+    #[test]
+    fn artist_top_song_row_keeps_artists_album_and_plays() {
+        let row = json!({
+            "flexColumns": [
+                song_title("abcdefghijk"),
+                col(vec![artist_run("A", "UCa"), json!({"text": ", "}), artist_run("B", "UCb")]),
+                col(vec![json!({"text": "Album", "navigationEndpoint": {"browseEndpoint": {"browseId": "MPREb_x"}}})]),
+                col(vec![json!({"text": "1,3\u{a0}млн прослушиваний"})]),
+            ],
+            "playlistItemData": {"videoId": "abcdefghijk"}
+        });
+        let t = list_item_track(&row).unwrap();
+        assert_eq!(t.plays, Some(1_300_000));
+        assert_eq!(t.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["A", "B"]);
+        assert_eq!(t.album.unwrap().id.as_str(), "MPREb_x");
+    }
+
+    #[test]
+    fn count_after_a_bullet_in_the_artist_column_is_not_an_artist() {
+        let row = json!({
+            "flexColumns": [
+                song_title("abcdefghijk"),
+                col(vec![artist_run("Artist", "UCa"), json!({"text": " • "}), json!({"text": "12M plays"})]),
+            ],
+            "playlistItemData": {"videoId": "abcdefghijk"}
+        });
+        let t = list_item_track(&row).unwrap();
+        assert_eq!(t.plays, Some(12_000_000));
+        assert_eq!(t.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Artist"]);
+        // The same text in one run, as some responses print it.
+        let one_run = json!({
+            "flexColumns": [
+                song_title("abcdefghijk"),
+                col(vec![artist_run("Artist", "UCa"), json!({"text": " • 12M plays"})]),
+            ],
+            "playlistItemData": {"videoId": "abcdefghijk"}
+        });
+        let t = list_item_track(&one_run).unwrap();
+        assert_eq!(t.plays, Some(12_000_000));
+        assert_eq!(t.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Artist"]);
+    }
+
+    #[test]
+    fn clip_row_counts_views() {
+        let row = json!({
+            "flexColumns": [
+                song_title("abcdefghijk"),
+                col(vec![artist_run("A", "UCa"), json!({"text": " • "}), json!({"text": "207 млн просмотров"})]),
+            ],
+            "playlistItemData": {"videoId": "abcdefghijk"}
+        });
+        assert_eq!(list_item_track(&row).unwrap().plays, Some(207_000_000));
+    }
+
+    #[test]
+    fn a_year_or_an_album_label_is_not_a_count() {
+        let row = json!({
+            "flexColumns": [
+                song_title("abcdefghijk"),
+                col(vec![artist_run("A", "UCa")]),
+                col(vec![json!({"text": "Альбом • 2020"})]),
+                col(vec![json!({"text": "нет просмотров"})]),
+            ],
+            "playlistItemData": {"videoId": "abcdefghijk"}
+        });
+        assert_eq!(list_item_track(&row).unwrap().plays, None);
+    }
+
+    #[test]
+    fn counts_are_dropped_from_an_unlinked_artist_text_and_the_rest_is_kept_whole() {
+        let row = json!({
+            "flexColumns": [
+                song_title("abcdefghijk"),
+                col(vec![json!({"text": "A • 12M plays • B"}), json!({"text": "C"})]),
+            ],
+            "playlistItemData": {"videoId": "abcdefghijk"}
+        });
+        let t = list_item_track(&row).unwrap();
+        assert_eq!(t.plays, Some(12_000_000));
+        assert_eq!(t.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["A • B", "C"]);
     }
 
     #[test]

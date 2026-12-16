@@ -487,6 +487,7 @@ fn track(row: &Row<'_>, id: &str) -> Option<YtTrack> {
         thumbnail: row.thumbnail.clone(),
         kind,
         track_no: None,
+        plays: None,
     })
 }
 
@@ -968,6 +969,7 @@ mod tests {
             thumbnail: None,
             kind: VideoKind::Audio,
             track_no: None,
+            plays: None,
         };
         let artist = YtArtistCard {
             id: ArtistId::new("UCa"),

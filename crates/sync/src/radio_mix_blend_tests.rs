@@ -39,6 +39,7 @@ fn yt_track(id: TrackId, title: &str, by: &str, secs: u64) -> YtTrack {
         thumbnail: None,
         kind: VideoKind::Unknown,
         track_no: None,
+        plays: None,
     }
 }
 
