@@ -376,9 +376,14 @@ fn save(
         .filter(|&i| seen.insert(c.tracks[i].id.clone()))
         .collect();
     let unique = Arc::new(unique);
+    // YouTube's play counts, one `now` for the whole save. A track listed twice keeps the
+    // count of the occurrence that has one (the first row may be a bare reference).
+    let now = repo::now_ms();
+    let plays: Arc<HashMap<TrackId, u64>> =
+        Arc::new(c.tracks.iter().filter_map(|t| Some((t.id.clone(), t.plays?))).collect());
     let mut queued = 0;
     for range in chunks(unique.len()) {
-        let (c, covers, unique) = (c.clone(), covers.clone(), unique.clone());
+        let (c, covers, unique, plays) = (c.clone(), covers.clone(), unique.clone(), plays.clone());
         queued += db.write(move |t| {
             let mut queued = 0;
             for &i in &unique[range] {
@@ -419,6 +424,8 @@ fn save(
                         cover_key: cover,
                     },
                 )?;
+                // A missing count never erases the stored one; a newer count replaces it.
+                repo::set_yt_plays(t, &tr.id, plays.get(&tr.id).copied(), now)?;
                 // What YouTube Music says the video is; an unknown kind never erases a known one.
                 match tr.kind {
                     VideoKind::Audio => audio_source::set_kind(t, &tr.id, audio_source::Kind::Audio)?,
@@ -663,6 +670,7 @@ mod tests {
             thumbnail: None,
             kind,
             track_no: None,
+            plays: None,
         }
     }
 
@@ -792,5 +800,111 @@ mod tests {
         let (_d, db) = db();
         save(&db, collect(vec![track(CLIP, VideoKind::Video)]), no_covers(), false).unwrap();
         assert_eq!(jobs_of(&db), 0);
+    }
+
+    fn counted(id: &str, plays: Option<u64>) -> YtTrack {
+        YtTrack { plays, album: Some(AlbumRef { id: AlbumId::new(ALBUM), title: "Album".into() }), ..track(id, VideoKind::Audio) }
+    }
+
+    fn album_of(tracks: Vec<YtTrack>) -> Collected {
+        let card = mixtape_yt::api::YtAlbumCard {
+            id: AlbumId::new(ALBUM),
+            title: "Album".into(),
+            artists: vec![ArtistRef { id: None, name: "Artist".into() }],
+            year: Some(2020),
+            album_type: Some(AlbumType::Album),
+            thumbnail: None,
+        };
+        Collected { tracks: tracks.clone(), albums: vec![YtAlbum { card, playlist_id: None, tracks }], ..Default::default() }
+    }
+
+    fn counts(db: &Db, ids: &[&str]) -> Vec<Option<u64>> {
+        let ids: Vec<TrackId> = ids.iter().map(|i| TrackId::new(*i)).collect();
+        db.read(move |c| repo::tracks_by_ids(c, &ids)).unwrap().iter().map(|t| t.yt_plays).collect()
+    }
+
+    const ALBUM: &str = "MPREb_albumAAAA";
+
+    fn in_library(db: &Db) -> bool {
+        db.read(|c| Ok(c.query_row("SELECT in_library FROM albums WHERE id = ?1", [ALBUM], |r| r.get(0))?)).unwrap()
+    }
+
+    #[test]
+    fn a_save_stores_the_counts_youtube_gave() {
+        let (_d, db) = db();
+        let tracks = vec![counted("aaaaaaaaaaa", Some(12_000_000)), counted("bbbbbbbbbbb", None)];
+        save(&db, album_of(tracks), no_covers(), false).unwrap();
+        assert_eq!(counts(&db, &["aaaaaaaaaaa", "bbbbbbbbbbb"]), [Some(12_000_000), None]);
+    }
+
+    #[test]
+    fn a_later_write_without_counts_keeps_them() {
+        let (_d, db) = db();
+        save(&db, album_of(vec![counted("aaaaaaaaaaa", Some(5_000))]), no_covers(), false).unwrap();
+        save(&db, album_of(vec![counted("aaaaaaaaaaa", None)]), no_covers(), false).unwrap();
+        // A search hit or a playlist row carries no count either.
+        save(&db, collect(vec![counted("aaaaaaaaaaa", None)]), no_covers(), true).unwrap();
+        assert_eq!(counts(&db, &["aaaaaaaaaaa"]), [Some(5_000)]);
+    }
+
+    #[test]
+    fn a_newer_count_replaces_the_stored_one() {
+        let (_d, db) = db();
+        save(&db, album_of(vec![counted("aaaaaaaaaaa", Some(5_000))]), no_covers(), false).unwrap();
+        save(&db, album_of(vec![counted("aaaaaaaaaaa", Some(7_000))]), no_covers(), false).unwrap();
+        assert_eq!(counts(&db, &["aaaaaaaaaaa"]), [Some(7_000)]);
+        save(&db, collect(vec![counted("aaaaaaaaaaa", Some(6_500))]), no_covers(), false).unwrap();
+        assert_eq!(counts(&db, &["aaaaaaaaaaa"]), [Some(6_500)], "YouTube's latest figure is the truth, also a smaller one");
+    }
+
+    #[test]
+    fn an_album_write_then_a_top_songs_write_keep_the_latest() {
+        let (_d, db) = db();
+        save(&db, album_of(vec![counted("aaaaaaaaaaa", Some(1_000))]), no_covers(), false).unwrap();
+        // The artist page's «Популярное»: the same song, a bigger fresher number, no album.
+        let top = YtTrack { album: None, ..counted("aaaaaaaaaaa", Some(2_000)) };
+        save(&db, collect(vec![top]), no_covers(), false).unwrap();
+        assert_eq!(counts(&db, &["aaaaaaaaaaa"]), [Some(2_000)]);
+    }
+
+    #[test]
+    fn a_track_listed_twice_in_one_save_keeps_the_count_that_exists() {
+        let (_d, db) = db();
+        save(&db, collect(vec![counted("aaaaaaaaaaa", None), counted("aaaaaaaaaaa", Some(9))]), no_covers(), false).unwrap();
+        assert_eq!(counts(&db, &["aaaaaaaaaaa"]), [Some(9)]);
+    }
+
+    #[test]
+    fn store_tracks_now_writes_the_counts_too() {
+        let (d, db) = db();
+        let covers = CoverStore::new(d.path().join("covers"));
+        store_tracks_now(&db, &covers, vec![counted("aaaaaaaaaaa", Some(3_456))]).unwrap();
+        assert_eq!(counts(&db, &["aaaaaaaaaaa"]), [Some(3_456)]);
+    }
+
+    #[test]
+    fn re_reading_an_album_in_the_library_keeps_likes_state_flag_and_count() {
+        let (_d, db) = db();
+        let ids = ["aaaaaaaaaaa", "bbbbbbbbbbb"];
+        save(&db, album_of(ids.map(|i| counted(i, None)).to_vec()), no_covers(), false).unwrap();
+        db.write(|t| {
+            repo::set_liked(t, &TrackId::new("aaaaaaaaaaa"), true)?;
+            repo::set_state(t, &TrackId::new("bbbbbbbbbbb"), mixtape_core::TrackState::Downloaded)?;
+            ytm::set_album_in_library(t, &AlbumId::new(ALBUM))
+        })
+        .unwrap();
+        let before = db.read(|c| repo::album(c, &AlbumId::new(ALBUM))).unwrap().unwrap();
+        assert!(in_library(&db), "setup: the album is in the library");
+
+        // The one background read of decision D1: the same album, now with counts.
+        save(&db, album_of(vec![counted(ids[0], Some(100)), counted(ids[1], Some(200))]), no_covers(), false).unwrap();
+
+        let tracks = db.read(|c| repo::tracks_by_ids(c, &ids.map(TrackId::new))).unwrap();
+        assert!(tracks[0].liked, "the like survives");
+        assert_eq!(tracks[1].state, mixtape_core::TrackState::Downloaded, "the download survives");
+        assert_eq!((tracks[0].yt_plays, tracks[1].yt_plays), (Some(100), Some(200)));
+        let after = db.read(|c| repo::album(c, &AlbumId::new(ALBUM))).unwrap().unwrap();
+        assert!(in_library(&db), "the library flag survives");
+        assert_eq!(after.track_count, before.track_count, "the track count is not changed");
     }
 }

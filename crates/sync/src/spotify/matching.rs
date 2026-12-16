@@ -329,6 +329,7 @@ mod tests {
             thumbnail: None,
             kind,
             track_no: None,
+            plays: None,
         }
     }
 

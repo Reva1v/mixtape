@@ -163,6 +163,7 @@ fn yt(id_: &str, title: &str, artist: &str, secs: u64, kind: VideoKind) -> YtTra
         thumbnail: None,
         kind,
         track_no: None,
+        plays: None,
     }
 }
 

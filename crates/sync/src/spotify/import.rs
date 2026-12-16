@@ -297,6 +297,7 @@ mod tests {
             thumbnail: None,
             kind: VideoKind::Audio,
             track_no: None,
+            plays: None,
         }
     }
 
