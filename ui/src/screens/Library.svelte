@@ -233,52 +233,51 @@
       {/if}
     </EmptyState>
   {:else if rows}
-    {#key viewId}
-      <div class="pt-2">
-        {#if kind === "tracks" || kind === "liked"}
-          <TrackList rows={rows as Paged<Track>} onplay={(i) => playAll(i)} />
-        {:else if kind === "albums"}
-          <CardGrid rows={rows as Paged<Album>} cardHeight={232}>
-            {#snippet card(a: Album | undefined)}
-              <Card
-                coverKey={a?.coverKey}
-                title={a?.title}
-                artists={a?.artists}
-                meta={a?.year}
-                menu={a && (() => albumMenu(a))}
-                onopen={() => a && openAlbum(a)}
-                onplay={() => a && player.play({ kind: "album", id: a.id })}
-                current={!!a && player.track?.album?.id === a.id}
-              />
-            {/snippet}
-          </CardGrid>
-        {:else if kind === "artists"}
-          <CardGrid rows={rows as Paged<Artist>} cardHeight={214}>
-            {#snippet card(a: Artist | undefined)}
-              <Card
-                round
-                coverKey={a?.imageKey}
-                title={a?.name}
-                onopen={() => a && router.go({ name: "artist", id: a.id })}
-                menu={a && (() => artistMenu(a))}
-              />
-            {/snippet}
-          </CardGrid>
-        {:else}
-          <CardGrid rows={rows as Paged<Playlist>} cardHeight={232}>
-            {#snippet card(p: Playlist | undefined)}
-              <Card
-                coverKey={p?.coverKey}
-                title={p?.title}
-                subtitle={p ? t.count.tracks(p.trackCount) : undefined}
-                onopen={() => p && router.go({ name: "playlist", id: p.id })}
-                menu={p && (() => playlistMenu(p))}
-                onplay={() => p && player.play({ kind: "playlist", id: p.id })}
-              />
-            {/snippet}
-          </CardGrid>
-        {/if}
-      </div>
-    {/key}
+    <!-- No {#key}: a reload (`library:changed`) resets the same rows in place, so the list does not blink. -->
+    <div class="pt-2">
+      {#if kind === "tracks" || kind === "liked"}
+        <TrackList rows={rows as Paged<Track>} onplay={(i) => playAll(i)} />
+      {:else if kind === "albums"}
+        <CardGrid rows={rows as Paged<Album>} cardHeight={232}>
+          {#snippet card(a: Album | undefined)}
+            <Card
+              coverKey={a?.coverKey}
+              title={a?.title}
+              artists={a?.artists}
+              meta={a?.year}
+              menu={a && (() => albumMenu(a))}
+              onopen={() => a && openAlbum(a)}
+              onplay={() => a && player.play({ kind: "album", id: a.id })}
+              current={!!a && player.track?.album?.id === a.id}
+            />
+          {/snippet}
+        </CardGrid>
+      {:else if kind === "artists"}
+        <CardGrid rows={rows as Paged<Artist>} cardHeight={214}>
+          {#snippet card(a: Artist | undefined)}
+            <Card
+              round
+              coverKey={a?.imageKey}
+              title={a?.name}
+              onopen={() => a && router.go({ name: "artist", id: a.id })}
+              menu={a && (() => artistMenu(a))}
+            />
+          {/snippet}
+        </CardGrid>
+      {:else}
+        <CardGrid rows={rows as Paged<Playlist>} cardHeight={232}>
+          {#snippet card(p: Playlist | undefined)}
+            <Card
+              coverKey={p?.coverKey}
+              title={p?.title}
+              subtitle={p ? t.count.tracks(p.trackCount) : undefined}
+              onopen={() => p && router.go({ name: "playlist", id: p.id })}
+              menu={p && (() => playlistMenu(p))}
+              onplay={() => p && player.play({ kind: "playlist", id: p.id })}
+            />
+          {/snippet}
+        </CardGrid>
+      {/if}
+    </div>
   {/if}
 </div>

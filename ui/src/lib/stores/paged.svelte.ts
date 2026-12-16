@@ -18,6 +18,12 @@ export class Paged<T> {
   /** Bumped by `reset`; a selection made under another epoch no longer points at the same rows. */
   epoch = $state(0);
   #pages = new SvelteMap<number, readonly T[]>();
+  /**
+   * Pages from before the last `reset`, drawn until the fresh page replaces them, so a reload
+   * (`library:changed` during downloads, a like from the phone) does not blank the list on screen.
+   * Rendering only: `range` never reads them.
+   */
+  #stale = new Map<number, readonly T[]>();
   /** In-flight page loads, shared by `get` (rendering) and `range` (selection actions). */
   #loading = new Map<number, Promise<readonly T[] | undefined>>();
   #fetch: (offset: number, limit: number) => Promise<T[]>;
@@ -31,8 +37,9 @@ export class Paged<T> {
   get(index: number): T | undefined {
     const p = Math.floor(index / PAGE);
     const page = this.#pages.get(p);
-    if (!page) void this.#load(p);
-    return page?.[index % PAGE];
+    if (page) return page[index % PAGE];
+    void this.#load(p);
+    return index < this.count ? this.#stale.get(p)?.[index % PAGE] : undefined;
   }
 
   /** Resolves to the page, or `undefined` when a `reset` made it stale on the way. */
@@ -47,6 +54,7 @@ export class Paged<T> {
       try {
         const rows = await this.#fetch(p * PAGE, PAGE);
         if (gen !== this.#generation) return undefined;
+        this.#stale.delete(p);
         this.#pages.set(p, rows);
         return rows;
       } finally {
@@ -82,10 +90,11 @@ export class Paged<T> {
     return out;
   }
 
-  /** Drops cached pages, e.g. after `library:changed`. */
+  /** Drops cached pages, e.g. after `library:changed`; the old rows stay on screen until fresh ones load. */
   reset(count: number, fetch?: (offset: number, limit: number) => Promise<T[]>) {
     this.#generation++;
     this.epoch++;
+    for (const [p, rows] of this.#pages) this.#stale.set(p, rows);
     this.#pages.clear();
     this.#loading.clear();
     this.count = count;
