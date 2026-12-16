@@ -7,4 +7,12 @@ import type { TrackState } from "./TrackState";
 /**
  * A track row as lists and the player show it.
  */
-export type Track = { id: TrackId, title: string, artists: Array<ArtistRef>, album?: AlbumRef, trackNo?: number, durationMs: number, coverKey?: string, state: TrackState, liked: boolean, };
+export type Track = { id: TrackId, title: string, artists: Array<ArtistRef>, album?: AlbumRef, trackNo?: number, durationMs: number, coverKey?: string, state: TrackState, liked: boolean, 
+/**
+ * YouTube Music's play count, when YouTube gave one for this track.
+ */
+ytPlays?: number, 
+/**
+ * The owner's plays on all devices (`play_stats.play_count`); 0 = never played.
+ */
+myPlays: number, };

@@ -829,6 +829,7 @@ mod tests {
             thumbnail: thumb.map(str::to_owned),
             kind: VideoKind::Audio,
             track_no: None,
+            plays: None,
         }
     }
 

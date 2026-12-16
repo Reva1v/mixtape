@@ -80,6 +80,13 @@ pub struct Track {
     pub cover_key: Option<String>,
     pub state: TrackState,
     pub liked: bool,
+    /// YouTube Music's play count, when YouTube gave one for this track.
+    #[ts(optional, type = "number")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yt_plays: Option<u64>,
+    /// The owner's plays on all devices (`play_stats.play_count`); 0 = never played.
+    #[serde(default)]
+    pub my_plays: u32,
 }
 
 impl Track {
@@ -165,4 +172,57 @@ pub struct Playlist {
     pub track_count: u32,
     #[ts(optional)]
     pub cover_key: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track() -> Track {
+        Track {
+            id: TrackId::new("abcdefghijk"),
+            title: "Song".into(),
+            artists: Vec::new(),
+            album: None,
+            track_no: None,
+            duration_ms: 1_000,
+            cover_key: None,
+            state: TrackState::Remote,
+            liked: false,
+            yt_plays: None,
+            my_plays: 0,
+        }
+    }
+
+    #[test]
+    fn a_track_from_before_play_counts_reads_with_none_and_zero() {
+        let old = r#"{"id":"abcdefghijk","title":"Song","artists":[],"durationMs":1000,"state":"remote","liked":true}"#;
+        let t: Track = serde_json::from_str(old).unwrap();
+        assert_eq!((t.yt_plays, t.my_plays), (None, 0));
+        assert!(t.liked);
+    }
+
+    #[test]
+    fn no_count_means_no_key() {
+        let json = serde_json::to_value(track()).unwrap();
+        assert!(json.get("ytPlays").is_none(), "an unknown count is absent, not null");
+        assert_eq!(json["myPlays"], 0);
+    }
+
+    #[test]
+    fn counts_are_json_numbers_and_round_trip() {
+        let t = Track { yt_plays: Some(1_200_000), my_plays: 7, ..track() };
+        let json = serde_json::to_value(&t).unwrap();
+        assert_eq!(json["ytPlays"], serde_json::json!(1_200_000));
+        assert!(json["ytPlays"].is_u64());
+        assert_eq!(json["myPlays"], 7);
+        assert_eq!(serde_json::from_value::<Track>(json).unwrap(), t);
+    }
+
+    #[test]
+    fn a_count_beyond_what_a_js_number_holds_exactly_still_round_trips_in_rust() {
+        let t = Track { yt_plays: Some(u64::MAX), ..track() };
+        let back: Track = serde_json::from_str(&serde_json::to_string(&t).unwrap()).unwrap();
+        assert_eq!(back.yt_plays, Some(u64::MAX));
+    }
 }
