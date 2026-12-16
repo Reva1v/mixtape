@@ -1008,4 +1008,24 @@ pub(crate) mod tests {
         assert_eq!(db.read(|c| play_count(c, &TrackId::from("ghost"))).unwrap(), 0);
         assert_eq!(one(&db, "a").my_plays, 0);
     }
+
+    #[test]
+    fn counts_read_back_whole_and_a_damaged_negative_one_reads_as_zero() {
+        let (_d, db) = db();
+        db.write(|t| {
+            upsert_track(t, &meta("a", "A", ("UCx", "X"), None))?;
+            for _ in 0..150 {
+                record_play(t, &TrackId::from("a"), true)?;
+            }
+            upsert_track(t, &meta("b", "B", ("UCx", "X"), None))?;
+            record_play(t, &TrackId::from("b"), true)?;
+            t.execute("UPDATE tracks SET yt_plays = -5 WHERE id = 'b'", [])?;
+            t.execute("UPDATE play_stats SET play_count = -3 WHERE track_id = 'b'", [])?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(one(&db, "a").my_plays, 150, "no small ceiling on the owner's plays");
+        let b = one(&db, "b");
+        assert_eq!((b.yt_plays, b.my_plays), (Some(0), 0));
+    }
 }

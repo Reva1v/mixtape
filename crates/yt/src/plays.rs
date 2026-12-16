@@ -240,6 +240,14 @@ mod tests {
     }
 
     #[test]
+    fn digit_groups_are_exactly_three_wide_and_only_the_first_may_be_short() {
+        for text in ["1234,567 plays", "1,2345 plays", "1 2345 plays"] {
+            assert_eq!(play_count(text), None, "{text:?}");
+        }
+        assert_eq!(play_count("12 тыс просмотров"), Some(12_000));
+    }
+
+    #[test]
     fn the_largest_count_that_fits_is_exact_and_one_more_is_none() {
         assert_eq!(play_count("18446744073709551615 plays"), Some(u64::MAX));
         assert_eq!(play_count("18446744073709551616 plays"), None);

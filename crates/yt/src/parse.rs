@@ -495,6 +495,20 @@ mod tests {
     }
 
     #[test]
+    fn counts_are_dropped_from_an_unlinked_artist_text_and_the_rest_is_kept_whole() {
+        let row = json!({
+            "flexColumns": [
+                song_title("abcdefghijk"),
+                col(vec![json!({"text": "A • 12M plays • B"}), json!({"text": "C"})]),
+            ],
+            "playlistItemData": {"videoId": "abcdefghijk"}
+        });
+        let t = list_item_track(&row).unwrap();
+        assert_eq!(t.plays, Some(12_000_000));
+        assert_eq!(t.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["A • B", "C"]);
+    }
+
+    #[test]
     fn removed_video_is_skipped() {
         let row = json!({"flexColumns": [col(vec![json!({"text": "Видео удалено"})])]});
         assert!(list_item_track(&row).is_none());

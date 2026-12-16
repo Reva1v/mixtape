@@ -35,4 +35,10 @@ describe("playCounts", () => {
     p.apply({ trackId: "a", myPlays: 5 });
     expect(p.myPlays(track("a", 8))).toBe(8);
   });
+
+  it("shows a first play counted after a list loaded with none", () => {
+    const p = createPlayCounts();
+    p.apply({ trackId: "a", myPlays: 1 });
+    expect(p.myPlays(track("a", 0))).toBe(1);
+  });
 });
