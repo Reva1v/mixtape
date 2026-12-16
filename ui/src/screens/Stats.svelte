@@ -267,7 +267,7 @@
 
     <section class="mb-10">
       {@render section(t.stats.topTracks)}
-      <TrackList rows={top} onplay={playTop} note={(i) => (stats ? plays(stats.topTracks[i]?.plays ?? 0) : undefined)} />
+      <TrackList rows={top} onplay={playTop} counts={false} note={(i) => (stats ? plays(stats.topTracks[i]?.plays ?? 0) : undefined)} />
     </section>
 
     {#if stats.topArtists.length}

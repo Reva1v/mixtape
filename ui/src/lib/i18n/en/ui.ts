@@ -1,4 +1,6 @@
 // Component and store strings (lib/ui, lib/stores). English is the reference shape.
+import { english } from "../plural";
+
 export const ui = {
   trackMenu: {
     playsNext: "Will play next",
@@ -102,6 +104,10 @@ export const ui = {
     remove: "Remove from queue",
   },
   trackRow: {
+    /** Tooltip of the YouTube play count on a row; `full` is the whole number, already grouped. */
+    ytPlays: (n: number, full: string) => `${full} ${english(n, "play")} on YouTube`,
+    /** Tooltip of the owner's own play count on a row. */
+    myPlays: (n: number) => (n === 1 ? "You played it once" : `You played it ${n} times`),
     more: "More",
     /** Menu item that starts a multi-select with this row (spec 011). */
     select: "Select",

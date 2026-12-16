@@ -14,6 +14,7 @@ const entry = (n: number, origin: Origin): QueueEntry => ({
     durationMs: 1000,
     state: "remote",
     liked: false,
+    myPlays: 0,
   },
 });
 /** "c" context, "u" user, "m" mix, one letter per item; uids are the positions. */

@@ -18,6 +18,7 @@ import type { AccountStatus, DownloadsProgress, FailedJob, SyncPreview } from ".
 import type { Album } from "./bindings/Album";
 import type { AudioVersion } from "./bindings/AudioVersion";
 import type { HomePage } from "./bindings/HomePage";
+import type { PlaysChanged } from "./bindings/PlaysChanged";
 import type { HomeShelf } from "./bindings/HomeShelf";
 import type { Lang } from "./bindings/Lang";
 import type { ListeningStats } from "./bindings/ListeningStats";
@@ -223,9 +224,13 @@ const SONGS = [
   "Polaroid",
 ];
 
+/** YouTube's play counts the demo tracks cycle through, from a few hundred to 1.9 billion; `undefined` = unknown. */
+const YT_PLAYS = [312, 4_870, 45_000, undefined, 128_400, 1_234_567, 12_000_000, 207_000_000, 1_900_000_000];
+
 /** Track `n` of album `al`. */
 function track(al: number, n: number): Track {
   const album = albums[al];
+  const ytPlays = YT_PLAYS[(al * 3 + n) % YT_PLAYS.length];
   return {
     id: `demo${al}t${n}`.padEnd(11, "x"),
     title: SONGS[(al * 7 + n) % SONGS.length],
@@ -236,6 +241,9 @@ function track(al: number, n: number): Track {
     coverKey: album.coverKey,
     state: (al + n) % 4 ? "downloaded" : "remote",
     liked: (al + n) % 3 === 0,
+    ...(ytPlays === undefined ? {} : { ytPlays }),
+    // Every fourth track was never played here; the others 3 to 40 times.
+    myPlays: (al * 5 + n * 3) % 4 === 0 ? 0 : 3 + ((al * 11 + n * 7) % 38),
   };
 }
 const albumTracks = (al: number) => Array.from({ length: albums[al].albumType === "single" ? 1 : 10 }, (_, n) => track(al, n));
@@ -327,6 +335,16 @@ function armSleep(req: SleepRequest): SleepView {
 }
 
 let startedMix: string | undefined;
+
+/** A finished play, as the core counts it: the stored number grows and `plays:changed` tells the open lists. */
+function countPlay(id: string | undefined) {
+  if (!id) return;
+  const rows = [NOW, ...allTracks].filter((t) => t.id === id);
+  if (!rows.length) return;
+  const myPlays = Math.max(...rows.map((t) => t.myPlays)) + 1;
+  for (const t of rows) t.myPlays = myPlays;
+  void emit("plays:changed", { trackId: id, myPlays } satisfies PlaysChanged);
+}
 
 // Audio versions (spec 008): the first demo tracks are clips that play as their audio version.
 const versions = new Map<string, AudioVersion>(allTracks.slice(0, 2).map((t) => [t.id, "audio"]));
@@ -746,6 +764,10 @@ mockIPC(
         });
         return null;
       }
+      case "player_next":
+        // The mock never moves on; skipping stands for a track that played to its end.
+        countPlay(state.trackId);
+        return null;
       case "player_sleep_set": {
         const view = armSleep(a.request as SleepRequest);
         state.sleep = view;
