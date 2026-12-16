@@ -1,5 +1,6 @@
 // Component and store strings (lib/ui, lib/stores).
 import type { ui as en } from "../en/ui";
+import { slavic } from "../plural";
 
 export const ui: typeof en = {
   trackMenu: {
@@ -101,6 +102,8 @@ export const ui: typeof en = {
     remove: "Прибрати з черги",
   },
   trackRow: {
+    ytPlays: (n, full) => `${full} ${slavic(n, "прослуховування", "прослуховування", "прослуховувань")} на YouTube`,
+    myPlays: (n) => `Ви слухали ${n} ${slavic(n, "раз", "рази", "разів")}`,
     more: "Більше",
     /** Menu item that starts a multi-select with this row (spec 011). */
     select: "Вибрати",

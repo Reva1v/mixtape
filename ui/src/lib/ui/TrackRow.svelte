@@ -5,6 +5,7 @@
   import { t } from "$lib/i18n";
   import { router } from "$lib/stores/router.svelte";
   import ArtistLinks from "./ArtistLinks.svelte";
+  import TrackCounts from "./TrackCounts.svelte";
   import { trackMenu, selectionMenu, setLiked } from "./trackMenu";
   import { clickIntent, rowClick } from "$lib/stores/selection";
   import { selection } from "$lib/stores/selection.svelte";
@@ -26,6 +27,8 @@
     number?: number | null;
     showCover?: boolean;
     showAlbum?: boolean;
+    /** Play counts after the artists on line 2 (YouTube's, then the owner's). */
+    counts?: boolean;
     /** Shown instead of the album, e.g. the play count. */
     note?: string;
     /** Part of the list's selection (highlighted, `aria-selected`). */
@@ -35,7 +38,7 @@
     onplay: () => void;
   }
 
-  let { track, index, number, showCover = true, showAlbum = true, note, selected = false, onselect, onplay }: Props = $props();
+  let { track, index, number, showCover = true, showAlbum = true, counts = true, note, selected = false, onselect, onplay }: Props = $props();
 
   const current = $derived(!!track && player.currentId === track.id);
 
@@ -134,7 +137,7 @@
           {/if}
         </div>
         <div class="truncate text-[12.5px] text-ink-3">
-          <ArtistLinks artists={track.artists} />
+          <ArtistLinks artists={track.artists} />{#if counts}<TrackCounts {track} lead={track.artists.length > 0} />{/if}
         </div>
       </div>
     </div>

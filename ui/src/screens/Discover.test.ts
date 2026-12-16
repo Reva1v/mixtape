@@ -48,6 +48,7 @@ const track = (n: number): Track => ({
   durationMs: 200_000,
   state: "remote",
   liked: false,
+  myPlays: 0,
 });
 const card = (n: number): Card => ({
   track: track(n),

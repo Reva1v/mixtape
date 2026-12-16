@@ -18,11 +18,13 @@
     showAlbum?: boolean;
     /** Use track numbers (album page). */
     numbered?: boolean;
+    /** Play counts on the rows' second line (default on). */
+    counts?: boolean;
     /** A note shown instead of the album, e.g. the play count. */
     note?: (index: number) => string | undefined;
   }
 
-  let { rows, onplay, showCover = true, showAlbum = true, numbered = false, note }: Props = $props();
+  let { rows, onplay, showCover = true, showAlbum = true, numbered = false, counts = true, note }: Props = $props();
 
   /** Below this many rows the DOM cost is negligible and plain rendering never flickers. */
   const VIRTUAL_FROM = 150;
@@ -75,6 +77,7 @@
     number={numbered ? (track?.trackNo ?? null) : null}
     {showCover}
     {showAlbum}
+    {counts}
     note={note?.(i)}
     selected={selection.has(owner, i)}
     onselect={(intent) => select(i, intent)}
