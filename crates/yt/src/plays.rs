@@ -11,20 +11,74 @@
 /// (space, NBSP, narrow NBSP, `,` or `.`: «3 456», «1,234,567»). The multiplier is
 /// `K`/`тыс.`/`тис.` (10³), `M`/`млн` (10⁶) or `B`/`млрд` (10⁹), attached or after a space.
 /// Count words: `play(s)`, `view(s)`, `прослушивани*`, `просмотр*`, `прослуховуван*`,
-/// `перегляд*`. Anything else (a year, a track count, a duration, «нет просмотров», an unknown
+/// `відтворен*`, `перегляд*`. Anything else (a year, a track count, a duration, «нет просмотров», an unknown
 /// multiplier, overflow) is `None`. Integer arithmetic only: «1,2 млн» is exactly 1 200 000.
 pub fn play_count(s: &str) -> Option<u64> {
+    count_with(s, is_count_word)
+}
+
+/// A subscriber count as an artist card prints it («39,1 тыс. подписчиков», «39.1K subscribers»),
+/// in the same number grammar as [`play_count`], followed by `subscriber(s)`, `подписчик*` or
+/// `підписник*`. Anything else is `None`.
+pub fn subscriber_count(s: &str) -> Option<u64> {
+    count_with(s, is_subscriber_word)
+}
+
+/// A like count as the song details print it («Отметок "Нравится": 7,7 тыс.», «Сподобалося 7,7 тис.
+/// користувачам», «3.1M likes»). Unlike the other counts the number may sit anywhere in the
+/// text, so the text needs a like word as a whole word (`like(s)`, `нравится`, `понравил*`,
+/// `сподобал*`) and exactly one number, with an optional multiplier that must not run into a
+/// longer word («12 тысяч» is not «12 тыс.»). No like word, no number, two numbers, an unknown
+/// multiplier or overflow is `None`.
+pub fn like_count(s: &str) -> Option<u64> {
+    let has_word = s
+        .to_lowercase()
+        .split(|c: char| !c.is_alphabetic())
+        .any(is_like_word);
+    if !has_word {
+        return None;
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let mut found = None;
+    let mut i = 0;
+    while i < chars.len() {
+        if !chars[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let (number, rest) = split_number(&chars[i..])?;
+        if found.is_some() {
+            return None;
+        }
+        let rest_text: String = rest.iter().collect();
+        let rest_lower = rest_text.trim_start().to_lowercase();
+        let (multiplier, after) = split_multiplier(&rest_lower);
+        if multiplier.is_some() && after.chars().next().is_some_and(char::is_alphabetic) {
+            return None;
+        }
+        found = Some(scale(&number, multiplier)?);
+        i = chars.len() - rest.len();
+    }
+    found
+}
+
+/// The number at the start of `s`, a multiplier, then a word `is_word` accepts.
+fn count_with(s: &str, is_word: fn(&str) -> bool) -> Option<u64> {
     let chars: Vec<char> = s.trim().chars().collect();
     let (number, rest) = split_number(&chars)?;
     let rest: String = rest.iter().collect();
     let rest = rest.trim_start().to_lowercase();
     let (multiplier, rest) = split_multiplier(&rest);
-    if !is_count_word(rest.trim_start()) {
+    if !is_word(rest.trim_start()) {
         return None;
     }
-    let mantissa = parse_number(&number, multiplier.is_some())?;
+    scale(&number, multiplier)
+}
+
+/// The number times its multiplier, rounded to the nearest whole count.
+fn scale(number: &[Part], multiplier: Option<u128>) -> Option<u64> {
+    let (int, frac_digits) = parse_number(number, multiplier.is_some())?;
     let mult = multiplier.unwrap_or(1);
-    let (int, frac_digits) = mantissa;
     let scale = 10u128.checked_pow(frac_digits)?;
     // Round to nearest: a decimal fraction times a power of ten is exact for every real
     // multiplier, so the half-scale only matters for hand-made input like «1,23 plays».
@@ -158,7 +212,30 @@ fn is_count_word(rest: &str) -> bool {
     // The English words are matched whole («playlists» is not a count); the Slavic ones are
     // inflected («прослушивание/-ия/-ий») and matched by their stem.
     matches!(word.as_str(), "play" | "plays" | "view" | "views")
-        || ["прослушиван", "просмотр", "прослуховуван", "перегляд"]
+        || [
+            "прослушиван",
+            "просмотр",
+            "прослуховуван",
+            "відтворен",
+            "перегляд",
+        ]
+        .iter()
+        .any(|stem| word.starts_with(stem))
+}
+
+/// The first word of `rest` is a subscriber word: `subscriber(s)`, `подписчик*`, `підписник*`.
+fn is_subscriber_word(rest: &str) -> bool {
+    let word: String = rest.chars().take_while(|c| c.is_alphabetic()).collect();
+    matches!(word.as_str(), "subscriber" | "subscribers")
+        || ["подписчик", "підписник"]
+            .iter()
+            .any(|stem| word.starts_with(stem))
+}
+
+/// `word` (lowercase, letters only) is a like word.
+fn is_like_word(word: &str) -> bool {
+    matches!(word, "like" | "likes" | "нравится")
+        || ["понравил", "сподобал"]
             .iter()
             .any(|stem| word.starts_with(stem))
 }
@@ -254,41 +331,210 @@ mod tests {
     }
 
     #[test]
-    fn every_count_string_in_the_saved_responses_parses() {
-        fn walk(v: &serde_json::Value, bad: &mut Vec<String>, seen: &mut usize) {
-            match v {
-                serde_json::Value::String(s) => {
-                    let lower = s.to_lowercase();
-                    if lower.contains("прослушиван") || lower.contains("просмотр")
-                    {
-                        *seen += 1;
-                        if play_count(s).is_none() {
-                            bad.push(s.clone());
-                        }
-                    }
-                }
-                serde_json::Value::Array(a) => a.iter().for_each(|c| walk(c, bad, seen)),
-                serde_json::Value::Object(o) => o.values().for_each(|c| walk(c, bad, seen)),
-                _ => {}
-            }
+    fn ukrainian_plays_parse() {
+        assert_eq!(play_count("10 млн відтворень"), Some(10_000_000));
+        assert_eq!(play_count("1 відтворення"), Some(1));
+        assert_eq!(play_count("3 456 відтворень"), Some(3_456));
+    }
+
+    #[test]
+    fn subscribers_in_every_language() {
+        let cases: &[(&str, u64)] = &[
+            ("39,1 тыс. подписчиков", 39_100),
+            ("39,1\u{a0}тыс. подписчиков", 39_100),
+            ("39,1 тис. підписників", 39_100),
+            ("39.1K subscribers", 39_100),
+            ("1 subscriber", 1),
+            ("154 тыс. подписчиков", 154_000),
+            ("2,1 млн подписчиков", 2_100_000),
+            ("1 підписник", 1),
+            ("1 подписчик", 1),
+            ("20.2M subscribers", 20_200_000),
+            ("1.74M subscribers", 1_740_000),
+            ("4.26M subscribers", 4_260_000),
+            ("  491 тыс. подписчиков ", 491_000),
+        ];
+        for (text, want) in cases {
+            assert_eq!(subscriber_count(text), Some(*want), "{text:?}");
         }
+    }
+
+    #[test]
+    fn texts_that_are_not_subscribers_never_parse() {
+        for text in [
+            "39,1 тыс. просмотров",
+            "подписчиков",
+            "",
+            "Альбом • 2023",
+            "12 subscribe",
+            "12 тысяч подписчиков",
+            "99999999999999999999 млрд подписчиков",
+            "12 млн",
+            "subscribers 12",
+        ] {
+            assert_eq!(subscriber_count(text), None, "{text:?}");
+        }
+        // The other count words are not subscribers, and the other way round.
+        assert_eq!(subscriber_count("12 plays"), None);
+        assert_eq!(play_count("12 subscribers"), None);
+    }
+
+    #[test]
+    fn likes_in_every_form_the_details_use() {
+        let cases: &[(&str, u64)] = &[
+            ("Отметок \"Нравится\": 7,7 тыс.", 7_700),
+            ("Отметок \"Нравится\":\u{a0}7,7\u{a0}тыс.", 7_700),
+            ("Сподобалося 7,7 тис. користувачам", 7_700),
+            ("Сподобалося 7,7\u{a0}тис. користувачам", 7_700),
+            ("3.1M likes", 3_100_000),
+            ("1 like", 1),
+            ("Отметок \"Нравится\": 15 тыс.", 15_000),
+            ("Отметок \"Нравится\": 15\u{a0}тыс.", 15_000),
+            ("Понравилось 7,7 тыс. пользователям", 7_700),
+            ("Likes: 1,234,567", 1_234_567),
+            ("5 LIKES", 5),
+            ("Отметок \"Нравится\": 3", 3),
+            ("12.5K likes", 12_500),
+        ];
+        for (text, want) in cases {
+            assert_eq!(like_count(text), Some(*want), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn texts_that_are_not_likes_never_parse() {
+        for text in [
+            "7,7 тыс.",
+            "Нравится",
+            "",
+            "likes 1 and 2",
+            "unlikely 5",
+            "likeness 5",
+            "99999999999999999999 likes",
+            "Отметок \"Нравится\": 12 тысяч",
+            "12 members like this",
+            "Нравится 1 2",
+            "1,2345 likes",
+            "Отметок \"Нравится\": 7,7 тыс. и 8",
+        ] {
+            assert_eq!(like_count(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn the_largest_like_count_that_fits_is_exact_and_one_more_is_none() {
+        assert_eq!(like_count("18446744073709551615 likes"), Some(u64::MAX));
+        assert_eq!(like_count("18446744073709551616 likes"), None);
+    }
+
+    /// Calls `visit(parent_key, string)` for every string of the JSON, skipping the spelled-out
+    /// accessibility texts («10 миллионов просмотров»), which are never read.
+    fn strings(v: &serde_json::Value, key: &str, visit: &mut impl FnMut(&str, &str)) {
+        match v {
+            serde_json::Value::String(s) if key != "label" && key != "subtitleA11yLabel" => {
+                visit(key, s);
+            }
+            serde_json::Value::Array(a) => a.iter().for_each(|c| strings(c, key, visit)),
+            serde_json::Value::Object(o) => o.iter().for_each(|(k, c)| strings(c, k, visit)),
+            _ => {}
+        }
+    }
+
+    fn fixtures() -> Vec<(String, serde_json::Value)> {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-        let (mut bad, mut seen) = (Vec::new(), 0);
+        let mut out = Vec::new();
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
             if path.extension().is_some_and(|e| e == "json") {
-                let json: serde_json::Value =
-                    serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-                walk(&json, &mut bad, &mut seen);
+                let json = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                out.push((
+                    path.file_name().unwrap().to_string_lossy().into_owned(),
+                    json,
+                ));
             }
         }
+        out
+    }
+
+    /// The segment starts with a number and has a play or view word (a header such as
+    /// «Рекомендовані списки відтворення» has the word but no number: it is not a count).
+    fn has_play_word(segment: &str) -> bool {
+        if !segment.starts_with(|c: char| c.is_ascii_digit()) {
+            return false;
+        }
+        let lower = segment.to_lowercase();
+        [
+            "прослушиван",
+            "просмотр",
+            "прослуховуван",
+            "відтворен",
+            "перегляд",
+        ]
+        .iter()
+        .any(|stem| lower.contains(stem))
+            || lower
+                .split(|c: char| !c.is_alphabetic())
+                .any(|w| matches!(w, "play" | "plays" | "view" | "views"))
+    }
+
+    #[test]
+    fn every_count_segment_in_the_saved_responses_parses() {
+        let (mut bad, mut seen) = (Vec::new(), 0);
+        for (_, json) in fixtures() {
+            strings(&json, "", &mut |_, s| {
+                for segment in s.split(" • ").map(str::trim) {
+                    if has_play_word(segment) {
+                        seen += 1;
+                        if play_count(segment).is_none() {
+                            bad.push(segment.to_owned());
+                        }
+                    }
+                }
+            });
+        }
         assert!(
-            seen > 100,
-            "the sweep found only {seen} count strings: did the fixtures move?"
+            seen > 300,
+            "the sweep found only {seen} count segments: did the fixtures move?"
         );
         assert!(
             bad.is_empty(),
-            "{} of {seen} count strings do not parse, first: {:?}",
+            "{} of {seen} count segments do not parse, first: {:?}",
+            bad.len(),
+            bad.first()
+        );
+    }
+
+    #[test]
+    fn every_subscriber_segment_and_like_footer_in_the_saved_responses_parses() {
+        let (mut bad, mut subs, mut likes) = (Vec::new(), 0, 0);
+        for (name, json) in fixtures() {
+            strings(&json, "", &mut |_, s| {
+                for segment in s.split(" • ").map(str::trim) {
+                    let lower = segment.to_lowercase();
+                    if ["підписник", "подписчик", "subscriber"]
+                        .iter()
+                        .any(|w| lower.contains(w))
+                    {
+                        subs += 1;
+                        if subscriber_count(segment).is_none() {
+                            bad.push(format!("{name}: {segment}"));
+                        }
+                    }
+                }
+            });
+            for details in crate::parse::find_all(&json, "songDetailModel") {
+                let footer = details.pointer("/data/footer").and_then(|f| f.as_str());
+                likes += 1;
+                if footer.and_then(like_count).is_none() {
+                    bad.push(format!("{name}: footer {footer:?}"));
+                }
+            }
+        }
+        assert!(subs >= 30, "only {subs} subscriber segments");
+        assert!(likes >= 4, "only {likes} song details");
+        assert!(
+            bad.is_empty(),
+            "{} do not parse, first: {:?}",
             bad.len(),
             bad.first()
         );
