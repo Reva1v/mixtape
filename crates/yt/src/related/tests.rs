@@ -1400,3 +1400,102 @@ fn an_android_failure_and_an_empty_web_page_is_an_empty_page() {
     assert!(got.is_empty());
     assert_eq!(got.source, RelatedSource::Web);
 }
+
+// -- gaps found by mutation checking ------------------------------------------------------------
+
+#[test]
+fn an_empty_first_list_does_not_hide_the_next_one_and_empty_segments_are_ignored() {
+    let r = parse(vec![
+        list("First", vec![song("current", "A")]),
+        list("Second", vec![song("s1", "A")]),
+    ]);
+    assert_eq!(ids(&r.similar), ["s1"]);
+    let r = parse(vec![list(
+        "x",
+        vec![song("a", "Artist •  • 12 млн прослушиваний")],
+    )]);
+    assert_eq!(r.similar[0].track.artists[0].name, "Artist");
+    assert_eq!(r.similar[0].track.plays, Some(12_000_000));
+}
+
+#[test]
+fn a_third_list_is_dropped_when_the_versions_are_known_by_title() {
+    let r = parse(vec![
+        list("One", vec![song("a", "A")]),
+        list("Two", vec![song("b", "A")]),
+        list("Other versions", vec![song("c", "A")]),
+    ]);
+    assert_eq!(ids(&r.similar), ["a"]);
+    assert_eq!(ids(&r.versions), ["c"]);
+}
+
+#[test]
+fn the_first_details_and_the_first_about_win() {
+    let r = parse(vec![
+        details(details_data(json!({ "title": "First" }))),
+        details(details_data(json!({ "title": "Second" }))),
+        description(vec![run("First text")]),
+        description(vec![run("Second text")]),
+    ]);
+    assert_eq!(r.about.unwrap().text, "First text");
+    let first = parse(vec![details(details_data(json!({})))]).details;
+    let both = parse(vec![
+        details(details_data(json!({}))),
+        details(details_data(
+            json!({ "secondaryTitle": "other", "subtitle": "other" }),
+        )),
+    ])
+    .details;
+    assert_eq!(both, first);
+}
+
+#[test]
+fn only_channel_ids_make_an_artist_and_the_first_more_from_wins() {
+    let r = parse(vec![grid(
+        json!({}),
+        vec![link(
+            "MPLA1",
+            "MUSIC_PAGE_TYPE_ARTIST",
+            "Not a channel",
+            "1 подписчик",
+        )],
+    )]);
+    assert!(r.artists.is_empty());
+    let header = |id: &str| json!({ "title": id, "onTap": { "innertubeCommand": { "browseEndpoint": { "browseId": id } } } });
+    let album = |id: &str| link(id, "MUSIC_PAGE_TYPE_ALBUM", "An album", "Альбом • 2023");
+    let r = parse(vec![
+        grid(header("UCfirst"), vec![album("MPREb_1")]),
+        grid(header("UCsecond"), vec![album("MPREb_2")]),
+    ]);
+    assert_eq!(r.more_from.unwrap().artist.id.as_str(), "UCfirst");
+}
+
+#[test]
+fn playlist_authors_come_before_the_count_and_the_first_name_is_the_author() {
+    type Case = (&'static str, Option<&'static str>, Option<u32>);
+    let cases: [Case; 3] = [
+        ("Плейлист • 629 треков", Some("629 треков"), None),
+        ("Playlist • A • 2Pac", Some("A"), None),
+        ("Playlist • A • B • 12 треков", Some("A"), Some(12)),
+    ];
+    for (subtitle, author, tracks) in cases {
+        let r = parse(vec![grid(json!({}), vec![playlist(subtitle)])]);
+        let p = &r.playlists[0];
+        assert_eq!(p.card.author.as_deref(), author, "{subtitle:?}");
+        assert_eq!(p.card.track_count, tracks, "{subtitle:?}");
+    }
+}
+
+#[test]
+fn zero_width_runs_are_skipped_but_linked_ones_stay() {
+    let r = parse(vec![description(vec![
+        run("Text.\n\nSource: "),
+        linked("Wiki", "https://w/x"),
+        run("\u{feff}"),
+        run("\u{200b}"),
+        linked("\u{200b}", "https://w/y"),
+    ])]);
+    let source = r.about.unwrap().source;
+    let texts: Vec<_> = source.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(texts, ["Source: ", "Wiki", "\u{200b}"]);
+}

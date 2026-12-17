@@ -335,6 +335,8 @@ mod tests {
         assert_eq!(play_count("10 млн відтворень"), Some(10_000_000));
         assert_eq!(play_count("1 відтворення"), Some(1));
         assert_eq!(play_count("3 456 відтворень"), Some(3_456));
+        assert_eq!(play_count("1,5 тис відтворень"), Some(1_500));
+        assert_eq!(play_count("1,5 тис. відтворень"), Some(1_500));
     }
 
     #[test]
