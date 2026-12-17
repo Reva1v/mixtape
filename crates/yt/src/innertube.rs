@@ -1,5 +1,7 @@
 //! Authenticated InnerTube client for music.youtube.com (`WEB_REMIX`): the same requests
-//! the web player makes, signed with SAPISIDHASH from the user's cookies.
+//! the web player makes, signed with SAPISIDHASH from the user's cookies. A second identity,
+//! `ANDROID_MUSIC`, asks pages the web client gets only in part (a track's «Related» page);
+//! it never carries the account.
 
 use crate::auth::{Cookies, ORIGIN};
 use crate::parse::find_all;
@@ -16,12 +18,108 @@ const ROTATE_URL: &str = "https://accounts.youtube.com/RotateCookies";
 /// The request body the web client sends; its values are placeholders.
 const ROTATE_BODY: &str = r#"[000,"-0000000000000000000"]"#;
 
-const CLIENT_NAME: &str = "WEB_REMIX";
 const CLIENT_VERSION: &str = "1.20261013.01.00";
 pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36";
 
 /// Upper bound on continuation pages for one list (100 rows each → 20k rows).
 pub const MAX_PAGES: usize = 200;
+
+/// An InnerTube client identity: what goes into `context.client` and the `X-Youtube-Client-*`
+/// headers.
+#[derive(Debug, Clone, Copy)]
+pub struct ClientInfo {
+    pub name: &'static str,
+    pub version: &'static str,
+    /// The `X-Youtube-Client-Name` number.
+    pub id: &'static str,
+    /// Replaces the HTTP client's default `User-Agent`.
+    pub user_agent: Option<&'static str>,
+    /// Requests carry the account (cookies, `Authorization`, `Origin`) and may refresh the jar.
+    /// A client that is not signed in never sends them, even when cookies are set.
+    pub signed_in: bool,
+    /// More `context.client` entries.
+    pub extra: &'static [(&'static str, ClientParam)],
+}
+
+/// A constant `context.client` entry.
+#[derive(Debug, Clone, Copy)]
+pub enum ClientParam {
+    Int(i64),
+    Str(&'static str),
+}
+
+/// The music.youtube.com web player, signed in when cookies are set.
+pub const WEB_REMIX: ClientInfo = ClientInfo {
+    name: "WEB_REMIX",
+    version: CLIENT_VERSION,
+    id: "67",
+    user_agent: None,
+    signed_in: true,
+    extra: &[],
+};
+
+/// The YouTube Music Android app, always signed out: it sends the version badges and the song
+/// details the web client leaves out. If YouTube stops answering this version, bump it here
+/// (callers fall back to [`WEB_REMIX`]).
+pub const ANDROID_MUSIC: ClientInfo = ClientInfo {
+    name: "ANDROID_MUSIC",
+    version: "7.27.52",
+    id: "21",
+    user_agent: Some("com.google.android.apps.youtube.music/7.27.52 (Linux; U; Android 14) gzip"),
+    signed_in: false,
+    extra: &[
+        ("androidSdkVersion", ClientParam::Int(34)),
+        ("osName", ClientParam::Str("Android")),
+        ("osVersion", ClientParam::Str("14")),
+    ],
+};
+
+/// The `context` object of a request body for `client`, answered in `hl`/`gl`.
+pub fn client_context(client: &ClientInfo, hl: &str, gl: &str) -> Value {
+    let mut info = json!({
+        "clientName": client.name,
+        "clientVersion": client.version,
+        "hl": hl,
+        "gl": gl,
+    });
+    for (key, value) in client.extra {
+        info[*key] = match value {
+            ClientParam::Int(n) => json!(n),
+            ClientParam::Str(s) => json!(s),
+        };
+    }
+    json!({ "client": info, "user": {} })
+}
+
+/// The headers of a request as `client`: `(name, value)` pairs. The account (`Cookie`,
+/// `Authorization`, `X-Goog-AuthUser`, `Origin`, `Referer`) goes only with a signed-in client.
+pub fn request_headers(
+    client: &ClientInfo,
+    cookies: Option<&Cookies>,
+    now: u64,
+) -> Vec<(&'static str, String)> {
+    let mut headers = Vec::new();
+    if let Some(ua) = client.user_agent {
+        headers.push(("User-Agent", ua.to_owned()));
+    }
+    if client.signed_in {
+        headers.push(("Origin", ORIGIN.to_owned()));
+        headers.push(("X-Origin", ORIGIN.to_owned()));
+        headers.push(("Referer", format!("{ORIGIN}/")));
+        headers.push(("X-Goog-AuthUser", "0".to_owned()));
+    }
+    headers.push(("X-Youtube-Client-Name", client.id.to_owned()));
+    headers.push(("X-Youtube-Client-Version", client.version.to_owned()));
+    if client.signed_in
+        && let Some(cookies) = cookies
+    {
+        headers.push(("Cookie", cookies.header()));
+        if let Some(auth) = cookies.authorization(now) {
+            headers.push(("Authorization", auth));
+        }
+    }
+    headers
+}
 
 /// What a request said about the network, for the app's online/offline status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,33 +287,33 @@ impl InnerTube {
         self.cookies().is_some()
     }
 
-    /// POST `/youtubei/v1/{endpoint}` with the client context merged into `body`.
-    pub async fn call(&self, endpoint: &str, mut body: Value) -> Result<Value> {
+    /// POST `/youtubei/v1/{endpoint}` with the web client's context merged into `body`.
+    pub async fn call(&self, endpoint: &str, body: Value) -> Result<Value> {
+        self.call_as(&WEB_REMIX, endpoint, body).await
+    }
+
+    /// As [`Self::call`] for another client identity. Only a signed-in client carries the
+    /// account and may change the cookie jar with the answer.
+    pub async fn call_as(
+        &self,
+        client: &ClientInfo,
+        endpoint: &str,
+        mut body: Value,
+    ) -> Result<Value> {
         let hl = self.hl.read().unwrap_or_else(|e| e.into_inner()).clone();
-        body["context"] = json!({
-            "client": { "clientName": CLIENT_NAME, "clientVersion": CLIENT_VERSION, "hl": hl, "gl": self.gl },
-            "user": {}
-        });
+        body["context"] = client_context(client, &hl, &self.gl);
         let generation = self.generation();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let cookies = self.cookies();
         let mut req = self
             .http
             .post(format!("{ORIGIN}/youtubei/v1/{endpoint}?prettyPrint=false"))
-            .header("Origin", ORIGIN)
-            .header("X-Origin", ORIGIN)
-            .header("Referer", format!("{ORIGIN}/"))
-            .header("X-Goog-AuthUser", "0")
-            .header("X-Youtube-Client-Name", "67")
-            .header("X-Youtube-Client-Version", CLIENT_VERSION)
             .json(&body);
-        if let Some(cookies) = self.cookies() {
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            req = req.header("Cookie", cookies.header());
-            if let Some(auth) = cookies.authorization(now) {
-                req = req.header("Authorization", auth);
-            }
+        for (name, value) in request_headers(client, cookies.as_deref(), now) {
+            req = req.header(name, value);
         }
         let resp = match req.send().await {
             Ok(r) => {
@@ -260,7 +358,9 @@ impl InnerTube {
             })?;
         let answer: Value = serde_json::from_slice(&body)
             .map_err(|e| YtError::Parse(format!("{endpoint}: {e}")))?;
-        self.absorb_answer(generation, &set_cookies, &answer);
+        if client.signed_in {
+            self.absorb_answer(generation, &set_cookies, &answer);
+        }
         Ok(answer)
     }
 
@@ -412,5 +512,117 @@ mod tests {
         let guest = json!({"responseContext": {"serviceTrackingParams": [
             {"service": "GFEEDBACK", "params": [{"key": "logged_in", "value": "0"}]}]}});
         assert_eq!(logged_in(&guest), Some(false));
+    }
+
+    fn names(headers: &[(&'static str, String)]) -> Vec<&'static str> {
+        headers.iter().map(|(n, _)| *n).collect()
+    }
+
+    fn header<'a>(headers: &'a [(&'static str, String)], name: &str) -> Option<&'a str> {
+        headers
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| v.as_str())
+    }
+
+    #[test]
+    fn the_web_context_is_what_the_client_always_sent() {
+        assert_eq!(
+            client_context(&WEB_REMIX, "ru", "RU"),
+            json!({
+                "client": { "clientName": "WEB_REMIX", "clientVersion": CLIENT_VERSION, "hl": "ru", "gl": "RU" },
+                "user": {}
+            })
+        );
+    }
+
+    #[test]
+    fn the_android_context_names_the_app_and_the_device() {
+        let ctx = client_context(&ANDROID_MUSIC, "uk", "UA");
+        let client = &ctx["client"];
+        assert_eq!(client["clientName"], "ANDROID_MUSIC");
+        assert_eq!(client["clientVersion"], "7.27.52");
+        assert_eq!(client["hl"], "uk");
+        assert_eq!(client["gl"], "UA");
+        assert_eq!(client["androidSdkVersion"], 34);
+        assert_eq!(client["osName"], "Android");
+        assert_eq!(client["osVersion"], "14");
+        assert_eq!(ctx["user"], json!({}));
+    }
+
+    #[test]
+    fn web_headers_are_what_the_client_always_sent() {
+        let jar = Cookies::parse(JAR).unwrap();
+        let guest = request_headers(&WEB_REMIX, None, 1_700_000_000);
+        assert_eq!(
+            names(&guest),
+            [
+                "Origin",
+                "X-Origin",
+                "Referer",
+                "X-Goog-AuthUser",
+                "X-Youtube-Client-Name",
+                "X-Youtube-Client-Version"
+            ]
+        );
+        assert_eq!(header(&guest, "Origin"), Some(ORIGIN));
+        assert_eq!(header(&guest, "X-Origin"), Some(ORIGIN));
+        assert_eq!(
+            header(&guest, "Referer"),
+            Some("https://music.youtube.com/")
+        );
+        assert_eq!(header(&guest, "X-Goog-AuthUser"), Some("0"));
+        assert_eq!(header(&guest, "X-Youtube-Client-Name"), Some("67"));
+        assert_eq!(
+            header(&guest, "X-Youtube-Client-Version"),
+            Some(CLIENT_VERSION)
+        );
+        let signed = request_headers(&WEB_REMIX, Some(&jar), 1_700_000_000);
+        assert_eq!(
+            names(&signed)[..6],
+            names(&guest)[..],
+            "the cookies only add to the guest headers"
+        );
+        assert_eq!(header(&signed, "Cookie"), Some(jar.header().as_str()));
+        assert_eq!(
+            header(&signed, "Authorization"),
+            Some(jar.authorization(1_700_000_000).unwrap().as_str())
+        );
+        assert_eq!(names(&signed).len(), 8);
+    }
+
+    #[test]
+    fn the_android_client_never_carries_the_account() {
+        let jar = Cookies::parse(JAR).unwrap();
+        for cookies in [None, Some(&jar)] {
+            let headers = request_headers(&ANDROID_MUSIC, cookies, 1_700_000_000);
+            assert_eq!(
+                names(&headers),
+                [
+                    "User-Agent",
+                    "X-Youtube-Client-Name",
+                    "X-Youtube-Client-Version"
+                ],
+                "cookies {}",
+                cookies.is_some()
+            );
+            assert_eq!(header(&headers, "X-Youtube-Client-Name"), Some("21"));
+            assert_eq!(
+                header(&headers, "X-Youtube-Client-Version"),
+                Some("7.27.52")
+            );
+            assert!(
+                header(&headers, "User-Agent")
+                    .unwrap()
+                    .starts_with("com.google.android.apps.youtube.music/7.27.52 ")
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_web_client_is_signed_in() {
+        assert!(WEB_REMIX.signed_in);
+        assert!(!ANDROID_MUSIC.signed_in);
+        assert!(WEB_REMIX.user_agent.is_none());
     }
 }
