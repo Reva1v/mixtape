@@ -621,8 +621,8 @@ mod tests {
 
     #[test]
     fn only_the_web_client_is_signed_in() {
-        assert!(WEB_REMIX.signed_in);
-        assert!(!ANDROID_MUSIC.signed_in);
+        const { assert!(WEB_REMIX.signed_in) };
+        const { assert!(!ANDROID_MUSIC.signed_in) };
         assert!(WEB_REMIX.user_agent.is_none());
     }
 }

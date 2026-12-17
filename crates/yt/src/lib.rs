@@ -16,6 +16,7 @@ pub mod parse;
 pub mod playlist_edit;
 pub mod plays;
 pub mod radio;
+pub mod related;
 pub mod resolver;
 pub mod search;
 pub mod thumbs;
