@@ -70,30 +70,30 @@ L and P start from F's merged branch; they share no file (`session`: L owns `str
 
 ## Phase 3: Agent L — skip and toast (US1, US2)
 
-- [ ] T015 [US1] `crates/player/src/prefetch.rs`: `OpenError`, `From<String>`/`From<&str>`, new `Opened`; `window`
+- [X] T015 [US1] `crates/player/src/prefetch.rs`: `OpenError`, `From<String>`/`From<&str>`, new `Opened`; `window`
   helpers leave marked tracks out (`upcoming_remote` takes a `skip: impl Fn(&TrackId) -> bool`). Tests: marked ids
   excluded, order kept, has-audio still excluded
-- [ ] T016 [US1] `crates/player/src/player.rs`: `PlayerEvent::{Unplayable, Skipped}`, `Inner.skip_run`, open failure
+- [X] T016 [US1] `crates/player/src/player.rs`: `PlayerEvent::{Unplayable, Skipped}`, `Inner.skip_run`, open failure
   with `unplayable` → mark + run + advance (no `Error`, no `skips` count). Tests (fake provider, temp db): spec US1
   scenario 1 (one `Skipped`, no `Error`, mark stored); transient failure → today's `Error` path and stop after 3
-- [ ] T017 [US1] Advancing selection passes over marked tracks (plan D7): `start_current` loop, `next`, `prev`,
+- [X] T017 [US1] Advancing selection passes over marked tracks (plan D7): `start_current` loop, `next`, `prev`,
   end of track, gapless successor (`queue_ran_out`/`refresh_next`), autoplay. Tests: scenario 2 (no provider call for
   X); scenario 3 (five in a row → `Skipped { count: 5 }`); `prev` over a marked one; the marked successor is never
   `set_next` to the engine; repeat-all with all marked → one pass, `Idle`, the «nothing playable» toast; repeat-one
   marked → tried once (explicit restore) then stop; a marked track with a media file plays
-- [ ] T018 [US1] Explicit picks are tried (`play_tracks` start, `start_mix*` seed, `jump`, `restore_snapshot`). Tests:
+- [X] T018 [US1] Explicit picks are tried (`play_tracks` start, `start_mix*` seed, `jump`, `restore_snapshot`). Tests:
   scenario 4 both ways (plays → mark cleared + `Unplayable { None }`; refuses again → mark renewed, one toast, next
   plays)
-- [ ] T019 [US1] `Player::note_unplayable` (mark, event, successor re-lined) and `Started` of a streamed marked track →
+- [X] T019 [US1] `Player::note_unplayable` (mark, event, successor re-lined) and `Started` of a streamed marked track →
   `clear` + `Unplayable { None }`. Tests: note on the lined-up successor → the engine gets the one after; note on a
   track with a file → no event; flush of the run on `Started`, on stop and on a new `play_tracks`
-- [ ] T020 [US1] Preview (discovery) path: an unplayable preview failure marks too, behaviour otherwise unchanged.
+- [X] T020 [US1] Preview (discovery) path: an unplayable preview failure marks too, behaviour otherwise unchanged.
   Test: the existing preview tests pass; the mark is written
-- [ ] T021 [US2] `crates/session/src/streaming.rs`: `open` builds `OpenError` from `YtError`; prefetch's resolve errors
+- [X] T021 [US2] `crates/session/src/streaming.rs`: `open` builds `OpenError` from `YtError`; prefetch's resolve errors
   with `unplayable()` call `on_unplayable` (new constructor arg, wired to `Player::note_unplayable` where the player is
   built). Tests: the existing fake resolver answering `Unplayable` → `done(Err)` carries the kind; prefetch calls the
   hook once per id
-- [ ] T022 [US2] `crates/session/src/events.rs`: `Skipped` → info toast; `Unplayable` and the downloader hook →
+- [X] T022 [US2] `crates/session/src/events.rs`: `Skipped` → info toast; `Unplayable` and the downloader hook →
   `track:unplayable` (`UnplayableChanged { trackId, unplayable? }`, TS export). Tests: payload JSON shape; `Skipped`
   never goes through `toast_error`; L's gates: `cargo test -p mixtape-player -p mixtape-session`, clippy
 

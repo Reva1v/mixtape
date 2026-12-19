@@ -2,7 +2,7 @@
 //! the bridge from player events to the UI and to Windows media controls.
 
 use crate::state::Session;
-use mixtape_core::{Lang, Track, TrackId};
+use mixtape_core::{Lang, Track, TrackId, Unplayable};
 use mixtape_player::PlayerEvent;
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
@@ -35,6 +35,23 @@ fn plays_changed(db: &mixtape_library::Db, track_id: &TrackId) -> Option<PlaysCh
     let id = track_id.clone();
     let my_plays = db.read(move |c| mixtape_library::repo::play_count(c, &id)).ok()?;
     Some(PlaysChanged { track_id: track_id.clone(), my_plays })
+}
+
+/// `track:unplayable` — a track's mark was set (`unplayable` present) or cleared (absent). Lists patch the row in place.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct UnplayableChanged {
+    pub track_id: TrackId,
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unplayable: Option<Unplayable>,
+}
+
+/// Tells the interface that the mark of `track_id` changed (`None`: it is gone). One place for
+/// every writer of marks: the player, and the downloader when a file arrives.
+pub fn emit_unplayable_changed(app: &AppHandle, track_id: TrackId, unplayable: Option<Unplayable>) {
+    crate::host::emit(app, "track:unplayable", UnplayableChanged { track_id, unplayable });
 }
 
 #[derive(Clone, Serialize)]
@@ -155,6 +172,10 @@ pub fn on_player_event(app: &AppHandle, ev: PlayerEvent) {
                 toast_error(app, msg);
             }
         }
+        // Tracks the queue passed over because YouTube refuses them: a plain note, one per run
+        // (never an error toast).
+        PlayerEvent::Skipped { message, .. } => toast_info(app, message),
+        PlayerEvent::Unplayable { track_id, unplayable } => emit_unplayable_changed(app, track_id, unplayable),
         // The discovery game took it above (`discover:preview ended`).
         PlayerEvent::PreviewEnded { .. } => {}
         // The queue is about to end: fetch the mix that follows it (spec 013).
@@ -187,6 +208,22 @@ mod tests {
     fn plays_changed_serializes_as_the_interface_reads_it() {
         let ev = PlaysChanged { track_id: TrackId::new("abcdefghijk"), my_plays: 3 };
         assert_eq!(serde_json::to_string(&ev).unwrap(), r#"{"trackId":"abcdefghijk","myPlays":3}"#);
+    }
+
+    #[test]
+    fn unplayable_changed_serializes_as_the_interface_reads_it() {
+        use mixtape_core::UnplayableKind;
+        let set = UnplayableChanged {
+            track_id: TrackId::new("abcdefghijk"),
+            unplayable: Some(Unplayable { kind: UnplayableKind::Region, reason: "blocked".into() }),
+        };
+        assert_eq!(
+            serde_json::to_string(&set).unwrap(),
+            r#"{"trackId":"abcdefghijk","unplayable":{"kind":"region","reason":"blocked"}}"#
+        );
+        // Cleared: the key is absent, not null (the binding is `unplayable?:`).
+        let cleared = UnplayableChanged { track_id: TrackId::new("abcdefghijk"), unplayable: None };
+        assert_eq!(serde_json::to_string(&cleared).unwrap(), r#"{"trackId":"abcdefghijk"}"#);
     }
 
     #[test]

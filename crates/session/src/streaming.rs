@@ -14,10 +14,10 @@
 //! gain.
 
 use mixtape_audio::{SparseCacheFile, Source};
-use mixtape_core::{AppError, TrackId, tr, trf};
+use mixtape_core::{AppError, TrackId, Unplayable, tr, trf};
 use mixtape_library::{Db, audio_source, cache_lru, repo};
 use mixtape_player::prefetch::{CACHE_AHEAD, RESOLVE_LOW_WATER};
-use mixtape_player::{Opened, Player, StreamProvider};
+use mixtape_player::{OpenError, Opened, Player, StreamProvider};
 use mixtape_sync::audio_source::AudioMap;
 use mixtape_sync::fetch;
 use mixtape_sync::stream::StreamFill;
@@ -85,9 +85,22 @@ async fn refreshed_url(resolver: &dyn Resolve, id: &TrackId, itag: u32) -> Resul
     Ok(stream.url)
 }
 
-/// Resolves the whole window in one call, so a resolver that can batch does it once.
-async fn warm(resolver: &dyn Resolve, ids: &[TrackId]) {
-    let _ = resolver.resolve_batch(ids).await;
+/// What a failed resolve or open tells the player: the text for the toast, and, when YouTube
+/// refuses the track for good, the structured reason (never for a transient failure).
+fn open_error(e: mixtape_yt::YtError) -> OpenError {
+    let unplayable = e.unplayable().cloned();
+    OpenError { message: AppError::from(e).message, unplayable }
+}
+
+/// Resolves the whole window in one call, so a resolver that can batch does it once. Returns
+/// the tracks YouTube refuses for good, in window order.
+async fn warm(resolver: &dyn Resolve, ids: &[TrackId]) -> Vec<(TrackId, Unplayable)> {
+    resolver
+        .resolve_batch(ids)
+        .await
+        .into_iter()
+        .filter_map(|(id, res)| res.err().and_then(|e| e.unplayable().cloned()).map(|u| (id, u)))
+        .collect()
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -127,6 +140,14 @@ impl AppStreams {
 
     pub fn set_player(&self, player: &Arc<Player>) {
         let _ = self.player.set(Arc::downgrade(player));
+    }
+
+    /// Tells the player that YouTube refuses `id` for good, found while looking ahead: it marks
+    /// the track and lines up the next playable one.
+    fn report_unplayable(&self, id: &TrackId, u: Unplayable) {
+        if let Some(p) = self.player.get().and_then(Weak::upgrade) {
+            p.note_unplayable(id, u);
+        }
     }
 
     fn refresh_gain(&self, id: &TrackId) {
@@ -216,7 +237,7 @@ impl AppStreams {
     }
 
     /// The download for `id`, started on first use; concurrent callers share it.
-    async fn start(&self, id: &TrackId) -> Result<Arc<Active>, String> {
+    async fn start(&self, id: &TrackId) -> Result<Arc<Active>, OpenError> {
         let slot = lock(&self.active).entry(id.clone()).or_default().clone();
         let res = slot.get_or_try_init(|| self.begin(id)).await.cloned();
         if res.is_err() {
@@ -228,30 +249,28 @@ impl AppStreams {
         res
     }
 
-    async fn begin(&self, id: &TrackId) -> Result<Arc<Active>, String> {
+    async fn begin(&self, id: &TrackId) -> Result<Arc<Active>, OpenError> {
         // The id becomes a file name under `cache/`: never let a stray one escape it.
         if !id.is_safe() {
-            return Err(format!("invalid track id {:?}", id.as_str()));
+            return Err(format!("invalid track id {:?}", id.as_str()).into());
         }
         let source = self.audio.source(id);
         if !source.is_safe() {
-            return Err(format!("invalid track id {:?}", source.as_str()));
+            return Err(format!("invalid track id {:?}", source.as_str()).into());
         }
-        let reason = |e: mixtape_yt::YtError| AppError::from(e).message;
-        let mut stream = self.resolver.resolve_one(id).await.map_err(reason)?;
+        let mut stream = self.resolver.resolve_one(id).await.map_err(open_error)?;
         let len = match fetch::exact_len(&self.http, &stream.url).await {
             Ok(n) => n,
             Err(fetch::FetchError::Expired) => {
                 self.resolver.invalidate(id);
-                stream = self.resolver.resolve_one(id).await.map_err(reason)?;
+                stream = self.resolver.resolve_one(id).await.map_err(open_error)?;
                 fetch::exact_len(&self.http, &stream.url).await.map_err(|e| e.to_string())?
             }
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(e.to_string().into()),
         };
-        let file = SparseCacheFile::create(self.part_path(id, &source, stream.container), len)
-            .map_err(|e| {
-                trf!("Couldn't create the cache file: {e}", "Не вдалося створити файл кешу: {e}", "Не удалось создать файл кэша: {e}")
-            })?;
+        let file = SparseCacheFile::create(self.part_path(id, &source, stream.container), len).map_err(|e| {
+            trf!("Couldn't create the cache file: {e}", "Не вдалося створити файл кешу: {e}", "Не удалось создать файл кэша: {e}")
+        })?;
         let me = self.me.clone();
         let id2 = id.clone();
         let fill = StreamFill::start(self.http.clone(), stream.url.clone(), file.clone(), move || {
@@ -411,7 +430,7 @@ impl StreamProvider for AppStreams {
                     });
                     done(Ok(Source::stream(id.as_str(), a.file.clone(), a.container.as_str(), 0.0)));
                 }
-                Err(message) => done(Err(message)),
+                Err(e) => done(Err(e)),
             }
         });
     }
@@ -437,15 +456,29 @@ impl StreamProvider for AppStreams {
         let (s2, loudness) = (s.clone(), upcoming.to_vec());
         self.rt.spawn(async move { s2.fetch_loudness(loudness).await });
         self.rt.spawn(async move {
+            // Each refused track is reported once per look-ahead, however it came to light.
+            let mut reported: HashSet<TrackId> = HashSet::new();
             if !to_resolve.is_empty() {
-                warm(s.resolver.as_ref(), &to_resolve).await;
+                for (id, u) in warm(s.resolver.as_ref(), &to_resolve).await {
+                    if reported.insert(id.clone()) {
+                        s.report_unplayable(&id, u);
+                    }
+                }
             }
             for id in cache {
+                if reported.contains(&id) {
+                    continue;
+                }
                 if !s.wait_turn(&id, generation, true).await {
                     return;
                 }
                 if let Err(e) = s.start(&id).await {
-                    tracing::debug!(%id, error = %e, "prefetch failed");
+                    tracing::debug!(%id, error = %e.message, "prefetch failed");
+                    if let Some(u) = e.unplayable
+                        && reported.insert(id.clone())
+                    {
+                        s.report_unplayable(&id, u);
+                    }
                 }
             }
         });
@@ -455,6 +488,7 @@ impl StreamProvider for AppStreams {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mixtape_core::UnplayableKind;
     use mixtape_yt::YtError;
     use mixtape_yt::resolver::{BatchFuture, ResolveFuture, ResolvedStream};
 
@@ -527,8 +561,64 @@ mod tests {
     async fn the_window_is_one_batch_call() {
         let f = Fake::default();
         let ids = [id("aaaaaaaaaaa"), id("bbbbbbbbbbb"), id("ccccccccccc")];
-        warm(&f, &ids).await;
+        assert!(warm(&f, &ids).await.is_empty());
         assert_eq!(*lock(&f.batches), [ids.to_vec()]);
         assert!(lock(&f.ones).is_empty());
+    }
+
+    fn refusal(kind: UnplayableKind) -> Unplayable {
+        Unplayable { kind, reason: "because".into() }
+    }
+
+    /// A resolver whose batch refuses some tracks for good and fails others for a moment.
+    struct Mixed;
+
+    impl Resolve for Mixed {
+        fn resolve_one<'a>(&'a self, _id: &'a TrackId) -> ResolveFuture<'a> {
+            Box::pin(async { Err(YtError::Unplayable(refusal(UnplayableKind::Private))) })
+        }
+
+        fn invalidate(&self, _id: &TrackId) {}
+
+        fn resolve_batch<'a>(&'a self, ids: &'a [TrackId]) -> BatchFuture<'a> {
+            Box::pin(async move {
+                ids.iter()
+                    .map(|i| {
+                        let res = match i.as_str() {
+                            "aaaaaaaaaaa" => Err(YtError::Unplayable(refusal(UnplayableKind::Copyright))),
+                            "bbbbbbbbbbb" => Err(YtError::Unavailable("offline".into())),
+                            _ => Ok(stream("u", 251)),
+                        };
+                        (i.clone(), res)
+                    })
+                    .collect()
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn the_window_reports_each_refused_track_and_only_those() {
+        let ids = [id("aaaaaaaaaaa"), id("bbbbbbbbbbb"), id("ccccccccccc")];
+        let refused = warm(&Mixed, &ids).await;
+        assert_eq!(refused, [(id("aaaaaaaaaaa"), refusal(UnplayableKind::Copyright))], "a transient failure is not a refusal");
+    }
+
+    #[test]
+    fn a_refusal_becomes_a_structured_open_error_and_other_failures_do_not() {
+        let e = open_error(YtError::Unplayable(refusal(UnplayableKind::Region)));
+        assert_eq!(e.unplayable, Some(refusal(UnplayableKind::Region)));
+        assert!(!e.message.is_empty());
+        for transient in [YtError::Unavailable("gone".into()), YtError::Tool("yt-dlp exited".into())] {
+            let e = open_error(transient);
+            assert_eq!(e.unplayable, None);
+            assert!(!e.message.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refusal_from_the_resolver_reaches_open_as_the_kind() {
+        // The path `begin` takes: resolve_one's error through `open_error`.
+        let res = Mixed.resolve_one(&id("ddddddddddd")).await.map_err(open_error);
+        assert_eq!(res.unwrap_err().unplayable.map(|u| u.kind), Some(UnplayableKind::Private));
     }
 }

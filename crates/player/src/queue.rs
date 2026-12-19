@@ -57,6 +57,16 @@ pub struct QueueItem {
     pub origin: Origin,
 }
 
+/// A step the queue takes over items that cannot play: where it lands and what it passed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pass {
+    /// The item that plays next.
+    pub uid: u64,
+    pub track_id: TrackId,
+    /// The items passed over to reach it, in the order met. Never the current item.
+    pub skipped: Vec<TrackId>,
+}
+
 /// A queue without its local identity: ids instead of uids, positions instead of uid lists.
 /// This is what travels to the other device ([`Queue::to_parts`] / [`Queue::from_parts`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -312,6 +322,51 @@ impl Queue {
         self.jump(uid)
     }
 
+    /// [`Queue::peek_next`] that passes over items `skip` names (tracks YouTube refuses). One
+    /// pass over the queue at most: with repeat on it wraps and meets the current item last, and
+    /// when nothing in it can play the answer is `None` (the queue ends; no endless loop).
+    /// «Repeat one» on an automatic move replays the current item unless `skip` names it.
+    pub fn next_where(&self, auto: bool, skip: impl Fn(&TrackId) -> bool) -> Option<Pass> {
+        let c = self.current?;
+        let n = self.items.len();
+        if auto && self.repeat == Repeat::One {
+            let cur = self.items.get(c)?;
+            if !skip(&cur.track_id) {
+                return Some(Pass { uid: cur.uid, track_id: cur.track_id.clone(), skipped: Vec::new() });
+            }
+        }
+        let wrap = if self.repeat == Repeat::Off { 0..0 } else { 0..(c + 1).min(n) };
+        self.first_playable((c + 1..n).chain(wrap), c, skip)
+    }
+
+    /// [`Queue::back`] that passes over items `skip` names; wraps to the end only with repeat on.
+    /// `None` when nothing before the current item can play (the player stays where it is).
+    pub fn back_where(&self, skip: impl Fn(&TrackId) -> bool) -> Option<Pass> {
+        let c = self.current?;
+        let n = self.items.len();
+        let wrap = if self.repeat == Repeat::Off { 0..0 } else { c..n };
+        self.first_playable((0..c.min(n)).rev().chain(wrap.rev()), c, skip)
+    }
+
+    fn first_playable(
+        &self,
+        order: impl Iterator<Item = usize>,
+        current: usize,
+        skip: impl Fn(&TrackId) -> bool,
+    ) -> Option<Pass> {
+        let mut skipped = Vec::new();
+        for i in order {
+            let item = self.items.get(i)?;
+            if !skip(&item.track_id) {
+                return Some(Pass { uid: item.uid, track_id: item.track_id.clone(), skipped });
+            }
+            if i != current {
+                skipped.push(item.track_id.clone());
+            }
+        }
+        None
+    }
+
     /// Previous item; wraps to the end only with repeat on.
     pub fn back(&mut self) -> Option<&QueueItem> {
         let c = self.current?;
@@ -422,6 +477,97 @@ mod tests {
         assert_eq!(q.advance(false).unwrap().track_id.as_str(), "b");
         assert_eq!(q.back().unwrap().track_id.as_str(), "a");
         assert_eq!(q.back().unwrap().track_id.as_str(), "c"); // wraps with repeat on
+    }
+
+    fn blocked<'a>(names: &'a [&'a str]) -> impl Fn(&TrackId) -> bool + 'a {
+        move |t| names.contains(&t.as_str())
+    }
+
+    fn skipped(p: &Pass) -> Vec<&str> {
+        p.skipped.iter().map(|t| t.as_str()).collect()
+    }
+
+    #[test]
+    fn next_where_without_marks_is_peek_next() {
+        for repeat in [Repeat::Off, Repeat::All, Repeat::One] {
+            for start in 0..3 {
+                for auto in [true, false] {
+                    let mut q = Queue::new();
+                    q.set(ids(&["a", "b", "c"]), start, QueueContext::Library);
+                    q.set_repeat(repeat);
+                    let p = q.next_where(auto, |_| false);
+                    assert_eq!(p.as_ref().map(|p| p.uid), q.peek_next(auto).map(|i| i.uid), "{repeat:?} {start} {auto}");
+                    assert!(p.is_none_or(|p| p.skipped.is_empty()));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn next_where_passes_over_marked_items_in_order() {
+        let mut q = Queue::new();
+        q.set(ids(&["a", "x", "y", "b", "z"]), 0, QueueContext::Library);
+        let p = q.next_where(true, blocked(&["x", "y", "z"])).unwrap();
+        assert_eq!((p.track_id.as_str(), skipped(&p)), ("b", vec!["x", "y"]));
+        assert_eq!(q.jump(p.uid).unwrap().track_id.as_str(), "b");
+        // Only marked items remain ahead and repeat is off: the queue ends.
+        assert_eq!(q.next_where(true, blocked(&["z"])), None);
+    }
+
+    #[test]
+    fn next_where_makes_one_pass_with_repeat_all() {
+        let mut q = Queue::new();
+        q.set(ids(&["a", "b", "c"]), 1, QueueContext::Library);
+        q.set_repeat(Repeat::All);
+        // Wraps around to the first playable one, current item excluded from what was passed.
+        let p = q.next_where(true, blocked(&["c", "a"])).unwrap();
+        assert_eq!((p.track_id.as_str(), skipped(&p)), ("b", vec!["c", "a"]));
+        // Everything marked, the current item included: one pass, then nothing.
+        assert_eq!(q.next_where(true, |_| true), None);
+        assert_eq!(q.next_where(false, |_| true), None);
+        // A single marked item with repeat all: nothing to move to.
+        let mut one = Queue::new();
+        one.set(ids(&["a"]), 0, QueueContext::Library);
+        one.set_repeat(Repeat::All);
+        assert_eq!(one.next_where(true, |_| true), None);
+        assert_eq!(one.next_where(true, |_| false).unwrap().track_id.as_str(), "a");
+    }
+
+    #[test]
+    fn next_where_repeat_one_replays_unless_marked() {
+        let mut q = Queue::new();
+        q.set(ids(&["a", "b", "c"]), 0, QueueContext::Library);
+        q.set_repeat(Repeat::One);
+        assert_eq!(q.next_where(true, blocked(&["b"])).unwrap().track_id.as_str(), "a");
+        // A manual move ignores repeat-one but still passes marked items.
+        assert_eq!(q.next_where(false, blocked(&["b"])).unwrap().track_id.as_str(), "c");
+        // The current item is marked: move on to the next playable one, nothing else playable: none.
+        assert_eq!(q.next_where(true, blocked(&["a"])).unwrap().track_id.as_str(), "b");
+        assert_eq!(q.next_where(true, |_| true), None);
+    }
+
+    #[test]
+    fn back_where_passes_over_marked_items_and_wraps_only_with_repeat() {
+        let mut q = Queue::new();
+        q.set(ids(&["a", "x", "y", "b"]), 3, QueueContext::Library);
+        let p = q.back_where(blocked(&["x", "y"])).unwrap();
+        assert_eq!((p.track_id.as_str(), skipped(&p)), ("a", vec!["y", "x"]));
+        // Nothing playable before the current item and repeat off: stays.
+        assert_eq!(q.back_where(blocked(&["a", "x", "y"])), None);
+        let mut start = Queue::new();
+        start.set(ids(&["a", "b", "c"]), 0, QueueContext::Library);
+        assert_eq!(start.back_where(|_| false), None);
+        start.set_repeat(Repeat::All);
+        let p = start.back_where(blocked(&["c"])).unwrap();
+        assert_eq!((p.track_id.as_str(), skipped(&p)), ("b", vec!["c"]));
+        assert_eq!(start.back_where(|_| true), None);
+    }
+
+    #[test]
+    fn next_where_on_an_empty_queue_or_without_a_current_item_is_none() {
+        let q = Queue::new();
+        assert_eq!(q.next_where(true, |_| false), None);
+        assert_eq!(q.back_where(|_| false), None);
     }
 
     #[test]

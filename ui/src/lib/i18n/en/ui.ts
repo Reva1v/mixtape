@@ -103,10 +103,10 @@ export const ui = {
     copyright: "Removed by the copyright holder",
     removed: "Video removed",
     private: "Private video",
-    region: "Not available in your region",
+    region: "Not available in your country",
     age: "Age-restricted",
-    membersOnly: "Members only",
-    premium: "Premium only",
+    membersOnly: "Channel members only",
+    premium: "YouTube Premium only",
   },
   queuePanel: {
     streaming: "Streaming",
