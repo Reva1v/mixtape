@@ -99,27 +99,27 @@ L and P start from F's merged branch; they share no file (`session`: L owns `str
 
 ## Phase 4: Agent P — file from the PC (US3)
 
-- [ ] T023 [US3] `crates/sync/src/peer/wire.rs`: `REV = 4`, `Fetch`, `FileHead`, `FileChunk`, `FileEnd`, `NoFile`
+- [X] T023 [US3] `crates/sync/src/peer/wire.rs`: `REV = 4`, `Fetch`, `FileHead`, `FileChunk`, `FileEnd`, `NoFile`
   (plan). Tests: serde round-trip of each; a rev-3 peer sees them as `Unknown`; `Session.rev()` 4 only when both say 4
-- [ ] T024 [US3] `crates/sync/src/peer/fetch.rs` `servable_file` (D9). Tests (temp root): `library/x.webm` ok;
+- [X] T024 [US3] `crates/sync/src/peer/fetch.rs` `servable_file` (D9). Tests (temp root): `library/x.webm` ok;
   `cache/x.m4a` ok; absolute path; `library/../mixtape.db`; `other/x.webm`; a directory; missing file; state `remote`
   and `broken`; size over `MAX_FETCH_BYTES` (sparse file or a lowered limit in a test helper); symlink escaping the root
   (`#[cfg(unix)]`); non-safe track id
-- [ ] T025 [US3] `send_file` and `serve_rev` → `Served::Fetch`; `Fetch` below rev 4 → protocol error. Tests over
+- [X] T025 [US3] `send_file` and `serve_rev` → `Served::Fetch`; `Fetch` below rev 4 → protocol error. Tests over
   `duplex`: head, chunks (≤ 1 MiB), end with the right SHA-256; `None` → `NoFile { NotHere }`
-- [ ] T026 [US3] `fetch_into_library` (client): rev check, part file, size + SHA-256, rename, `put_media_file`
+- [X] T026 [US3] `fetch_into_library` (client): rev check, part file, size + SHA-256, rename, `put_media_file`
   (`Library`, `downloaded`, loudness, `source_id`), mark cleared; `library_name` in `downloader.rs` made `pub(crate)`.
   Tests against `serve`: spec US3 scenarios 1–5 — identical bytes, row, loudness, mark gone; `NoFile` → nothing; corrupt
   chunk / wrong hash / short stream / dropped connection → no file, no part, no row; rev-3 server → `Outdated`;
   unpaired device refused before `Fetch` is read; empty file; 1 MiB and 1 MiB + 1 bytes; an existing cached copy is
   replaced (old path deleted as `store_download` does)
-- [ ] T027 [US1] `crates/sync/src/downloader.rs`: `Unplayable` resolve error → `unplayable::mark`, `Hooks::unplayable`
+- [X] T027 [US1] `crates/sync/src/downloader.rs`: `Unplayable` resolve error → `unplayable::mark`, `Hooks::unplayable`
   (default no-op), job failed with the kind's label, no requeue. Tests: fake resolver `Unplayable` → job failed, mark
   stored, hook called once; `RateLimited` → requeued as today, no mark
-- [ ] T028 [US3] `crates/session/src/commands/peer.rs`: `Served::Fetch` → task under `FETCH_TIMEOUT` (5 min) with
+- [X] T028 [US3] `crates/session/src/commands/peer.rs`: `Served::Fetch` → task under `FETCH_TIMEOUT` (5 min) with
   `Semaphore(2)`; busy → `NoFile { Busy }`; info log. Test: the busy decision as a pure fn; a served fetch over
   `duplex` in a session test if the existing harness allows, else covered by T026
-- [ ] T029 [US3] P's gates: `cargo test -p mixtape-sync -p mixtape-session`, clippy for both
+- [X] T029 [US3] P's gates: `cargo test -p mixtape-sync -p mixtape-session`, clippy for both
 
 ## Phase 5: Agent U — PC interface (US2), parallel with F
 
