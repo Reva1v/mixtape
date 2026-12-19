@@ -18,6 +18,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use hkdf::Hkdf;
+use mixtape_core::TrackId;
 use mixtape_library::discover_store::PeerVerdict;
 use mixtape_library::peer_store::{Cursors, PeerEvent};
 use mixtape_library::recent::Snapshot;
@@ -33,8 +34,9 @@ pub const VERSION: u32 = 1;
 /// when both sides announce it ([`Session::rev`] is the lower of the two):
 /// 1 = the `Recent` snapshot (recent searches) after the plays;
 /// 2 = the live connection and transfers of the playing queue (`Watch` and what follows);
-/// 3 = discovery verdicts (`Verdicts`) after `Recent` (specs/012-discovery-game, plan D6).
-pub const REV: u32 = 3;
+/// 3 = discovery verdicts (`Verdicts`) after `Recent` (specs/012-discovery-game, plan D6);
+/// 4 = a track's audio file from the PC (`Fetch` and the answer, specs/017-unplayable-tracks, plan D8).
+pub const REV: u32 = 4;
 /// The largest frame accepted: a batch of 1 000 events is ~300 KB.
 pub const MAX_FRAME: usize = 8 << 20;
 const INFO: &[u8] = b"mixtape-peer-1";
@@ -135,10 +137,45 @@ pub enum Msg {
     Transfer { id: u64, state: PlayState },
     /// Revision 2: the answer to `Transfer` with the same `id`.
     TransferDone { id: u64, result: TransferResult },
+    /// Revision 4, client → server, first frame instead of `Cursors`: give me this track's audio
+    /// file. The client names only the track; the server finds the file itself (`super::fetch`).
+    Fetch { track: TrackId },
+    /// Revision 4, server → client: the file follows as `FileChunk`s (together exactly `size`
+    /// bytes) and a closing `FileEnd`. `lufs`/`true_peak` are the sender's measured loudness,
+    /// `source_id` the video the file was taken from when it is not the track itself.
+    #[serde(rename_all = "camelCase")]
+    FileHead {
+        container: String,
+        size: u64,
+        #[serde(default)]
+        lufs: Option<f64>,
+        #[serde(default)]
+        true_peak: Option<f64>,
+        #[serde(default)]
+        source_id: Option<String>,
+    },
+    /// Revision 4, server → client: the next piece of the file, base64url, at most
+    /// [`super::fetch::FETCH_CHUNK`] raw bytes.
+    FileChunk { data: String },
+    /// Revision 4, server → client: the file is complete; the SHA-256 of all its bytes, hex.
+    FileEnd { sha256: String },
+    /// Revision 4, server → client: the answer to `Fetch` when there is no file to send.
+    NoFile { why: NoFile },
     /// A message this build doesn't know (a later revision's). A live connection ignores it;
     /// where a specific answer is expected it is a protocol error like any other wrong frame.
     #[serde(other)]
     Unknown,
+}
+
+/// Why the PC sends no file for a `Fetch`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NoFile {
+    /// The PC has no servable file for the track (not downloaded, missing, refused by a check).
+    /// One answer for all of them: the PC logs which, the phone learns nothing about its disk.
+    NotHere,
+    /// Two files are being sent already; try again later.
+    Busy,
 }
 
 /// An encrypted connection after the handshake.
@@ -691,6 +728,83 @@ mod tests {
         }
         let json = serde_json::to_string(&Msg::Verdicts { rows: Vec::new(), upto: 1 }).unwrap();
         assert_eq!(serde_json::from_str::<Rev2Msg>(&json).unwrap(), Rev2Msg::Unknown);
+    }
+
+    // ---------- revision 4 messages ----------
+
+    fn fetch_messages() -> Vec<Msg> {
+        vec![
+            Msg::Fetch { track: TrackId::from("baAsUR851Eg") },
+            Msg::FileHead { container: "webm".into(), size: u64::MAX, lufs: Some(-13.370000000000001), true_peak: Some(-0.8123456789), source_id: Some("audioBBBBBB".into()) },
+            Msg::FileHead { container: "m4a".into(), size: 1, lufs: None, true_peak: None, source_id: None },
+            Msg::FileChunk { data: "AAEC_w".into() },
+            Msg::FileEnd { sha256: "ab".repeat(32) },
+            Msg::NoFile { why: NoFile::NotHere },
+            Msg::NoFile { why: NoFile::Busy },
+        ]
+    }
+
+    #[test]
+    fn the_fetch_messages_roundtrip_with_the_contract_tags_and_fields() {
+        for m in fetch_messages() {
+            let json = serde_json::to_string(&m).unwrap();
+            assert_eq!(serde_json::from_str::<Msg>(&json).unwrap(), m, "{json}");
+        }
+        let tags: Vec<String> = fetch_messages().iter().map(|m| serde_json::to_value(m).unwrap()["t"].as_str().unwrap().to_owned()).collect();
+        assert_eq!(tags, ["fetch", "fileHead", "fileHead", "fileChunk", "fileEnd", "noFile", "noFile"]);
+        let v = serde_json::to_value(&fetch_messages()[1]).unwrap();
+        assert_eq!((v["container"].as_str(), v["size"].as_u64()), (Some("webm"), Some(u64::MAX)));
+        assert_eq!((v["lufs"].as_f64(), v["truePeak"].as_f64(), v["sourceId"].as_str()), (Some(-13.370000000000001), Some(-0.8123456789), Some("audioBBBBBB")));
+        assert_eq!(serde_json::to_value(&fetch_messages()[5]).unwrap()["why"], "notHere");
+        assert_eq!(serde_json::to_value(&fetch_messages()[6]).unwrap()["why"], "busy");
+        // The optional fields may be left out.
+        assert_eq!(
+            serde_json::from_str::<Msg>(r#"{"t":"fileHead","container":"webm","size":5}"#).unwrap(),
+            Msg::FileHead { container: "webm".into(), size: 5, lufs: None, true_peak: None, source_id: None }
+        );
+    }
+
+    #[test]
+    fn a_fetch_with_an_unsafe_track_id_does_not_parse() {
+        for id in ["../x", "library/x", "", "a b", "x\\y"] {
+            let json = serde_json::json!({ "t": "fetch", "track": id }).to_string();
+            assert!(serde_json::from_str::<Msg>(&json).is_err(), "{json}");
+        }
+    }
+
+    #[test]
+    fn a_revision_3_build_reads_the_fetch_messages_as_unknown() {
+        // The `Msg` of a revision 3 build ends in `#[serde(other)]`: a stray fetch frame is
+        // `Unknown` there, which is why `Fetch` is only ever sent to a peer that announced 4.
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "t", rename_all = "camelCase")]
+        enum Rev3Msg {
+            Ack,
+            Verdicts { upto: i64 },
+            #[serde(other)]
+            Unknown,
+        }
+        for m in fetch_messages() {
+            let json = serde_json::to_string(&m).unwrap();
+            assert_eq!(serde_json::from_str::<Rev3Msg>(&json).unwrap(), Rev3Msg::Unknown, "{json}");
+        }
+    }
+
+    #[tokio::test]
+    async fn revision_4_is_used_only_when_both_sides_announce_it() {
+        assert_eq!(REV, 4);
+        for (client_rev, server_rev, want) in [(4, 4, 4), (4, 3, 3), (3, 4, 3), (5, 4, 4), (4, 5, 4), (0, 4, 0)] {
+            let (a, b) = tokio::io::duplex(1 << 16);
+            let psk = [4u8; 32];
+            let server = async move {
+                let mut b = b;
+                let h = read_hello(&mut b).await?;
+                Session::server_rev(b, &h, "pc", &psk, server_rev).await.map(|s| s.rev())
+            };
+            let client = async move { Session::client_rev(a, "phone", &psk, false, client_rev).await.map(|s| s.rev()) };
+            let (s, c) = tokio::join!(server, client);
+            assert_eq!((s.unwrap(), c.unwrap()), (want, want), "{client_rev}/{server_rev}");
+        }
     }
 
     /// The `Msg` enum of a revision 1 build, as it was.

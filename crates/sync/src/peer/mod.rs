@@ -9,14 +9,16 @@
 pub mod carry;
 pub mod code;
 pub mod exchange;
+pub mod fetch;
 pub mod mdns;
 pub mod wire;
 
 pub use carry::{End, Hint, Host, Newest, Out, PlayState, Refuse, Remembered, Status, TransferFailure, TransferResult, drive};
 pub use code::PairCode;
+pub use fetch::{FETCH_CHUNK, FetchFailure, FetchRequest, Fetched, MAX_FETCH_BYTES, ServedFile, fetch_into_library, send_file, servable_file};
 pub use exchange::{Live, Report, Served, exchange, pair, serve, serve_with, unpair, watch};
 pub use mixtape_library::peer_store::Pairing;
-pub use wire::{Refusal, Session};
+pub use wire::{NoFile, Refusal, Session};
 
 use mixtape_core::{AppError, ErrorKind, tr, trf};
 

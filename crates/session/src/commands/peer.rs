@@ -105,6 +105,8 @@ const BIND_RETRY: std::time::Duration = std::time::Duration::from_secs(10);
 #[derive(Default)]
 pub struct PeerState {
     inner: Mutex<Inner>,
+    /// The room for the phone's file fetches (two at a time).
+    fetches: super::peer_fetch::FetchGate,
 }
 
 impl PeerState {
@@ -295,6 +297,17 @@ async fn answer(st: Arc<Session>, stream: tokio::net::TcpStream, from: SocketAdd
         Ok(Served::Unpaired) => {
             tracing::info!(%from, "phone unpaired");
             super::carry::on_unpaired(&*st);
+        }
+        // A file fetch runs on its own task under its own limits (`FETCH_TIMEOUT`, two at a
+        // time); `SERVE_TIMEOUT` ended with `serve`.
+        Ok(Served::Fetch(req)) => {
+            let (track, peer) = (req.track.to_string(), req.peer_name.clone());
+            tauri::async_runtime::spawn(async move {
+                let gate = st.peer.fetches.clone();
+                let end = super::peer_fetch::run_fetch(&gate, req, &st.db, &st.paths.root, super::peer_fetch::FETCH_TIMEOUT).await;
+                super::peer_fetch::log_end(&end, &track, &peer, from);
+            });
+            return;
         }
         // A live link has no time limit (`SERVE_TIMEOUT` ended with `serve`): it runs on its
         // own task until it closes.

@@ -5,10 +5,10 @@
 use crate::audio_source::InlineCheck;
 use crate::disk;
 use crate::fetch::{self, Cancel, FetchError};
-use mixtape_core::{TrackId, trf};
+use mixtape_core::{TrackId, Unplayable, trf};
 use mixtape_library::cache_lru::Promote;
 use mixtape_library::repo::{self, FileLocation, MediaFile};
-use mixtape_library::{Db, audio_source, jobs, removal};
+use mixtape_library::{Db, audio_source, jobs, removal, unplayable};
 use mixtape_yt::YtError;
 use mixtape_yt::limits::{Outcome, Pacer};
 use mixtape_yt::resolver::{BATCH_SIZE, Resolve, ResolvedStream};
@@ -94,6 +94,9 @@ pub trait Hooks: Send + Sync + 'static {
     fn auth_expired(&self);
     /// Less than `disk::MIN_FREE` left; downloads are paused.
     fn low_space(&self);
+    /// YouTube refuses `track` for good: its mark was just stored and its job failed (no retry).
+    /// The app tells the lists to grey it. Default: nothing.
+    fn unplayable(&self, _track: &TrackId, _why: &Unplayable) {}
 }
 
 #[derive(Clone)]
@@ -439,6 +442,7 @@ async fn download(inner: &Arc<Inner>, job: i64, id: TrackId) -> Outcome {
             inner.pause();
             return Outcome::OtherError;
         }
+        Err(YtError::Unplayable(u)) => return refused(inner, job, &id, u).await,
         Err(e) => {
             fail(e.to_string()).await;
             return Outcome::OtherError;
@@ -463,6 +467,7 @@ async fn download(inner: &Arc<Inner>, job: i64, id: TrackId) -> Outcome {
                 inner.resolver.invalidate(&id);
                 match inner.resolver.resolve_one(&id).await {
                     Ok(s) => stream = s,
+                    Err(YtError::Unplayable(u)) => return refused(inner, job, &id, u).await,
                     Err(e) => {
                         fail(e.to_string()).await;
                         return Outcome::OtherError;
@@ -546,6 +551,20 @@ async fn download(inner: &Arc<Inner>, job: i64, id: TrackId) -> Outcome {
     }
 }
 
+/// A permanent refusal from YouTube: the track is marked (lists grey it, the hook tells the app),
+/// the job fails with the kind's short label and is not requeued, and the pacer sees no
+/// failure of its own (YouTube answered, it just said no).
+async fn refused(inner: &Arc<Inner>, job: i64, id: &TrackId, u: Unplayable) -> Outcome {
+    let (track, mark) = (id.clone(), u.clone());
+    let written = inner.db_write(move |t| unplayable::mark(t, &track, &mark, repo::now_ms())).await;
+    if matches!(written, Ok(true)) {
+        inner.hooks.unplayable(id, &u);
+    }
+    let label = u.kind.label();
+    let _ = inner.db_write(move |t| jobs::mark_failed(t, job, label)).await;
+    Outcome::Ok
+}
+
 /// How the commit of a finished download ended.
 enum Saved {
     /// Recorded; the path of the file it replaces, to delete.
@@ -556,7 +575,7 @@ enum Saved {
 
 /// `library/{id}.{ext}`, or `library/{id}~{source}.{ext}` when the file is the audio version of
 /// a clip, so a file of one version never overwrites the other's.
-fn library_name(id: &TrackId, source: &TrackId, ext: &str) -> String {
+pub(crate) fn library_name(id: &TrackId, source: &TrackId, ext: &str) -> String {
     if source == id {
         format!("library/{id}.{ext}")
     } else {
@@ -578,7 +597,7 @@ async fn drop_job(inner: &Arc<Inner>, job: i64) {
 /// Records a finished download. Returns the path of the file it replaces (a cached copy
 /// streamed meanwhile, or an older download in another container), for the caller to
 /// delete once the row is committed.
-fn store_download(t: &rusqlite::Connection, media: &MediaFile) -> mixtape_library::Result<Option<String>> {
+pub(crate) fn store_download(t: &rusqlite::Connection, media: &MediaFile) -> mixtape_library::Result<Option<String>> {
     let old = repo::media_file(t, &media.track_id)?.map(|o| o.path).filter(|p| *p != media.path);
     repo::put_media_file(t, media)?;
     Ok(old)
@@ -749,3 +768,7 @@ mod tests {
 #[cfg(test)]
 #[path = "downloader_audio_tests.rs"]
 mod audio_tests;
+
+#[cfg(test)]
+#[path = "downloader_unplayable_tests.rs"]
+mod unplayable_tests;
