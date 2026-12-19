@@ -96,6 +96,16 @@ export const ui: typeof en = {
     discography: "Собираю дискографию — треки появятся в загрузках",
     adding: "Добавляю в загрузки…",
   },
+  /** Why a track will not play (spec 017): the grey label on rows and in the players. */
+  unplayable: {
+    copyright: "Удалено правообладателем",
+    removed: "Видео удалено",
+    private: "Приватное видео",
+    region: "Недоступно в вашем регионе",
+    age: "Возрастное ограничение",
+    membersOnly: "Только для участников",
+    premium: "Только для Premium",
+  },
   queuePanel: {
     streaming: "Играет из сети",
     cached: "В кэше",

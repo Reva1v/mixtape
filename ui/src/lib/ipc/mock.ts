@@ -227,6 +227,12 @@ const SONGS = [
 /** YouTube's play counts the demo tracks cycle through, from a few hundred to 1.9 billion; `undefined` = unknown. */
 const YT_PLAYS = [312, 4_870, 45_000, undefined, 128_400, 1_234_567, 12_000_000, 207_000_000, 1_900_000_000];
 
+/** Demo tracks YouTube will not play (spec 017): album 1 track 3 (region), album 4 track 2 (copyright, also in the queue). */
+const UNPLAYABLE: Record<string, NonNullable<Track["unplayable"]>> = {
+  "1:3": { kind: "region", reason: "This video is not available in your country" },
+  "4:2": { kind: "copyright", reason: "This video is no longer available due to a copyright claim by a third party" },
+};
+
 /** Track `n` of album `al`. */
 function track(al: number, n: number): Track {
   const album = albums[al];
@@ -244,6 +250,8 @@ function track(al: number, n: number): Track {
     ...(ytPlays === undefined ? {} : { ytPlays }),
     // Every fourth track was never played here; the others 3 to 40 times.
     myPlays: (al * 5 + n * 3) % 4 === 0 ? 0 : 3 + ((al * 11 + n * 7) % 38),
+    // A marked track has no file here, so it is never downloaded.
+    ...(UNPLAYABLE[`${al}:${n}`] ? { state: "remote" as const, unplayable: UNPLAYABLE[`${al}:${n}`] } : {}),
   };
 }
 const albumTracks = (al: number) => Array.from({ length: albums[al].albumType === "single" ? 1 : 10 }, (_, n) => track(al, n));

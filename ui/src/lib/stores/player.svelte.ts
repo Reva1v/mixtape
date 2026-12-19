@@ -17,7 +17,9 @@ import type { Repeat } from "$lib/ipc/bindings/Repeat";
 import type { PlaybackState } from "$lib/ipc/bindings/PlaybackState";
 import type { TrackChanged } from "$lib/ipc/bindings/TrackChanged";
 import type { PlaysChanged } from "$lib/ipc/bindings/PlaysChanged";
+import type { UnplayableChanged } from "$lib/ipc/bindings/UnplayableChanged";
 import { playCounts } from "./playCounts.svelte";
+import { unplayable } from "./unplayable.svelte";
 import type { QueueView } from "$lib/ipc/bindings/QueueView";
 import type { MixStartReport } from "$lib/ipc/bindings/MixStartReport";
 import type { PlaySource } from "$lib/ipc/bindings/PlaySource";
@@ -77,6 +79,8 @@ class Player {
     await on("library:changed", () => void this.refreshTrack());
     // A counted play raises the number on every open row of that track (no list reload).
     await on<PlaysChanged>("plays:changed", (e) => playCounts.apply(e));
+    // A mark set or cleared (spec 017) greys or restores every open row of that track.
+    await on<UnplayableChanged>("track:unplayable", (e) => unplayable.apply(e));
     // The mix ran out and YouTube Music is out of reach.
     await on("mix:offline", () =>
       toasts.push(t.playerToasts.mixOffline, "error", 12000, {

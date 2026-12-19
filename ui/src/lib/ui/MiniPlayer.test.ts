@@ -3,6 +3,8 @@ import { render } from "svelte/server";
 import MiniPlayer from "./MiniPlayer.svelte";
 import { t } from "$lib/i18n";
 import { carry } from "$lib/stores/carry.svelte";
+import { player } from "$lib/stores/player.svelte";
+import type { Track } from "$lib/ipc/bindings/Track";
 
 const html = (compact: boolean) => render(MiniPlayer, { props: { compact } }).body;
 const label = (s: string) => `aria-label="${s}"`;
@@ -53,5 +55,21 @@ describe("the bottom player bar", () => {
     expect(out).toContain('aria-disabled="true"');
     expect(out).toContain(t.carry.emptyQueue);
     carry.status = null;
+  });
+});
+
+describe("the bar's label for a track YouTube will not play (spec 017)", () => {
+  const cur = { id: "aaaaaaaaaaa", title: "Song", artists: [], durationMs: 1000, state: "remote", liked: false, myPlays: 0 } as Track;
+
+  it("shows the reason label under the title only while the current track is marked", () => {
+    player.track = { ...cur, unplayable: { kind: "removed", reason: "gone" } } as Track;
+    const out = html(false);
+    expect(out).toContain('data-unplayable="removed"');
+    expect(out).toContain(t.unplayable.removed);
+    player.track = cur;
+    expect(html(false)).not.toContain("data-unplayable");
+    player.track = { ...cur, state: "downloaded", unplayable: { kind: "removed", reason: "gone" } } as Track;
+    expect(html(false)).not.toContain("data-unplayable");
+    player.track = null;
   });
 });
