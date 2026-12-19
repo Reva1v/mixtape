@@ -3,6 +3,7 @@ import type { AlbumRef } from "./AlbumRef";
 import type { ArtistRef } from "./ArtistRef";
 import type { TrackId } from "./TrackId";
 import type { TrackState } from "./TrackState";
+import type { Unplayable } from "./Unplayable";
 
 /**
  * A track row as lists and the player show it.
@@ -15,4 +16,8 @@ ytPlays?: number,
 /**
  * The owner's plays on all devices (`play_stats.play_count`); 0 = never played.
  */
-myPlays: number, };
+myPlays: number, 
+/**
+ * YouTube will not play it, for good; a track with a media file is never treated as marked.
+ */
+unplayable?: Unplayable, };

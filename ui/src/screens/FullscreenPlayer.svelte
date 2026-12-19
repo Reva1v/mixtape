@@ -9,6 +9,7 @@
   import { setContext, untrack } from "svelte";
   import { coverUrl } from "$lib/ipc";
   import { player } from "$lib/stores/player.svelte";
+  import { unplayableOf } from "$lib/stores/unplayable.svelte";
   import { prefs } from "$lib/stores/prefs.svelte";
   import { layout } from "$lib/stores/layout.svelte";
   import { visible } from "$lib/stores/visible.svelte";
@@ -47,6 +48,8 @@
   setContext("fullscreen-player", true);
 
   const track = $derived(player.track);
+  /** The playing track is one YouTube will not play (spec 017): its reason shows under the artists. */
+  const grey = $derived(track ? unplayableOf(track) : undefined);
   const bg = $derived(coverUrl(track?.coverKey, 64));
   const lyrics = $derived(layout.lyrics);
 
@@ -220,6 +223,7 @@
               {:else}{a.name}{/if}
             {/each}
           </div>
+          {#if grey}<div class="mt-0.5 truncate text-[12px] text-ink-3" data-unplayable={grey.kind} title={grey.reason || undefined}>{t.unplayable[grey.kind]}</div>{/if}
         </div>
 
         <Timeline class="mt-6" style="width: {coverSize + 80}px" paused={queueOpen} />

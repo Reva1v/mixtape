@@ -6,6 +6,7 @@
   import { router } from "$lib/stores/router.svelte";
   import ArtistLinks from "./ArtistLinks.svelte";
   import TrackCounts from "./TrackCounts.svelte";
+  import { unplayableOf } from "$lib/stores/unplayable.svelte";
   import { trackMenu, selectionMenu, setLiked } from "./trackMenu";
   import { clickIntent, rowClick } from "$lib/stores/selection";
   import { selection } from "$lib/stores/selection.svelte";
@@ -41,6 +42,8 @@
   let { track, index, number, showCover = true, showAlbum = true, counts = true, note, selected = false, onselect, onplay }: Props = $props();
 
   const current = $derived(!!track && player.currentId === track.id);
+  /** YouTube will not play it and no file is here (spec 017): dimmed, the reason instead of the counts; still clickable. */
+  const grey = $derived(track ? unplayableOf(track) : undefined);
 
   /** A selection is open: every selectable row shows its check circle and a plain click
    *  toggles it, so picking several tracks needs no modifier key once it has started. */
@@ -125,9 +128,9 @@
 
     <div class="flex min-w-0 items-center gap-3">
       {#if showCover}
-        <Cover coverKey={track.coverKey} size={40} rounded="sm" />
+        <div class={grey ? "opacity-50" : ""}><Cover coverKey={track.coverKey} size={40} rounded="sm" /></div>
       {/if}
-      <div class="min-w-0">
+      <div class="min-w-0" class:opacity-50={!!grey} data-unplayable={grey?.kind} title={grey ? grey.reason || t.unplayable[grey.kind] : undefined}>
         <div class="flex items-center gap-1.5">
           <span class="truncate text-[14px] {current ? 'text-ink' : 'text-ink'}">{track.title}</span>
           {#if track.state === "remote" || track.state === "cached"}
@@ -137,7 +140,7 @@
           {/if}
         </div>
         <div class="truncate text-[12.5px] text-ink-3">
-          <ArtistLinks artists={track.artists} />{#if counts}<TrackCounts {track} lead={track.artists.length > 0} />{/if}
+          <ArtistLinks artists={track.artists} />{#if grey}{track.artists.length > 0 ? "\u00a0·\u00a0" : ""}<span data-unplayable-label>{t.unplayable[grey.kind]}</span>{:else if counts}<TrackCounts {track} lead={track.artists.length > 0} />{/if}
         </div>
       </div>
     </div>

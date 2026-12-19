@@ -74,3 +74,19 @@ describe("the full-screen player", () => {
     expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.soft-edges\s*\{\s*animation: none;/);
   });
 });
+
+describe("the full-screen player's label for a track YouTube will not play (spec 017)", () => {
+  it("shows the label under the artists only for a marked track without a file", async () => {
+    const { player } = await import("$lib/stores/player.svelte");
+    const cur = { id: "aaaaaaaaaaa", title: "Song", artists: [], durationMs: 1000, state: "remote", liked: false, myPlays: 0 } as never as NonNullable<typeof player.track>;
+    player.track = { ...cur, unplayable: { kind: "region", reason: "no" } };
+    const out = html(false);
+    expect(out).toContain('data-unplayable="region"');
+    expect(out).toContain(t.unplayable.region);
+    player.track = cur;
+    expect(html(false)).not.toContain("data-unplayable");
+    player.track = { ...cur, state: "downloaded", unplayable: { kind: "region", reason: "no" } };
+    expect(html(false)).not.toContain("data-unplayable");
+    player.track = null;
+  });
+});

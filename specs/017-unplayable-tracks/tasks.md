@@ -123,21 +123,21 @@ L and P start from F's merged branch; they share no file (`session`: L owns `str
 
 ## Phase 5: Agent U — PC interface (US2), parallel with F
 
-- [ ] T030 [P] [US2] `ui/src/lib/ipc/bindings/{Unplayable,UnplayableKind,UnplayableChanged}.ts`, `Track.ts`
+- [X] T030 [P] [US2] `ui/src/lib/ipc/bindings/{Unplayable,UnplayableKind,UnplayableChanged}.ts`, `Track.ts`
   (`unplayable?: Unplayable`), exactly as ts-rs prints them (copy the style of the existing files)
-- [ ] T031 [P] [US2] i18n `ui/src/lib/i18n/{en,uk,ru}/ui.ts` `unplayable.*` (7 labels + «Skipped» texts are Rust-side);
+- [X] T031 [P] [US2] i18n `ui/src/lib/i18n/{en,uk,ru}/ui.ts` `unplayable.*` (7 labels + «Skipped» texts are Rust-side);
   same keys in all three (skill `i18n-keys`)
-- [ ] T032 [US2] `ui/src/lib/stores/unplayable.svelte.ts` + subscription at app start. Tests: live `Some` beats the
+- [X] T032 [US2] `ui/src/lib/stores/unplayable.svelte.ts` + subscription at app start. Tests: live `Some` beats the
   list value, `null` clears it, another id unaffected
-- [ ] T033 [US2] `TrackRow.svelte`: dimmed, label instead of `TrackCounts`, tooltip = reason, still clickable. Tests
+- [X] T033 [US2] `TrackRow.svelte`: dimmed, label instead of `TrackCounts`, tooltip = reason, still clickable. Tests
   (SSR like `TrackRow.test.ts`): marked/unmarked markup, no counts when marked, tooltip text
-- [ ] T034 [US2] `QueuePanel.svelte` row: same as T033. Test
-- [ ] T035 [US2] `FullscreenPlayer.svelte`, `MiniPlayer.svelte`: label under the title while the current track is
+- [X] T034 [US2] `QueuePanel.svelte` row: same as T033. Test
+- [X] T035 [US2] `FullscreenPlayer.svelte`, `MiniPlayer.svelte`: label under the title while the current track is
   marked. Tests in the existing test files
-- [ ] T036 [US2] `DownloadButton.svelte`: disabled with the label as tooltip for a marked track. Test
-- [ ] T037 [US2] `ui/src/lib/ipc/mock.ts`: two marked tracks in the library (copyright, region), one in the queue;
+- [X] T036 [US2] `DownloadButton.svelte`: disabled with the label as tooltip for a marked track. Test
+- [X] T037 [US2] `ui/src/lib/ipc/mock.ts`: two marked tracks in the library (copyright, region), one in the queue;
   every other `Track` literal unchanged (field optional)
-- [ ] T038 U's gates: `pnpm --dir ui check`, `pnpm --dir ui test`
+- [X] T038 U's gates: `pnpm --dir ui check`, `pnpm --dir ui test`
 
 ## Phase 6: After merge (orchestrator, once)
 

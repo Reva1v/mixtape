@@ -11,6 +11,7 @@
   import { t } from "$lib/i18n";
   import { pressable } from "$lib/motion";
   import { setLiked, trackMenu } from "./trackMenu";
+  import { unplayableOf } from "$lib/stores/unplayable.svelte";
   import Cover from "./Cover.svelte";
   import ArtistLinks from "./ArtistLinks.svelte";
   import Transport from "./Transport.svelte";
@@ -35,6 +36,8 @@
   let { compact = embedded }: { compact?: boolean } = $props();
 
   const track = $derived(player.track);
+  /** The playing track is one YouTube will not play (spec 017): its reason shows under the title. */
+  const grey = $derived(track ? unplayableOf(track) : undefined);
 
   // Progress of the now-playing block, redrawn about once per pixel of movement while
   // playing (see `followProgress`); paused under the full-screen player, which covers
@@ -214,6 +217,7 @@
         <div class="mt-0.5 truncate text-[13px] text-ink-3">
           <ArtistLinks artists={track.artists} />
         </div>
+        {#if grey}<div class="truncate text-[12px] text-ink-3" data-unplayable={grey.kind} title={grey.reason || undefined}>{t.unplayable[grey.kind]}</div>{/if}
       </div>
       <button
         type="button"

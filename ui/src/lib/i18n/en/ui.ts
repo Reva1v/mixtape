@@ -98,6 +98,16 @@ export const ui = {
     discography: "Gathering the discography. Tracks will appear in Downloads",
     adding: "Adding to downloads…",
   },
+  /** Why a track will not play (spec 017): the grey label on rows and in the players. */
+  unplayable: {
+    copyright: "Removed by the copyright holder",
+    removed: "Video removed",
+    private: "Private video",
+    region: "Not available in your region",
+    age: "Age-restricted",
+    membersOnly: "Members only",
+    premium: "Premium only",
+  },
   queuePanel: {
     streaming: "Streaming",
     cached: "Cached",

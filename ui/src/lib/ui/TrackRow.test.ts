@@ -72,3 +72,59 @@ describe("play counts on a track row's second line", () => {
     expect(l).not.toContain("15");
   });
 });
+
+describe("a track YouTube will not play (spec 017)", () => {
+  const base = { ...track, artists: [{ name: "Artist" }], ytPlays: 1_200_000, myPlays: 15 } as Track;
+  const row = (t: Track) => render(TrackRow, { props: { track: t, index: 0, onplay: () => {} } }).body;
+  const marked = { ...base, unplayable: { kind: "copyright", reason: "Taken down by a claim" } } as Track;
+
+  it("dims the row, shows the label instead of the counts and the reason as a tooltip", () => {
+    locale.lang = "en";
+    const out = row(marked);
+    expect(out).toContain("opacity-50");
+    expect(out).toContain('data-unplayable="copyright"');
+    expect(out).toContain("Removed by the copyright holder");
+    expect(out).toContain('title="Taken down by a claim"');
+    expect(out).not.toContain("on YouTube");
+    expect(out).not.toContain("You played");
+  });
+
+  it("labels in every language", () => {
+    locale.lang = "ru";
+    expect(row(marked)).toContain("Удалено правообладателем");
+    locale.lang = "uk";
+    expect(row(marked)).toContain("Видалено правовласником");
+    locale.lang = "en";
+  });
+
+  it("falls back to the label for the tooltip when there is no reason text", () => {
+    const out = row({ ...marked, unplayable: { kind: "region", reason: "" } } as Track);
+    expect(out).toContain('title="Not available in your region"');
+  });
+
+  it("leaves an unmarked row as it was", () => {
+    const out = row(base);
+    expect(out).not.toContain("opacity-50");
+    expect(out).not.toContain("data-unplayable");
+  });
+
+  it("never dims a track that has a file, whatever its mark", () => {
+    for (const state of ["downloaded", "cached"] as const) {
+      const out = row({ ...marked, state } as Track);
+      expect(out).not.toContain("opacity-50");
+      expect(out).not.toContain("data-unplayable");
+    }
+  });
+
+  it("stays clickable and playable like any row", () => {
+    const out = row(marked);
+    expect(out).toContain('role="row"');
+    expect(out).not.toContain('disabled=""');
+  });
+
+  it("starts the label with no separator when the track has no artists", () => {
+    const out = row({ ...marked, artists: [] } as Track);
+    expect(out).toContain("data-unplayable-label");
+    expect(out).not.toContain("·");
+  });
+});
