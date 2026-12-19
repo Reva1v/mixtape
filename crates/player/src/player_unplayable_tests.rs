@@ -452,3 +452,50 @@ fn a_refused_preview_marks_the_track_and_still_reports_an_error() {
     assert!(errors(&events) >= 1 || count(&events, |e| matches!(e, PlayerEvent::PreviewEnded { .. })) >= 1);
     assert!(skipped(&events).is_empty(), "a preview is never a skip");
 }
+
+// ---------- gaps found by mutation checks ----------
+
+#[test]
+fn refusals_leave_the_whole_budget_of_ordinary_failures_to_the_next_tracks() {
+    let (_dir, player, events, streams) = scripted_player(10);
+    player.play_tracks(ids(10), 0, QueueContext::None);
+    for i in 0..4 {
+        streams.fail(&format!("t{i}"), refused(UnplayableKind::Removed));
+    }
+    // Three ordinary failures after four refusals still move on; only the fourth stops.
+    for i in 4..7 {
+        streams.fail(&format!("t{i}"), OpenError::from("network down"));
+        assert_ne!(player.state().status, Status::Idle, "failure {i}");
+    }
+    assert_eq!(current_id(&player), "t7");
+    assert_eq!(errors(&events), 3);
+    streams.fail("t7", OpenError::from("network down"));
+    assert_eq!(player.state().status, Status::Idle);
+}
+
+#[test]
+fn a_jump_by_the_user_reports_the_run_so_far() {
+    let (_dir, player, events, streams) = scripted_player(5);
+    player.play_tracks(ids(5), 0, QueueContext::None);
+    streams.fail("t0", refused(UnplayableKind::Removed));
+    assert!(skipped(&events).is_empty());
+    let uid = player.lock().queue.items()[3].uid;
+    player.jump(uid);
+    assert_eq!(current_id(&player), "t3");
+    assert_eq!(skipped(&events).len(), 1, "the run ended with the jump, before t3 started");
+}
+
+#[test]
+fn a_run_round_a_whole_repeating_queue_of_tracks_that_cannot_be_marked_stops() {
+    // The tracks are not in the library, so a refusal cannot be stored and nothing is ever
+    // passed over by a mark: the count of the run is what ends the loop.
+    let (_dir, player, _events, streams) = scripted_player(0);
+    player.play_tracks(ids(3), 0, QueueContext::None);
+    player.set_repeat(Repeat::All);
+    for i in 0..3 {
+        streams.fail(&format!("t{i}"), refused(UnplayableKind::Region));
+    }
+    assert_eq!(player.state().status, Status::Idle);
+    let opened = streams.opened_ids();
+    assert_eq!(opened.iter().filter(|t| *t == "t0").count(), 1, "no second lap: {opened:?}");
+}
