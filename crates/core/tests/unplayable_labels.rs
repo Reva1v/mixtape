@@ -16,9 +16,9 @@ fn labels_exist_and_differ_in_every_language() {
         per_lang.push(labels);
     }
     set_lang(Lang::En);
-    for i in 0..UnplayableKind::ALL.len() {
+    for (i, kind) in UnplayableKind::ALL.iter().enumerate() {
         let (en, uk, ru) = (per_lang[0][i], per_lang[1][i], per_lang[2][i]);
-        assert!(en != uk && en != ru && uk != ru, "{:?}: {en} / {uk} / {ru}", UnplayableKind::ALL[i]);
+        assert!(en != uk && en != ru && uk != ru, "{kind:?}: {en} / {uk} / {ru}");
     }
     // The owner's wording for the takedown.
     assert_eq!(per_lang[2][0], "Удалено правообладателем");
