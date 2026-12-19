@@ -1,0 +1,35 @@
+{
+ "case": "botcheck",
+ "videoId": "FIl7x6_3R5Y",
+ "hl": "uk",
+ "capturedAt": "2026-12-19",
+ "clients": [
+  {
+   "client": "visionOS",
+   "playabilityStatus": {
+    "reason": "Увійдіть, щоб підтвердити, що ви не бот",
+    "status": "UNPLAYABLE"
+   }
+  },
+  {
+   "client": "Android VR 1.61",
+   "playabilityStatus": {
+    "reason": "Увійдіть, щоб підтвердити, що ви не бот",
+    "status": "LOGIN_REQUIRED"
+   }
+  },
+  {
+   "client": "Android VR 1.43",
+   "playabilityStatus": {
+    "reason": "Увійдіть, щоб підтвердити, що ви не бот",
+    "status": "LOGIN_REQUIRED"
+   }
+  },
+  {
+   "client": "Android Reel",
+   "playabilityStatus": {
+    "status": "OK"
+   }
+  }
+ ]
+}

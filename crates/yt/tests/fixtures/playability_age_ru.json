@@ -1,0 +1,37 @@
+{
+ "case": "age",
+ "videoId": "HtVdAasjOgU",
+ "hl": "ru",
+ "capturedAt": "2026-12-19",
+ "clients": [
+  {
+   "client": "visionOS",
+   "playabilityStatus": {
+    "reason": "Видео недоступно",
+    "status": "UNPLAYABLE"
+   }
+  },
+  {
+   "client": "Android VR 1.61",
+   "playabilityStatus": {
+    "reason": "Войдите в свой аккаунт",
+    "status": "LOGIN_REQUIRED"
+   }
+  },
+  {
+   "client": "Android VR 1.43",
+   "playabilityStatus": {
+    "reason": "Войдите в свой аккаунт",
+    "status": "LOGIN_REQUIRED"
+   }
+  },
+  {
+   "client": "Android Reel",
+   "playabilityStatus": {
+    "reason": "Это видео может оказаться неприемлемым для некоторых пользователей.",
+    "reasonTitle": "Чтобы посмотреть это видео, необходимо войти в аккаунт",
+    "status": "LOGIN_REQUIRED"
+   }
+  }
+ ]
+}

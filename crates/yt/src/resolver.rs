@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use mixtape_core::{TrackId, tr, trf};
+use mixtape_core::{TrackId, Unplayable, UnplayableKind, tr, trf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -522,7 +522,7 @@ impl StreamResolver {
         if has_cookies {
             let retry_ids: Vec<TrackId> = results
                 .iter()
-                .filter(|(_, r)| matches!(r, Err(e) if retry_anonymously(e)))
+                .filter(|(_, r)| matches!(r, Err(e) if retry_other_run(e, anon_first)))
                 .map(|(id, _)| id.clone())
                 .collect();
             if !retry_ids.is_empty() {
@@ -1014,13 +1014,23 @@ fn attribute(ids: &[TrackId], out: &RunOutput, now: u64) -> Vec<(TrackId, Result
             } else if let Some(f) = &out.failure {
                 Err(YtError::Tool(f.clone()))
             } else if let Some(msg) = &general {
-                Err(classify(msg))
+                // Not attributed to a video: it may not be about this one, so it never marks.
+                Err(without_verdict(classify(msg)))
             } else {
                 Err(no_data())
             };
             (id.clone(), res)
         })
         .collect()
+}
+
+/// A refusal read from a line that names no video says nothing for good about any one video:
+/// it stays a transient `Unavailable` with the kind's label.
+fn without_verdict(e: YtError) -> YtError {
+    match e {
+        YtError::Unplayable(u) => YtError::Unavailable(u.kind.label().to_owned()),
+        other => other,
+    }
 }
 
 /// yt-dlp printed nothing about a video.
@@ -1163,11 +1173,27 @@ fn is_video_id(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// Turns a yt-dlp error message into an error with a reason people understand.
+/// The text a mark keeps for a yt-dlp message: the message without its `Video unavailable.`
+/// lead-in (yt-dlp's own English words), at most 300 characters.
+fn reason_text(message: &str) -> String {
+    let line = message.trim();
+    let rest = match line.get(..18) {
+        Some(head) if head.eq_ignore_ascii_case("video unavailable.") => line[18..].trim(),
+        _ => "",
+    };
+    let text = if rest.is_empty() { line } else { rest };
+    text.chars().take(300).collect()
+}
+
+/// Turns a yt-dlp error message into an error with a reason people understand. Only the
+/// messages that name a permanent refusal become [`YtError::Unplayable`]; «not available on
+/// this app» (one client's refusal), «requested format is not available» and a bare «is not
+/// available» stay the transient `Unavailable`.
 pub fn classify(message: &str) -> YtError {
     let m = message.to_lowercase();
     let has = |needles: &[&str]| needles.iter().any(|n| m.contains(n));
     let unavailable = |s: &str| YtError::Unavailable(s.to_owned());
+    let unplayable = |kind| YtError::Unplayable(Unplayable { kind, reason: reason_text(message) });
 
     if has(&[
         "not a bot",
@@ -1178,56 +1204,45 @@ pub fn classify(message: &str) -> YtError {
     ]) {
         YtError::RateLimited
     } else if has(&["copyright", "umg", "content id", "who has blocked it"]) {
-        unavailable(tr(
-            "Blocked by the copyright holder",
-            "Заблоковано правовласником",
-            "Заблокировано правообладателем",
-        ))
+        unplayable(UnplayableKind::Copyright)
     } else if has(&["in your country", "geo restricted", "geo-restricted"]) {
-        unavailable(tr(
-            "Not available in your country",
-            "Недоступно у вашій країні",
-            "Недоступно в вашей стране",
-        ))
+        unplayable(UnplayableKind::Region)
     } else if has(&["requested format is not available"]) {
         unavailable(tr(
             "No suitable audio track",
             "Немає відповідної аудіодоріжки",
             "Нет подходящей аудиодорожки",
         ))
+    } else if has(&["on this app", "latest version of youtube"]) {
+        // One client's refusal; another client or yt-dlp's next try may play it.
+        unavailable(tr("Video unavailable", "Відео недоступне", "Видео недоступно"))
     } else if has(&["private video"]) {
-        unavailable(tr("Private video", "Приватне відео", "Приватное видео"))
+        unplayable(UnplayableKind::Private)
     } else if has(&["members-only", "join this channel"]) {
-        unavailable(tr(
-            "Channel members only",
-            "Лише для спонсорів каналу",
-            "Только для спонсоров канала",
-        ))
+        unplayable(UnplayableKind::MembersOnly)
     } else if has(&["premium"]) {
-        unavailable(tr(
-            "YouTube Premium only",
-            "Лише для YouTube Premium",
-            "Только для YouTube Premium",
-        ))
+        unplayable(UnplayableKind::Premium)
     } else if has(&[
         "removed by the uploader",
         "has been removed",
+        "was removed",
         "account associated with this video has been terminated",
+        "terminated",
     ]) {
-        unavailable(tr("Video removed", "Відео видалено", "Видео удалено"))
+        unplayable(UnplayableKind::Removed)
     } else if has(&["premieres in", "live event will begin", "this live event"]) {
         unavailable(tr(
             "The stream or premiere hasn't started yet",
             "Трансляція або прем'єра ще не почалася",
             "Трансляция или премьера ещё не началась",
         ))
-    } else if has(&[
-        "video unavailable",
-        "video is unavailable",
-        "is not available",
-        "isn't available",
-        "no longer available",
-    ]) {
+    } else if has(&["confirm your age", "age-restricted", "inappropriate for some users"]) {
+        unplayable(UnplayableKind::Age)
+    } else if has(&["video is unavailable", "no longer available"])
+        || (has(&["video unavailable"]) && !has(&["not available", "isn't available"]))
+    {
+        unplayable(UnplayableKind::Removed)
+    } else if has(&["video unavailable", "is not available", "isn't available"]) {
         unavailable(tr(
             "Video unavailable",
             "Відео недоступне",
@@ -1251,7 +1266,16 @@ pub fn classify(message: &str) -> YtError {
     }
 }
 
-/// A failure of a run with cookies that a run without them may not share.
+/// Whether a failure of the first run is worth a second run of the other kind. After a run
+/// with cookies, an `Unplayable` is final: the takedown is the same for everyone, and region,
+/// age, members and Premium get no better without the account. After an anonymous run (the
+/// window after cookies failed) the account may be what the track needs, so it is tried.
+fn retry_other_run(e: &YtError, anon_first: bool) -> bool {
+    retry_anonymously(e) || (anon_first && matches!(e, YtError::Unplayable(_)))
+}
+
+/// A failure of a run with cookies that a run without them may not share. An `Unplayable`
+/// is not one.
 fn retry_anonymously(e: &YtError) -> bool {
     matches!(
         e,
@@ -1272,6 +1296,7 @@ fn clone_err(e: &YtError) -> YtError {
         YtError::Auth => YtError::Auth,
         YtError::RateLimited => YtError::RateLimited,
         YtError::Unavailable(s) => YtError::Unavailable(s.clone()),
+        YtError::Unplayable(u) => YtError::Unplayable(u.clone()),
         YtError::Parse(s) => YtError::Parse(s.clone()),
         YtError::Tool(s) => YtError::Tool(s.clone()),
     }
@@ -1297,13 +1322,6 @@ mod tests {
 
     fn ids(list: &[&str]) -> Vec<TrackId> {
         list.iter().map(|s| TrackId::new(*s)).collect()
-    }
-
-    fn unavailable(e: &YtError) -> &str {
-        match e {
-            YtError::Unavailable(s) => s,
-            other => panic!("expected Unavailable, got {other:?}"),
-        }
     }
 
     #[test]
@@ -1334,10 +1352,13 @@ mod tests {
                 .starts_with("https://rr1---sn-test.googlevideo.com/videoplayback?")
         );
 
-        assert_eq!(
-            unavailable(res[1].1.as_ref().unwrap_err()),
-            "Video unavailable"
-        );
+        match res[1].1.as_ref().unwrap_err() {
+            YtError::Unplayable(u) => {
+                assert_eq!(u.kind, UnplayableKind::Removed);
+                assert_eq!(u.reason, "This video is unavailable", "the lead-in is cut");
+            }
+            other => panic!("{other:?}"),
+        }
 
         // No top-level url: taken from requested_downloads, size from filesize_approx.
         let aac = res[2].1.as_ref().unwrap();
@@ -1388,79 +1409,141 @@ mod tests {
         assert_eq!(parse_error_line("WARNING: ignored"), None);
     }
 
+    /// The kind and reason of a permanent refusal; panics for anything else.
+    fn gone(msg: &str) -> (UnplayableKind, String) {
+        match classify(msg) {
+            YtError::Unplayable(u) => (u.kind, u.reason),
+            other => panic!("{msg}: expected Unplayable, got {other:?}"),
+        }
+    }
+
     #[test]
     fn classifies_errors() {
-        let cases = [
-            (
-                "Sign in to confirm you're not a bot. Use --cookies-from-browser",
-                None,
-            ),
-            ("Sign in to confirm you\u{2019}re not a bot", None),
-            (
-                "Unable to download webpage: HTTP Error 429: Too Many Requests",
-                None,
-            ),
-            (
-                "This content isn't available, try again later. Your account has been rate-limited",
-                None,
-            ),
+        use UnplayableKind::*;
+        // Rate limits and the transient ones first; then permanent refusals with their kind.
+        for msg in [
+            "Sign in to confirm you're not a bot. Use --cookies-from-browser",
+            "Sign in to confirm you\u{2019}re not a bot",
+            "Unable to download webpage: HTTP Error 429: Too Many Requests",
+            "This content isn't available, try again later. Your account has been rate-limited",
+        ] {
+            assert!(matches!(classify(msg), YtError::RateLimited), "{msg}");
+        }
+        let permanent = [
             (
                 "Video unavailable. This video contains content from UMG, who has blocked it in your country on copyright grounds",
-                Some("Blocked by the copyright holder"),
+                Copyright,
             ),
             (
                 "This video is no longer available due to a copyright claim by SomeLabel",
-                Some("Blocked by the copyright holder"),
+                Copyright,
             ),
             (
                 "Video unavailable. The uploader has not made this video available in your country",
-                Some("Not available in your country"),
-            ),
-            (
-                "Requested format is not available. Use --list-formats",
-                Some("No suitable audio track"),
+                Region,
             ),
             (
                 "Private video. Sign in if you've been granted access to this video",
-                Some("Private video"),
+                Private,
             ),
             (
                 "Join this channel to get access to members-only content like this video",
-                Some("Channel members only"),
+                MembersOnly,
             ),
             (
                 "This video is only available to Music Premium members",
-                Some("YouTube Premium only"),
+                Premium,
             ),
             (
                 "Video unavailable. This video has been removed by the uploader",
-                Some("Video removed"),
+                Removed,
             ),
             (
-                "Premieres in 3 hours",
-                Some("The stream or premiere hasn't started yet"),
+                "The uploader account associated with this video has been terminated",
+                Removed,
             ),
-            ("Video unavailable", Some("Video unavailable")),
-            ("This video is not available", Some("Video unavailable")),
+            ("Video unavailable. The video was removed", Removed),
+            ("Video unavailable", Removed),
+            ("This video is unavailable", Removed),
+            ("Sign in to confirm your age. This video may be inappropriate for some users.", Age),
+            ("This video is age-restricted and only available on YouTube", Age),
         ];
-        for (msg, want) in cases {
-            match (classify(msg), want) {
-                (YtError::RateLimited, None) => {}
-                (YtError::Unavailable(got), Some(want)) => assert_eq!(got, want, "{msg}"),
-                (other, _) => panic!("{msg}: unexpected {other:?}"),
+        for (msg, kind) in permanent {
+            assert_eq!(gone(msg).0, kind, "{msg}");
+        }
+        // Transient: another try, client or format may play it.
+        for (msg, want) in [
+            (
+                "Requested format is not available. Use --list-formats",
+                "No suitable audio track",
+            ),
+            ("Premieres in 3 hours", "The stream or premiere hasn't started yet"),
+            ("This video is not available", "Video unavailable"),
+            ("Video unavailable. This video is not available", "Video unavailable"),
+            ("Video unavailable. This video is not available on this app", "Video unavailable"),
+            ("This content is not available on this app. Watch on the latest version of YouTube.", "Video unavailable"),
+            ("This video isn't available", "Video unavailable"),
+        ] {
+            match classify(msg) {
+                YtError::Unavailable(got) => assert_eq!(got, want, "{msg}"),
+                other => panic!("{msg}: expected a transient Unavailable, got {other:?}"),
             }
         }
-        assert!(matches!(
-            classify("Sign in to confirm your age"),
-            YtError::Auth
-        ));
         assert!(matches!(
             classify("The provided YouTube account cookies are no longer valid"),
             YtError::Auth
         ));
+        assert!(matches!(classify("Sign in"), YtError::Auth), "a plain sign-in is still a dead sign-in");
         assert!(
             matches!(classify("Some new breakage"), YtError::Tool(s) if s == "Some new breakage")
         );
+    }
+
+    #[test]
+    fn the_owners_takedown_line_keeps_yt_dlps_words() {
+        let line = "Video unavailable. It was removed following a copyright removal request by Believe Distribution Service";
+        let (kind, reason) = gone(line);
+        assert_eq!(kind, UnplayableKind::Copyright);
+        assert_eq!(reason, "It was removed following a copyright removal request by Believe Distribution Service");
+        // The same line as the whole ERROR line yt-dlp prints.
+        let full = format!("ERROR: [youtube] baAsUR851Eg: {line}");
+        let (id, msg) = parse_error_line(&full).unwrap();
+        assert_eq!(id, Some("baAsUR851Eg"));
+        assert_eq!(gone(msg).1, reason);
+    }
+
+    #[test]
+    fn age_is_an_age_gate_not_a_dead_sign_in() {
+        assert_eq!(gone("Sign in to confirm your age").0, UnplayableKind::Age);
+        assert!(matches!(classify("Sign in to confirm you're not a bot"), YtError::RateLimited));
+    }
+
+    #[test]
+    fn the_reason_is_cut_at_300_chars_and_keeps_the_text_without_a_lead_in() {
+        let long = format!("Video unavailable. {}", "ы".repeat(500));
+        assert_eq!(gone(&format!("{long} private video")).1.chars().count(), 300);
+        assert_eq!(gone("Private video").1, "Private video", "nothing to cut: the whole message");
+        assert_eq!(gone("VIDEO UNAVAILABLE. Private video").1, "Private video", "the lead-in is matched without case");
+    }
+
+    #[test]
+    fn a_line_without_a_video_id_never_marks() {
+        let out = RunOutput {
+            stderr: "ERROR: Video unavailable. This video has been removed by the uploader\n".into(),
+            ..RunOutput::default()
+        };
+        let res = attribute(&ids(&["dQw4w9WgXcQ"]), &out, NOW);
+        match &res[0].1 {
+            Err(YtError::Unavailable(s)) => assert_eq!(s, UnplayableKind::Removed.label()),
+            other => panic!("{other:?}"),
+        }
+        // With the id on the line, it is a verdict.
+        let out = RunOutput {
+            stderr: "ERROR: [youtube] dQw4w9WgXcQ: Video unavailable. This video has been removed by the uploader\n".into(),
+            ..RunOutput::default()
+        };
+        let res = attribute(&ids(&["dQw4w9WgXcQ"]), &out, NOW);
+        assert!(matches!(&res[0].1, Err(YtError::Unplayable(_))), "{:?}", res[0].1);
     }
 
     #[test]
@@ -1613,7 +1696,11 @@ mod tests {
             .await;
         assert_eq!(res.len(), 3);
         assert_eq!(res[0].1.as_ref().unwrap().itag, 251);
-        assert_eq!(unavailable(res[1].1.as_ref().unwrap_err()), "Private video");
+        assert!(
+            matches!(res[1].1.as_ref().unwrap_err(), YtError::Unplayable(u) if u.kind == UnplayableKind::Private && u.reason == "Private video. Sign in"),
+            "{:?}",
+            res[1].1
+        );
         assert_eq!(res[2].1.as_ref().unwrap().itag, 251);
 
         let seen = std::fs::read_to_string(dir.join("seen.txt")).unwrap();
@@ -1802,6 +1889,46 @@ mod tests {
 
     #[cfg(windows)]
     #[tokio::test]
+    async fn a_takedown_with_cookies_is_final_and_not_retried_anonymously() {
+        let err = "echo ERROR: [youtube] dQw4w9WgXcQ: Video unavailable. It was removed following a copyright removal request by Believe Distribution Service 1>&2";
+        let (dir, script) = fake_ytdlp(&retry_script(err, TYPE_BATCH));
+        let r = StreamResolver::new(script, "deno.exe".into(), dir.join("tmp"));
+        r.set_cookies(Some(".youtube.com\tTRUE\t/\tTRUE\t0\tNAME\tfake".into()));
+        let e = r.resolve_one(&TrackId::new("dQw4w9WgXcQ")).await.unwrap_err();
+        match e {
+            YtError::Unplayable(u) => {
+                assert_eq!(u.kind, UnplayableKind::Copyright);
+                assert!(u.reason.starts_with("It was removed following a copyright"), "{}", u.reason);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(call_lines(&dir).len(), 1, "no anonymous run after an Unplayable");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn an_age_gate_with_cookies_is_not_retried_but_not_on_this_app_is() {
+        let age = "echo ERROR: [youtube] dQw4w9WgXcQ: Sign in to confirm your age 1>&2";
+        let (dir, script) = fake_ytdlp(&retry_script(age, TYPE_BATCH));
+        let r = StreamResolver::new(script, "deno.exe".into(), dir.join("tmp"));
+        r.set_cookies(Some(".youtube.com\tTRUE\t/\tTRUE\t0\tNAME\tfake".into()));
+        let e = r.resolve_one(&TrackId::new("dQw4w9WgXcQ")).await.unwrap_err();
+        assert!(matches!(e, YtError::Unplayable(ref u) if u.kind == UnplayableKind::Age), "{e:?}");
+        assert_eq!(call_lines(&dir).len(), 1);
+        std::fs::remove_dir_all(&dir).ok();
+
+        let app = "echo ERROR: [youtube] dQw4w9WgXcQ: Video unavailable. This video is not available on this app 1>&2";
+        let (dir, script) = fake_ytdlp(&retry_script(app, TYPE_BATCH));
+        let r = StreamResolver::new(script, "deno.exe".into(), dir.join("tmp"));
+        r.set_cookies(Some(".youtube.com\tTRUE\t/\tTRUE\t0\tNAME\tfake".into()));
+        assert_eq!(r.resolve_one(&TrackId::new("dQw4w9WgXcQ")).await.unwrap().itag, 251);
+        assert_eq!(call_lines(&dir).len(), 2, "a one-client refusal still gets the anonymous run");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
     async fn refused_sign_in_with_cookies_is_not_retried() {
         let err = "echo ERROR: [youtube] dQw4w9WgXcQ: The provided YouTube account cookies are no longer valid 1>&2";
         let (dir, script) = fake_ytdlp(&retry_script(err, TYPE_BATCH));
@@ -1817,10 +1944,24 @@ mod tests {
     }
 
     #[test]
+    fn an_unplayable_is_retried_only_after_an_anonymous_first_run() {
+        let u = YtError::Unplayable(Unplayable { kind: UnplayableKind::Private, reason: "x".into() });
+        assert!(!retry_other_run(&u, false), "after cookies it is final");
+        assert!(retry_other_run(&u, true), "after an anonymous run the account may help");
+        assert!(retry_other_run(&YtError::Tool("x".into()), false));
+        assert!(!retry_other_run(&YtError::Auth, true));
+        assert!(!retry_other_run(&YtError::RateLimited, true));
+    }
+
+    #[test]
     fn only_final_errors_skip_the_anonymous_retry() {
         assert!(retry_anonymously(&YtError::Tool("x".into())));
         assert!(retry_anonymously(&YtError::Unavailable("x".into())));
         assert!(retry_anonymously(&YtError::Parse("x".into())));
+        assert!(!retry_anonymously(&YtError::Unplayable(Unplayable {
+            kind: UnplayableKind::Copyright,
+            reason: "x".into()
+        })));
         assert!(!retry_anonymously(&YtError::Auth));
         assert!(!retry_anonymously(&YtError::RateLimited));
         assert!(!retry_anonymously(&YtError::Network("x".into())));

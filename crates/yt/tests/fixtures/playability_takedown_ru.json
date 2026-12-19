@@ -1,0 +1,36 @@
+{
+ "case": "takedown",
+ "videoId": "baAsUR851Eg",
+ "hl": "ru",
+ "capturedAt": "2026-12-19",
+ "clients": [
+  {
+   "client": "visionOS",
+   "playabilityStatus": {
+    "reason": "Оно было удалено в связи с нарушением авторских прав по запросу, отправленному пользователем Believe Distribution Service.",
+    "status": "ERROR"
+   }
+  },
+  {
+   "client": "Android VR 1.61",
+   "playabilityStatus": {
+    "reason": "Оно было удалено в связи с нарушением авторских прав по запросу, отправленному пользователем Believe Distribution Service.",
+    "status": "ERROR"
+   }
+  },
+  {
+   "client": "Android VR 1.43",
+   "playabilityStatus": {
+    "reason": "Оно было удалено в связи с нарушением авторских прав по запросу, отправленному пользователем Believe Distribution Service.",
+    "status": "ERROR"
+   }
+  },
+  {
+   "client": "Android Reel",
+   "playabilityStatus": {
+    "reason": "Оно было удалено в связи с нарушением авторских прав по запросу, отправленному пользователем Believe Distribution Service.",
+    "status": "ERROR"
+   }
+  }
+ ]
+}

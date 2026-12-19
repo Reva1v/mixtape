@@ -9,11 +9,12 @@ use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use mixtape_core::{TrackId, tr};
+use mixtape_core::{TrackId, Unplayable, tr};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::innertube::{MAX_JSON_BYTES, read_limited};
+use crate::playability::{Verdict, classify_status};
 use crate::resolver::{Container, Resolve, ResolveFuture, ResolvedStream, parse_expire};
 use crate::{Result, YtError};
 
@@ -160,11 +161,15 @@ impl DirectResolver {
                     lock(&self.cache).insert(id.clone(), s.clone());
                     return Ok((s, client.name.clone()));
                 }
-                Err(e) => {
+                Err(Refused { error: e, last: stop }) => {
                     tracing::debug!(client = %client.name, %id, "no stream: {e}");
                     // Keep the most telling reason; on a tie, the first client's.
                     if last.as_ref().is_none_or(|l| telling(&e) > telling(l)) {
                         last = Some(e);
+                    }
+                    // `ERROR` is the same for every client: asking the rest only costs requests.
+                    if stop {
+                        break;
                     }
                 }
             }
@@ -172,7 +177,7 @@ impl DirectResolver {
         Err(last.unwrap_or_else(no_direct_url))
     }
 
-    async fn ask(&self, client: &Client, id: &TrackId) -> Result<ResolvedStream> {
+    async fn ask(&self, client: &Client, id: &TrackId) -> std::result::Result<ResolvedStream, Refused> {
         let visitor = self
             .visitor_data
             .read()
@@ -193,16 +198,16 @@ impl DirectResolver {
         if let Some(v) = &visitor {
             req = req.header("X-Goog-Visitor-Id", v);
         }
-        let resp = req.send().await?;
+        let resp = req.send().await.map_err(YtError::from)?;
         let status = resp.status();
         if status.as_u16() == 429 {
-            return Err(YtError::RateLimited);
+            return Err(YtError::RateLimited.into());
         }
         let bytes = read_limited(resp, MAX_JSON_BYTES)
             .await
             .map_err(|e| YtError::Network(e.to_string()))?;
         if !status.is_success() {
-            return Err(YtError::Network(format!("HTTP {status}")));
+            return Err(YtError::Network(format!("HTTP {status}")).into());
         }
         let v: Value = serde_json::from_slice(&bytes).map_err(|e| YtError::Parse(e.to_string()))?;
         let player = match client.endpoint {
@@ -210,7 +215,26 @@ impl DirectResolver {
             Endpoint::Reel => v.get("playerResponse").unwrap_or(&v),
         };
         parse_player_with(player, now_unix(), self.quality)
+            .map_err(|error| Refused { error, last: is_error_status(player) })
     }
+}
+
+/// One client's refusal. `last`: no other client will answer differently (status `ERROR`).
+struct Refused {
+    error: YtError,
+    last: bool,
+}
+
+impl From<YtError> for Refused {
+    fn from(error: YtError) -> Self {
+        Self { error, last: false }
+    }
+}
+
+/// Whether the player response says `ERROR`, the status a takedown or a missing id gets from
+/// every client.
+fn is_error_status(player: &Value) -> bool {
+    player["playabilityStatus"]["status"].as_str().is_some_and(|s| s.trim().eq_ignore_ascii_case("ERROR"))
 }
 
 impl Resolve for DirectResolver {
@@ -276,10 +300,12 @@ pub(crate) fn no_direct_url() -> YtError {
     )
 }
 
-/// How much an error says about the track: YouTube's own reason it cannot be played beats
-/// a bot check, which beats a network error, which beats "no direct URL".
+/// How much an error says about the track: a refusal for good beats YouTube's own reason it
+/// cannot be played, which beats a bot check, which beats a network error, which beats "no
+/// direct URL".
 fn telling(e: &YtError) -> u8 {
     match e {
+        YtError::Unplayable(_) => 4,
         YtError::Unavailable(r) if *r != no_direct_url().to_string() => 3,
         YtError::RateLimited => 2,
         YtError::Network(_) => 1,
@@ -287,10 +313,8 @@ fn telling(e: &YtError) -> u8 {
     }
 }
 
-fn is_bot_check(reason: &str) -> bool {
-    let r = reason.to_lowercase();
-    r.contains("not a bot") || r.contains("confirm you")
-}
+/// The longest YouTube text a mark keeps.
+const MAX_REASON_CHARS: usize = 300;
 
 /// The best audio stream of a player response, at `now` (unix seconds).
 pub fn parse_player(v: &Value, now: u64) -> Result<ResolvedStream> {
@@ -308,12 +332,16 @@ pub fn parse_player_with(v: &Value, now: u64, quality: Quality) -> Result<Resolv
             .or_else(|| ps["messages"][0].as_str())
             .unwrap_or(status)
             .to_owned();
-        return Err(if is_bot_check(&reason) {
-            YtError::RateLimited
-        } else if reason.is_empty() {
-            no_direct_url()
-        } else {
-            YtError::Unavailable(reason)
+        return Err(match classify_status(status, &reason) {
+            Verdict::BotCheck => YtError::RateLimited,
+            Verdict::Unplayable(kind) => {
+                // No words from YouTube (only the status): the kind's own label is the reason.
+                let said = ps["reason"].as_str().or_else(|| ps["messages"][0].as_str()).unwrap_or("").trim();
+                let reason = if said.is_empty() { kind.label().to_owned() } else { said.chars().take(MAX_REASON_CHARS).collect() };
+                YtError::Unplayable(Unplayable { kind, reason })
+            }
+            Verdict::Transient if reason.is_empty() => no_direct_url(),
+            Verdict::Transient => YtError::Unavailable(reason),
         });
     }
     let formats = v["streamingData"]["adaptiveFormats"]
@@ -366,6 +394,7 @@ fn container(f: &Value) -> Option<Container> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mixtape_core::UnplayableKind;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -409,11 +438,144 @@ mod tests {
     }
 
     #[test]
-    fn login_required_is_unavailable_with_reason() {
+    fn private_video_is_unplayable_with_youtubes_words() {
         match parse_player(&fixture("player_unplayable.json"), 0) {
-            Err(YtError::Unavailable(r)) => assert!(r.contains("private")),
+            Err(YtError::Unplayable(u)) => {
+                assert_eq!(u.kind, UnplayableKind::Private);
+                assert_eq!(u.reason, "This video is private");
+            }
             other => panic!("{other:?}"),
         }
+    }
+
+    /// The `playabilityStatus` each client gave in a capture (`playability_*` fixtures).
+    fn captured(case: &str, hl: &str) -> Vec<(String, Value)> {
+        let f = fixture(&format!("playability_{case}_{hl}.json"));
+        f["clients"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| (c["client"].as_str().unwrap().to_owned(), json!({ "playabilityStatus": c["playabilityStatus"] })))
+            .collect()
+    }
+
+    #[test]
+    fn the_captured_takedown_is_copyright_for_every_client_and_language() {
+        let words = [
+            ("ru", "Оно было удалено в связи с нарушением авторских прав по запросу, отправленному пользователем Believe Distribution Service."),
+            ("uk", "Його вилучено через запит Believe Distribution Service на видалення відео через порушення авторських прав."),
+            ("en", "It was removed following a copyright removal request by Believe Distribution Service"),
+        ];
+        for (hl, text) in words {
+            let all = captured("takedown", hl);
+            assert_eq!(all.len(), 4);
+            for (client, v) in all {
+                match parse_player(&v, 0) {
+                    Err(YtError::Unplayable(u)) => {
+                        assert_eq!((u.kind, u.reason.as_str()), (UnplayableKind::Copyright, text), "{hl} {client}");
+                    }
+                    other => panic!("{hl} {client}: {other:?}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_captured_missing_id_is_removed_and_the_reel_client_says_nothing() {
+        for hl in ["ru", "uk", "en"] {
+            for (client, v) in captured("missing", hl) {
+                match parse_player(&v, 0) {
+                    Err(YtError::Unplayable(u)) => {
+                        assert_eq!(u.kind, UnplayableKind::Removed, "{hl} {client}");
+                        assert!(!u.reason.is_empty());
+                    }
+                    // The Reel endpoint answers a missing id with no player response at all.
+                    Err(YtError::Unavailable(r)) if client == "Android Reel" => {
+                        assert_eq!(r, no_direct_url().to_string());
+                    }
+                    other => panic!("{hl} {client}: {other:?}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn captured_bot_checks_are_rate_limits_in_every_language() {
+        for hl in ["ru", "uk", "en"] {
+            let mut seen = 0;
+            for (client, v) in captured("botcheck", hl) {
+                // visionOS gave no status in the English capture; OK is not a refusal.
+                if !matches!(v["playabilityStatus"]["status"].as_str(), Some(s) if s != "OK") {
+                    continue;
+                }
+                seen += 1;
+                let e = parse_player(&v, 0).unwrap_err();
+                assert!(matches!(e, YtError::RateLimited), "{hl} {client}: {e:?}");
+            }
+            assert!(seen >= 2, "{hl}");
+        }
+    }
+
+    #[test]
+    fn a_captured_age_gate_is_age_where_a_client_says_so_and_never_a_mark_elsewhere() {
+        for hl in ["ru", "uk", "en"] {
+            let mut ages = 0;
+            for (client, v) in captured("age", hl) {
+                match parse_player(&v, 0) {
+                    Err(YtError::Unplayable(u)) => {
+                        assert_eq!(u.kind, UnplayableKind::Age, "{hl} {client}");
+                        ages += 1;
+                    }
+                    // visionOS: «This video is unavailable» with UNPLAYABLE; the Russian VR
+                    // clients only say «Sign in to your account».
+                    Err(YtError::Unavailable(_)) => {}
+                    other => panic!("{hl} {client}: {other:?}"),
+                }
+            }
+            assert!(ages >= 1, "{hl}: at least one client (the Reel one) names the age gate");
+        }
+    }
+
+    #[test]
+    fn age_status_and_odd_wording() {
+        let age = |status: &str, reason: &str| {
+            parse_player(&json!({"playabilityStatus": {"status": status, "reason": reason}}), 0).unwrap_err()
+        };
+        assert!(matches!(age("AGE_VERIFICATION_REQUIRED", ""), YtError::Unplayable(u) if u.kind == UnplayableKind::Age));
+        assert!(matches!(age("UNPLAYABLE", "not on this app"), YtError::Unavailable(_)));
+        assert!(matches!(age("UNPLAYABLE", "Sign in to confirm you’re not a bot"), YtError::RateLimited));
+    }
+
+    #[test]
+    fn the_reason_is_cut_at_300_chars_and_a_missing_one_falls_back_to_the_label() {
+        let long = "й".repeat(1000);
+        let v = json!({"playabilityStatus": {"status": "ERROR", "reason": long}});
+        match parse_player(&v, 0) {
+            Err(YtError::Unplayable(u)) => assert_eq!(u.reason.chars().count(), 300),
+            other => panic!("{other:?}"),
+        }
+        for v in [json!({"playabilityStatus": {"status": "ERROR"}}), json!({"playabilityStatus": {"status": "ERROR", "reason": "  "}})] {
+            match parse_player(&v, 0) {
+                Err(YtError::Unplayable(u)) => {
+                    assert_eq!(u.kind, UnplayableKind::Removed);
+                    assert_eq!(u.reason, UnplayableKind::Removed.label());
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn telling_puts_a_refusal_for_good_above_everything() {
+        let u = YtError::Unplayable(Unplayable { kind: UnplayableKind::Age, reason: "x".into() });
+        let order = [
+            telling(&u),
+            telling(&YtError::Unavailable("why".into())),
+            telling(&YtError::RateLimited),
+            telling(&YtError::Network("n".into())),
+            telling(&no_direct_url()),
+        ];
+        assert_eq!(order, [4, 3, 2, 1, 0]);
     }
 
     #[test]
@@ -491,9 +653,74 @@ mod tests {
         let n = clients.len();
         let r = DirectResolver::new(reqwest::Client::new(), clients, "en", "US").with_api(api);
         match r.resolve_one(&TrackId::new("dQw4w9WgXcQ")).await {
-            Err(YtError::Unavailable(reason)) => assert!(reason.contains("private")),
+            Err(YtError::Unplayable(u)) => {
+                assert_eq!(u.kind, UnplayableKind::Private);
+                assert!(u.reason.contains("private"));
+            }
             other => panic!("{other:?}"),
         }
+        assert_eq!(hits.load(Ordering::SeqCst), n, "LOGIN_REQUIRED may differ per client: all are asked");
+    }
+
+    fn status(status: &str, reason: &str) -> Value {
+        json!({"playabilityStatus": {"status": status, "reason": reason}})
+    }
+
+    #[tokio::test]
+    async fn the_client_loop_stops_at_the_first_error_status() {
+        let (api, hits) = serve(vec![
+            status("UNPLAYABLE", "This video is not available on this app"),
+            status("ERROR", "It was removed following a copyright removal request by X"),
+            fixture("player_ok.json"),
+        ])
+        .await;
+        let clients = parse_clients(DEFAULT_CLIENTS).unwrap();
+        assert!(clients.len() >= 3);
+        let r = DirectResolver::new(reqwest::Client::new(), clients, "en", "US").with_api(api);
+        match r.resolve_one(&TrackId::new("dQw4w9WgXcQ")).await {
+            Err(YtError::Unplayable(u)) => assert_eq!(u.kind, UnplayableKind::Copyright),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 2, "the third client is never asked");
+    }
+
+    #[tokio::test]
+    async fn an_odd_unplayable_refusal_is_not_final_another_client_plays() {
+        let (api, hits) = serve(vec![
+            status("UNPLAYABLE", "something this client says"),
+            fixture("player_ok.json"),
+        ])
+        .await;
+        let clients = parse_clients(DEFAULT_CLIENTS).unwrap();
+        let r = DirectResolver::new(reqwest::Client::new(), clients, "en", "US").with_api(api);
+        let s = r.resolve_one(&TrackId::new("dQw4w9WgXcQ")).await.unwrap();
+        assert_eq!(s.itag, 251);
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_bot_check_in_every_client_is_a_rate_limit_not_a_mark() {
+        let (api, hits) = serve(vec![fixture("player_bot.json")]).await;
+        let clients = parse_clients(DEFAULT_CLIENTS).unwrap();
+        let n = clients.len();
+        let r = DirectResolver::new(reqwest::Client::new(), clients, "ru", "UA").with_api(api);
+        let e = r.resolve_one(&TrackId::new("dQw4w9WgXcQ")).await.unwrap_err();
+        assert!(matches!(e, YtError::RateLimited), "{e:?}");
         assert_eq!(hits.load(Ordering::SeqCst), n);
+    }
+
+    #[tokio::test]
+    async fn a_client_specific_error_status_after_an_unplayable_refusal_keeps_the_first_kind() {
+        let (api, _) = serve(vec![
+            status("LOGIN_REQUIRED", "This video is private"),
+            status("ERROR", "This video is unavailable"),
+        ])
+        .await;
+        let clients = parse_clients(DEFAULT_CLIENTS).unwrap();
+        let r = DirectResolver::new(reqwest::Client::new(), clients, "en", "US").with_api(api);
+        match r.resolve_one(&TrackId::new("dQw4w9WgXcQ")).await {
+            Err(YtError::Unplayable(u)) => assert_eq!(u.kind, UnplayableKind::Private, "a tie keeps the first"),
+            other => panic!("{other:?}"),
+        }
     }
 }

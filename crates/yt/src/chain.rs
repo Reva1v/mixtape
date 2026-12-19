@@ -246,13 +246,19 @@ impl Memo {
 }
 
 /// The error to show when both ways failed: yt-dlp's, except that its tool, parse and «no
-/// data» errors give way to direct's own reason from YouTube (`Unavailable`, not the generic
-/// «no stream»); a dead sign-in (`Auth` from yt-dlp) always wins.
+/// data» errors give way to direct's own reason from YouTube (`Unplayable`, or `Unavailable`
+/// that is not the generic «no stream»); a dead sign-in (`Auth` from yt-dlp) always wins.
+///
+/// The chain stays conservative about marking a track: direct's `Unplayable` is kept only
+/// when yt-dlp failed in a way that says nothing (`Tool`, `Parse`, no data). A yt-dlp rate
+/// limit, network error, sign-in error or transient `Unavailable` wins, so no mark follows;
+/// yt-dlp's own `Unplayable` is final.
 pub fn pick_error(direct: Option<YtError>, ytdlp: YtError) -> YtError {
     if matches!(ytdlp, YtError::Auth) {
         return ytdlp;
     }
     match (direct, &ytdlp) {
+        (Some(e @ YtError::Unplayable(_)), YtError::Tool(_) | YtError::Parse(_)) => e,
         (Some(YtError::Unavailable(reason)), YtError::Tool(_) | YtError::Parse(_))
             if YtError::Unavailable(reason.clone()).to_string() != no_direct_url().to_string() =>
         {
@@ -698,6 +704,7 @@ fn now_unix_ms() -> u64 {
 mod tests {
     use super::*;
     use crate::resolver::Container;
+    use mixtape_core::{Unplayable, UnplayableKind};
     use std::sync::atomic::AtomicUsize;
     use tokio::sync::Notify;
 
@@ -918,9 +925,14 @@ mod tests {
         Ok,
         RateLimited,
         Unavailable,
+        Unplayable,
         NoUrl,
         Network,
         Parse,
+    }
+
+    fn gone(kind: UnplayableKind, reason: &str) -> YtError {
+        YtError::Unplayable(Unplayable { kind, reason: reason.into() })
     }
 
     fn direct_err(a: Ans) -> YtError {
@@ -928,6 +940,7 @@ mod tests {
             Ans::Ok => unreachable!(),
             Ans::RateLimited => YtError::RateLimited,
             Ans::Unavailable => unavailable("Private video"),
+            Ans::Unplayable => gone(UnplayableKind::Copyright, "direct text"),
             Ans::NoUrl => no_direct_url(),
             Ans::Network => YtError::Network("down".into()),
             Ans::Parse => YtError::Parse("bad json".into()),
@@ -1004,8 +1017,10 @@ mod tests {
         Ok(YtdlpRun),
         Tool,
         Unavailable,
+        Unplayable,
         Auth,
         Network,
+        RateLimited,
     }
 
     #[derive(Default)]
@@ -1046,6 +1061,8 @@ mod tests {
                             Fb::Ok(run) => Ok((stream(i.as_str()), run)),
                             Fb::Tool => Err(YtError::Tool("boom".into())),
                             Fb::Unavailable => Err(unavailable("Video removed")),
+                            Fb::Unplayable => Err(gone(UnplayableKind::Removed, "yt-dlp text")),
+                            Fb::RateLimited => Err(YtError::RateLimited),
                             Fb::Auth => Err(YtError::Auth),
                             Fb::Network => Err(YtError::Network("offline".into())),
                         };
@@ -1211,6 +1228,58 @@ mod tests {
         r.fallback.script(a.as_str(), Fb::Tool);
         let e = r.chain.resolve_one(&a).await.unwrap_err();
         assert!(matches!(e, YtError::Tool(_)), "{e:?}");
+    }
+
+    #[test]
+    fn pick_error_table_for_a_refusal_for_good() {
+        let direct = || Some(gone(UnplayableKind::Copyright, "direct text"));
+        // Direct wins over yt-dlp saying nothing.
+        for weak in [YtError::Tool("boom".into()), YtError::Parse("bad".into()), crate::resolver::no_data()] {
+            match pick_error(direct(), weak) {
+                YtError::Unplayable(u) => assert_eq!((u.kind, u.reason.as_str()), (UnplayableKind::Copyright, "direct text")),
+                other => panic!("{other:?}"),
+            }
+        }
+        // yt-dlp's rate limit, network error and dead sign-in win: nothing is marked.
+        for strong in [YtError::RateLimited, YtError::Network("x".into()), YtError::Auth] {
+            let e = pick_error(direct(), strong);
+            assert!(e.unplayable().is_none(), "{e:?}");
+        }
+        // yt-dlp's transient Unavailable wins too (the chain stays conservative).
+        let e = pick_error(direct(), unavailable("Video unavailable"));
+        assert!(matches!(e, YtError::Unavailable(_)), "{e:?}");
+        // yt-dlp's own verdict is kept, whatever direct said.
+        let e = pick_error(direct(), gone(UnplayableKind::Region, "yt-dlp text"));
+        assert!(matches!(&e, YtError::Unplayable(u) if u.kind == UnplayableKind::Region), "{e:?}");
+        let e = pick_error(None, gone(UnplayableKind::Region, "yt-dlp text"));
+        assert!(e.unplayable().is_some());
+        let e = pick_error(Some(unavailable("Private video")), gone(UnplayableKind::Removed, "t"));
+        assert!(e.unplayable().is_some(), "{e:?}");
+        // No direct verdict and yt-dlp saying nothing: nothing to mark.
+        let e = pick_error(None, YtError::Tool("boom".into()));
+        assert!(e.unplayable().is_none());
+    }
+
+    #[tokio::test]
+    async fn the_chain_still_asks_ytdlp_after_a_direct_verdict_and_keeps_it_only_if_ytdlp_says_nothing() {
+        let a = tid(1);
+        // yt-dlp crashes: direct's refusal for good is the answer.
+        let r = rig_with(FakeDirect::failing(Ans::Unplayable));
+        r.fallback.script(a.as_str(), Fb::Tool);
+        let e = r.chain.resolve_one(&a).await.unwrap_err();
+        assert!(matches!(&e, YtError::Unplayable(u) if u.reason == "direct text"), "{e:?}");
+        assert_eq!(r.fallback.calls().len(), 1, "direct never decides: yt-dlp was asked");
+        // yt-dlp is rate limited: no mark.
+        r.fallback.script(a.as_str(), Fb::RateLimited);
+        let e = r.chain.resolve_one(&a).await.unwrap_err();
+        assert!(matches!(e, YtError::RateLimited), "{e:?}");
+        // yt-dlp has its own verdict.
+        r.fallback.script(a.as_str(), Fb::Unplayable);
+        let e = r.chain.resolve_one(&a).await.unwrap_err();
+        assert!(matches!(&e, YtError::Unplayable(u) if u.reason == "yt-dlp text"), "{e:?}");
+        // yt-dlp plays it: no error at all.
+        r.fallback.script(a.as_str(), Fb::Ok(YtdlpRun::Anonymous));
+        assert!(r.chain.resolve_one(&a).await.is_ok());
     }
 
     #[tokio::test]
