@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { render } from "svelte/server";
 import type { Track } from "$lib/ipc/bindings/Track";
-import { locale } from "$lib/i18n";
+import { locale, t } from "$lib/i18n";
 import TrackRow from "./TrackRow.svelte";
 
 const track = {
@@ -99,7 +99,7 @@ describe("a track YouTube will not play (spec 017)", () => {
 
   it("falls back to the label for the tooltip when there is no reason text", () => {
     const out = row({ ...marked, unplayable: { kind: "region", reason: "" } } as Track);
-    expect(out).toContain('title="Not available in your region"');
+    expect(out).toContain(`title="${t.unplayable.region}"`);
   });
 
   it("leaves an unmarked row as it was", () => {

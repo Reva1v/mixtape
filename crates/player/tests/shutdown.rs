@@ -18,6 +18,8 @@ fn start(db: &Db, root: &std::path::Path, events: Arc<Mutex<Vec<String>>>) -> Ar
             PlayerEvent::Error(_) => "error",
             PlayerEvent::PreviewEnded { .. } => "preview-ended",
             PlayerEvent::AutoplayDue(_) => "autoplay-due",
+            PlayerEvent::Unplayable { .. } => "unplayable",
+            PlayerEvent::Skipped { .. } => "skipped",
         };
         events.lock().unwrap().push(name.into());
     });
