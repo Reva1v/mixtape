@@ -1282,3 +1282,126 @@ fn a_junction_out_of_the_data_directory_is_refused() {
     write(&t, "library/secret.webm", b"top secret");
     assert!(judged(&t, 100).is_ok());
 }
+
+// ---------- gaps found by mutation checks (spec 017) ----------
+
+/// A directory link that needs no privilege: a symlink on Unix, a junction on Windows.
+fn link_dir(target: &Path, link: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link).is_ok()
+    }
+    #[cfg(windows)]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+}
+
+#[test]
+fn a_library_folder_linked_to_another_folder_of_the_data_directory_is_refused() {
+    // `library` points at `covers`: the file is inside the data directory, but not in `library/`.
+    let s = with_row("library/c.webm", FileLocation::Library);
+    write(&s, "covers/c.webm", b"12345");
+    if !link_dir(&s.root.path().join("covers"), &s.root.path().join("library")) {
+        eprintln!("skipped: this system does not let the test create directory links");
+        return;
+    }
+    assert_eq!(judged(&s, 100), Err(Refused::Outside));
+    // The cache folder linked to library/ does not make a library file servable as cache either.
+    let t = with_row("cache/a.webm", FileLocation::Cache);
+    write(&t, "library/a.webm", b"12345");
+    if link_dir(&t.root.path().join("library"), &t.root.path().join("cache")) {
+        assert_eq!(judged(&t, 100), Err(Refused::Outside));
+    }
+}
+
+#[test]
+fn a_head_is_checked_at_its_edges_and_loudness_must_be_finite() {
+    let head = |size: u64, lufs: Option<f64>, peak: Option<f64>| Head {
+        container: "webm".into(),
+        size,
+        lufs,
+        true_peak: peak,
+        source_id: None,
+    };
+    let id = tid(ID);
+    assert!(head(0, None, None).checked(&id).is_err(), "empty");
+    assert_eq!(head(1, None, None).checked(&id).unwrap().size, 1);
+    assert_eq!(
+        head(MAX_FETCH_BYTES, None, None).checked(&id).unwrap().size,
+        MAX_FETCH_BYTES,
+        "exactly the limit"
+    );
+    assert!(head(MAX_FETCH_BYTES + 1, None, None).checked(&id).is_err());
+    let ok = head(5, Some(-9.0), Some(-1.0)).checked(&id).unwrap();
+    assert_eq!((ok.lufs, ok.true_peak), (Some(-9.0), Some(-1.0)));
+    let bad = head(5, Some(f64::NAN), Some(f64::INFINITY)).checked(&id).unwrap();
+    assert_eq!((bad.lufs, bad.true_peak), (None, None), "not finite: dropped");
+}
+
+#[tokio::test]
+async fn an_empty_file_announced_and_ended_leaves_nothing() {
+    // A head of size 0 with a matching empty checksum is consistent, and still not a file.
+    let (phone, got) = against(vec![head(0), end(&[])]).await;
+    assert!(
+        matches!(got, Err(FetchFailure::Peer(PeerError::Protocol(_)))),
+        "{got:?}"
+    );
+    assert_nothing(&phone, ID);
+}
+
+#[tokio::test]
+async fn another_pc_answering_is_refused() {
+    let (pc, phone) = (side(), side());
+    pair_up(&pc, &phone).await;
+    add_track(&phone.db, ID);
+    let body = bytes(100);
+    let (a, mut b) = tokio::io::duplex(1 << 20);
+    // The right key (a PC that knows the secret) but another device id.
+    let db = pc.db.clone();
+    let server = tokio::spawn(async move {
+        let hello = read_hello(&mut b).await?;
+        let key = db.read(|c| Ok(peer_store::pairing(c)?.unwrap().key)).unwrap();
+        let mut s = Session::server(b, &hello, "some-other-pc", &key).await?;
+        let _ = s.recv().await?;
+        for m in [head(100), chunk(&body), end(&body)] {
+            s.send(&m).await?;
+        }
+        Ok::<(), PeerError>(())
+    });
+    let got = fetch(a, &phone, ID).await;
+    let _ = server.await;
+    assert!(
+        matches!(got, Err(FetchFailure::Peer(PeerError::Protocol(_)))),
+        "{got:?}"
+    );
+    assert_nothing(&phone, ID);
+}
+
+#[tokio::test]
+async fn a_replaced_copy_with_a_path_that_leaves_the_data_directory_is_not_deleted() {
+    let body = bytes(2000);
+    let (pc, phone) = rig(&body).await;
+    put_file(
+        &phone,
+        ID,
+        &format!("cache/{ID}.webm"),
+        FileLocation::Cache,
+        b"old cached audio",
+    );
+    // A damaged row: the path climbs out of `cache/` to a file that is not the track's.
+    std::fs::write(phone.root.path().join("victim.webm"), b"not yours").unwrap();
+    set_path(&phone, "cache/../victim.webm");
+    let (sent, got) = run(&pc, &phone, ID).await;
+    sent.unwrap();
+    got.unwrap();
+    assert_eq!(
+        std::fs::read(phone.root.path().join("victim.webm")).unwrap(),
+        b"not yours"
+    );
+}
