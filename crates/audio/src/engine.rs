@@ -1029,7 +1029,15 @@ impl State {
             .out
             .as_ref()
             .is_some_and(|o| o.shared.failed.load(Ordering::Acquire));
-        if failed {
+        let playing = self.playing;
+        let stalled = self
+            .out
+            .as_mut()
+            .is_some_and(|o| o.stalled(playing, Instant::now()));
+        if stalled {
+            tracing::warn!("audio callbacks stopped without an error, reopening the device");
+        }
+        if failed || stalled {
             self.close_output();
             self.reopen_at = Instant::now();
         }
@@ -2258,7 +2266,7 @@ mod tests {
 
     // ---------- a fake device: the test plays the callback's part ----------
 
-    use crate::output::Renderer;
+    use crate::output::{Renderer, STALL_AFTER, STALL_STARTUP};
     use std::sync::atomic::{AtomicBool, AtomicUsize};
     use std::sync::{Arc, Mutex};
 
@@ -2683,5 +2691,176 @@ mod tests {
         assert_eq!(st.fader, 1.0);
         st.handle(Command::Fader { level: f32::NAN, ms: 0 });
         assert_eq!(st.fader, 1.0);
+    }
+    // ---------- the device goes silent without an error ----------
+
+    impl Device {
+        /// The device stops calling back, reports nothing and keeps its stream open.
+        fn go_silent(&self) {
+            let slot = self.slot.lock().unwrap();
+            let (_, running) = slot.as_ref().expect("an open device");
+            running.store(false, Ordering::Release);
+        }
+    }
+
+    fn backdate(st: &mut State, ago: Duration) {
+        st.out.as_mut().unwrap().backdate_stall(ago);
+    }
+
+    /// An engine playing A for 200 ms with a healthy device.
+    fn playing_engine() -> (State, Receiver<EngineEvent>, Device) {
+        let (mut st, rx, dev) = engine();
+        load(&mut st, A, 0, true);
+        st.turn();
+        play_ms(&mut st, &dev, 200);
+        (st, rx, dev)
+    }
+
+    #[test]
+    fn a_silent_device_is_reopened_where_it_stopped() {
+        let (mut st, _rx, dev) = playing_engine();
+        let before = position(&st).unwrap();
+        assert!(before.1 >= 150, "{before:?}");
+        dev.go_silent();
+        st.turn();
+        assert_eq!(dev.opened(), 1);
+
+        backdate(&mut st, STALL_AFTER - Duration::from_millis(100));
+        st.turn();
+        assert_eq!(dev.opened(), 1, "not stalled long enough");
+
+        backdate(&mut st, Duration::from_millis(200));
+        st.turn();
+        assert_eq!(dev.opened(), 2, "rebuilt after the stall");
+        assert!(dev.running());
+        let at = position(&st).unwrap();
+        assert_eq!(at.0, A);
+        assert!(at.1.abs_diff(before.1) <= 40, "{at:?} vs {before:?}");
+
+        let heard = play_ms(&mut st, &dev, 200);
+        assert!(peak(&heard[RATE as usize / 50 * 2..]) > 0.05, "sound is back");
+        let after = position(&st).unwrap();
+        assert!(after.1 > at.1 + 100, "{after:?}");
+        assert!(st.playing);
+    }
+
+    #[test]
+    fn a_stall_is_noticed_in_time_by_the_sleeping_thread() {
+        let (mut st, _rx, dev) = playing_engine();
+        dev.go_silent();
+        st.turn();
+        let wait = st.next_wait().unwrap();
+        assert!(wait <= MAX_WAIT, "{wait:?}");
+        assert!(STALL_AFTER > MAX_WAIT * 10);
+    }
+
+    #[test]
+    fn no_stall_while_paused_or_suspended() {
+        let (mut st, _rx, dev) = playing_engine();
+        st.handle(Command::Pause);
+        st.turn();
+        dev.go_silent();
+        backdate(&mut st, STALL_STARTUP * 2);
+        st.turn();
+        quiet_for_a_while(&mut st);
+        st.turn();
+        assert!(st.out.as_ref().unwrap().suspended_for().is_some());
+        backdate(&mut st, STALL_STARTUP * 2);
+        st.turn();
+        assert_eq!(dev.opened(), 1, "a paused stream is allowed to be quiet");
+
+        // A long pause does not count against the resume: the grace starts at the Play.
+        backdate(&mut st, Duration::from_secs(10));
+        st.handle(Command::Play);
+        st.turn();
+        assert_eq!(dev.opened(), 1);
+        assert!(dev.running(), "resumed");
+        play_ms(&mut st, &dev, 100);
+        assert_eq!(dev.opened(), 1);
+    }
+
+    #[test]
+    fn a_new_run_after_a_pause_gets_the_grace_period() {
+        // Paused without suspending (the thread slept), then Play: the old counters are stale.
+        let (mut st, _rx, dev) = playing_engine();
+        st.handle(Command::Pause);
+        st.turn();
+        backdate(&mut st, Duration::from_secs(30));
+        st.handle(Command::Play);
+        st.turn();
+        assert_eq!(dev.opened(), 1, "the grace starts at the Play");
+        backdate(&mut st, STALL_AFTER * 2);
+        dev.go_silent();
+        st.turn();
+        assert_eq!(dev.opened(), 1, "a silent start is judged by the startup limit");
+        backdate(&mut st, STALL_STARTUP);
+        st.turn();
+        assert_eq!(dev.opened(), 2);
+    }
+
+    #[test]
+    fn the_first_moments_after_open_are_a_grace_period() {
+        let (mut st, _rx, dev) = engine();
+        load(&mut st, A, 0, true);
+        st.turn();
+        // The device has not called back yet (Bluetooth sink waking up).
+        dev.go_silent();
+        st.turn();
+        backdate(&mut st, STALL_AFTER + Duration::from_millis(500));
+        st.turn();
+        assert_eq!(dev.opened(), 1, "still within the startup grace");
+        backdate(&mut st, STALL_STARTUP);
+        st.turn();
+        assert_eq!(dev.opened(), 2, "a stream that never calls back is rebuilt");
+    }
+
+    #[test]
+    fn a_drained_ring_is_not_a_stall() {
+        let (mut st, _rx, dev) = playing_engine();
+        // The device plays the ring dry and goes quiet before the engine refills it.
+        let mut pcm = Vec::new();
+        dev.render(RATE * 4 / 10, &mut pcm);
+        dev.go_silent();
+        assert_eq!(st.out.as_ref().unwrap().fill().1, 0, "ring is empty");
+        backdate(&mut st, STALL_STARTUP * 2);
+        st.turn();
+        assert_eq!(dev.opened(), 1);
+    }
+
+    #[test]
+    fn a_device_that_stays_dead_is_not_reopened_faster_than_the_startup_limit() {
+        let (mut st, _rx, dev) = playing_engine();
+        dev.go_silent();
+        st.turn();
+        backdate(&mut st, STALL_AFTER + Duration::from_millis(100));
+        st.turn();
+        assert_eq!(dev.opened(), 2);
+        // The replacement is dead too: many turns in a short time change nothing.
+        dev.go_silent();
+        for _ in 0..50 {
+            st.turn();
+        }
+        assert_eq!(dev.opened(), 2);
+        backdate(&mut st, STALL_AFTER + Duration::from_millis(100));
+        for _ in 0..10 {
+            st.turn();
+        }
+        assert_eq!(dev.opened(), 2, "the old limit does not apply to a stream that never ran");
+        backdate(&mut st, STALL_STARTUP);
+        st.turn();
+        assert_eq!(dev.opened(), 3);
+        assert!(STALL_STARTUP > REOPEN_EVERY);
+    }
+
+    #[test]
+    fn a_frozen_process_is_not_a_stalled_device() {
+        let (mut st, _rx, dev) = playing_engine();
+        dev.go_silent();
+        st.turn();
+        // The engine thread itself did not run for a long time.
+        st.out.as_mut().unwrap().backdate_look(Duration::from_secs(5));
+        backdate(&mut st, STALL_STARTUP * 2);
+        st.turn();
+        assert_eq!(dev.opened(), 1);
     }
 }

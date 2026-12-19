@@ -238,6 +238,82 @@ fn write_frame(frame: &mut [f32], l: f32, r: f32) {
     }
 }
 
+/// A device that took frames before and then stops taking them this long, with data queued,
+/// has silently died (a route change that reported no error): rebuild the stream.
+/// Callbacks come every 10-40 ms, Bluetooth buffers reach a few hundred.
+pub(crate) const STALL_AFTER: Duration = Duration::from_millis(1500);
+/// The same for a stream that has not consumed anything since it opened, resumed or since
+/// playback started: a Bluetooth sink can take seconds before the first callback.
+pub(crate) const STALL_STARTUP: Duration = Duration::from_secs(4);
+/// Turns of the engine further apart than this mean the process was frozen, not the device.
+const STALL_GAP: Duration = Duration::from_millis(500);
+
+/// Detects a stream whose callbacks stopped without an error ([`Output::stalled`]).
+#[derive(Debug)]
+struct StallWatch {
+    /// `Shared::consumed` at the last look.
+    consumed: u64,
+    /// Since when `consumed` has not moved (or since the watch was restarted).
+    since: Instant,
+    /// When the engine last looked.
+    last: Instant,
+    /// Whether the last look was made while playing; a new run restarts the watch.
+    active: bool,
+    /// Whether the stream has consumed anything since the restart.
+    advanced: bool,
+}
+
+impl StallWatch {
+    fn new(now: Instant) -> Self {
+        Self {
+            consumed: 0,
+            since: now,
+            last: now,
+            active: false,
+            advanced: false,
+        }
+    }
+
+    /// Forgets what was seen: the next look starts a new grace period.
+    fn restart(&mut self) {
+        self.active = false;
+    }
+
+    /// One look at the stream. `active`: the engine is playing and the stream is not suspended.
+    /// `filled`: frames queued in the ring.
+    fn check(&mut self, now: Instant, consumed: u64, filled: u64, active: bool) -> bool {
+        let gap = now.saturating_duration_since(self.last);
+        self.last = now;
+        if !active {
+            self.active = false;
+            return false;
+        }
+        if !self.active || gap > STALL_GAP {
+            *self = Self {
+                consumed,
+                since: now,
+                last: now,
+                active: true,
+                advanced: false,
+            };
+            return false;
+        }
+        if consumed != self.consumed {
+            self.consumed = consumed;
+            self.since = now;
+            self.advanced = true;
+            return false;
+        }
+        if filled == 0 {
+            // Nothing queued (a starved source): nothing for the device to take.
+            self.since = now;
+            return false;
+        }
+        let limit = if self.advanced { STALL_AFTER } else { STALL_STARTUP };
+        now.saturating_duration_since(self.since) >= limit
+    }
+}
+
 /// The device side of an [`Output`].
 enum Stream {
     Device(cpal::Stream),
@@ -254,6 +330,7 @@ pub(crate) struct Output {
     pub rate: u32,
     /// Since when the stream is suspended (no callbacks); `None` while it runs.
     suspended_at: Option<Instant>,
+    stall: StallWatch,
 }
 
 impl Output {
@@ -279,7 +356,7 @@ impl Output {
         let on_error = {
             let shared = shared.clone();
             move |e: cpal::Error| {
-                tracing::warn!("audio stream error: {e}");
+                tracing::warn!(kind = ?e.kind(), "audio stream error: {e}");
                 if !matches!(
                     e.kind(),
                     cpal::ErrorKind::Xrun
@@ -306,6 +383,7 @@ impl Output {
             shared,
             rate,
             suspended_at: None,
+            stall: StallWatch::new(Instant::now()),
         })
     }
 
@@ -324,6 +402,7 @@ impl Output {
             shared,
             rate,
             suspended_at: None,
+            stall: StallWatch::new(Instant::now()),
         };
         (out, renderer, running)
     }
@@ -358,6 +437,7 @@ impl Output {
             Stream::Fake(running) => running.store(true, Ordering::Release),
         }
         self.suspended_at = None;
+        self.stall.restart();
         tracing::debug!("audio output resumed");
         Ok(())
     }
@@ -367,10 +447,31 @@ impl Output {
         self.suspended_at.map(|t| t.elapsed())
     }
 
+    /// Whether the device has stopped calling back without an error: `playing` (the engine
+    /// wants sound), the stream runs, frames are queued and none were taken for a while.
+    pub fn stalled(&mut self, playing: bool, now: Instant) -> bool {
+        let active = playing && self.suspended_at.is_none();
+        let consumed = self.shared.consumed.load(Ordering::Acquire);
+        let (_, filled) = self.fill();
+        self.stall.check(now, consumed, filled, active)
+    }
+
     /// Ring capacity and how much of it is filled, in frames.
     pub fn fill(&self) -> (u64, u64) {
         let cap = self.ring.buffer().capacity();
         ((cap / 2) as u64, ((cap - self.ring.slots()) / 2) as u64)
+    }
+
+    /// Test hook: pretends the frames stopped coming `ago` earlier than they did.
+    #[cfg(test)]
+    pub fn backdate_stall(&mut self, ago: Duration) {
+        self.stall.since -= ago;
+    }
+
+    /// Test hook: pretends the engine last looked `ago` earlier than it did.
+    #[cfg(test)]
+    pub fn backdate_look(&mut self, ago: Duration) {
+        self.stall.last -= ago;
     }
 
     /// Test hook: pretends the stream was suspended `ago` earlier than it was.
@@ -575,5 +676,71 @@ mod tests {
         let mut out = [0.0f32; 4];
         r.render(&mut out);
         assert_eq!(out, [1.0; 4]);
+    }
+
+    // ---------- stall watch (synthetic time) ----------
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    /// Looks every 100 ms (like the engine) from `from` to `to`; whether any look saw a stall.
+    fn watch(w: &mut StallWatch, from: Instant, to: Instant, consumed: u64, filled: u64) -> bool {
+        let mut t = from;
+        let mut fired = false;
+        while t < to {
+            t = (t + ms(100)).min(to);
+            fired |= w.check(t, consumed, filled, true);
+        }
+        fired
+    }
+
+    #[test]
+    fn stall_fires_after_the_limit_only_with_frames_queued() {
+        let t0 = Instant::now();
+        let mut w = StallWatch::new(t0);
+        assert!(!w.check(t0, 0, 100, true), "first look starts the grace");
+        // The device takes frames, then stops.
+        let t1 = t0 + ms(100);
+        assert!(!w.check(t1, 50, 100, true));
+        assert!(!watch(&mut w, t1, t1 + STALL_AFTER - ms(100), 50, 100));
+        assert!(w.check(t1 + STALL_AFTER, 50, 100, true));
+        // Nothing queued: nothing to take, no stall, and the count starts over.
+        let t2 = t1 + STALL_AFTER;
+        assert!(!w.check(t2 + ms(100), 50, 0, true));
+        assert!(!watch(&mut w, t2 + ms(100), t2 + ms(100) + STALL_AFTER - ms(100), 50, 100));
+    }
+
+    #[test]
+    fn stall_uses_the_startup_limit_until_the_first_frame() {
+        let t0 = Instant::now();
+        let mut w = StallWatch::new(t0);
+        w.check(t0, 0, 100, true);
+        assert!(!watch(&mut w, t0, t0 + STALL_STARTUP - ms(100), 0, 100));
+        assert!(w.check(t0 + STALL_STARTUP, 0, 100, true));
+    }
+
+    #[test]
+    fn stall_ignores_inactive_time_and_a_frozen_engine() {
+        let t0 = Instant::now();
+        let mut w = StallWatch::new(t0);
+        w.check(t0, 0, 100, true);
+        w.check(t0 + ms(50), 10, 100, true);
+        // Paused or suspended for a long time: never a stall, and the count starts anew.
+        assert!(!w.check(t0 + ms(100), 10, 100, false));
+        let t1 = t0 + ms(100) + STALL_STARTUP * 3;
+        assert!(!w.check(t1, 10, 100, false));
+        assert!(!w.check(t1 + ms(10), 10, 100, true));
+        assert!(!watch(&mut w, t1 + ms(10), t1 + STALL_AFTER, 10, 100));
+        // The engine itself was away for a long gap: restart, do not blame the device.
+        let t2 = t1 + STALL_STARTUP * 4;
+        assert!(!w.check(t2, 10, 100, true));
+        assert!(!w.check(t2 + ms(100), 10, 100, true));
+        // A restart (resume) also starts a new grace, with the startup limit.
+        w.restart();
+        let t3 = t2 + ms(200);
+        assert!(!w.check(t3, 10, 100, true));
+        assert!(!watch(&mut w, t3, t3 + STALL_STARTUP - ms(100), 10, 100));
+        assert!(w.check(t3 + STALL_STARTUP, 10, 100, true));
     }
 }
