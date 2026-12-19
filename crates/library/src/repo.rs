@@ -236,7 +236,10 @@ pub fn put_media_file(conn: &Connection, f: &MediaFile) -> Result<()> {
         FileLocation::Cache => TrackState::Cached,
         FileLocation::Library => TrackState::Downloaded,
     };
-    set_state(conn, &f.track_id, state)
+    set_state(conn, &f.track_id, state)?;
+    // Audio on this device beats whatever YouTube refused: the mark is stale from now on.
+    crate::unplayable::clear(conn, &f.track_id)?;
+    Ok(())
 }
 
 #[derive(Debug, Clone)]
@@ -395,11 +398,13 @@ pub fn liked_twins(conn: &Connection, id: &TrackId) -> Result<Vec<TrackId>> {
 /// is also true for a twin of a liked track (`TWIN_OF_T`). `duration_ms` is the current
 /// source's length when the track plays as an audio version of known length. `yt_plays` is
 /// YouTube's count as last stored (`set_yt_plays`); `my_plays` is `play_stats.play_count`, 0
-/// for a track never played.
+/// for a track never played. `unplayable` is the fresh mark of a track without audio here
+/// (`unplayable::get`'s rule, read in the same query).
 pub fn tracks_by_ids(conn: &Connection, ids: &[TrackId]) -> Result<Vec<Track>> {
     if ids.is_empty() {
         return Ok(Vec::new());
     }
+    let now = now_ms();
     let mut out: HashMap<String, Track> = HashMap::with_capacity(ids.len());
     for chunk in ids.chunks(500) {
         let ph = placeholders(chunk.len());
@@ -408,9 +413,11 @@ pub fn tracks_by_ids(conn: &Connection, ids: &[TrackId]) -> Result<Vec<Track>> {
                     CASE WHEN s.duration_ms > 0 THEN s.duration_ms ELSE t.duration_ms END,
                     COALESCE(t.cover_key, a.cover_key), t.state,
                     (t.liked = 1 OR EXISTS (SELECT 1 FROM tracks o WHERE o.liked = 1 AND {TWIN_OF_T})),
-                    t.yt_plays, COALESCE(p.play_count, 0)
+                    t.yt_plays, COALESCE(p.play_count, 0),
+                    u.kind, u.reason, u.checked_at
              FROM tracks t LEFT JOIN albums a ON a.id = t.album_id
              LEFT JOIN play_stats p ON p.track_id = t.id
+             LEFT JOIN track_unplayable u ON u.track_id = t.id AND t.state IN ('remote', 'broken')
              LEFT JOIN tracks s ON s.id = t.audio_id AND t.audio_pref = 'auto'
              WHERE t.id IN ({ph})"
         ))?;
@@ -429,6 +436,12 @@ pub fn tracks_by_ids(conn: &Connection, ids: &[TrackId]) -> Result<Vec<Track>> {
                 liked: r.get(8)?,
                 yt_plays: r.get::<_, Option<i64>>(9)?.map(|n| n.max(0) as u64),
                 my_plays: r.get::<_, i64>(10)?.clamp(0, u32::MAX as i64) as u32,
+                unplayable: match r.get::<_, Option<String>>(11)? {
+                    Some(kind) => {
+                        crate::unplayable::from_row(&kind, r.get::<_, String>(12)?, r.get::<_, i64>(13)?, now)
+                    }
+                    None => None,
+                },
             })
         })?;
         for t in rows {
@@ -881,6 +894,102 @@ pub(crate) mod tests {
 
     fn one(db: &Db, id: &str) -> Track {
         db.read(|c| tracks_by_ids(c, &[TrackId::from(id)])).unwrap().remove(0)
+    }
+
+    fn gone(kind: mixtape_core::UnplayableKind, reason: &str) -> mixtape_core::Unplayable {
+        mixtape_core::Unplayable { kind, reason: reason.into() }
+    }
+
+    fn media(id: &str, location: FileLocation) -> MediaFile {
+        MediaFile {
+            track_id: TrackId::from(id),
+            path: format!("library/{id}.webm"),
+            container: "webm".into(),
+            itag: Some(251),
+            size_bytes: 10,
+            sample_rate: Some(48_000),
+            location,
+        }
+    }
+
+    #[test]
+    fn tracks_by_ids_carry_the_fresh_mark_of_a_track_without_audio() {
+        use mixtape_core::UnplayableKind::{Copyright, Region};
+        let (_d, db) = db();
+        db.write(|t| {
+            for id in ["rem", "plain", "brk", "old", "dl", "cch"] {
+                upsert_track(t, &meta(id, id, ("UCx", "X"), None))?;
+            }
+            put_media_file(t, &media("brk", FileLocation::Library))?;
+            set_state(t, &TrackId::from("brk"), TrackState::Broken)?;
+            let now = now_ms();
+            crate::unplayable::mark(t, &TrackId::from("rem"), &gone(Copyright, "takedown"), now)?;
+            crate::unplayable::mark(t, &TrackId::from("brk"), &gone(Region, "geo"), now)?;
+            crate::unplayable::mark(t, &TrackId::from("old"), &gone(Copyright, "stale"), now)?;
+            // A mark that is already stale: back-dated just past the TTL.
+            t.execute(
+                "UPDATE track_unplayable SET checked_at = ?1 WHERE track_id = 'old'",
+                [now - crate::unplayable::UNPLAYABLE_TTL_MS - 1],
+            )?;
+            // Marks of tracks that got audio afterwards (written by hand, as an older build might).
+            for id in ["dl", "cch"] {
+                t.execute(
+                    "INSERT INTO track_unplayable(track_id, kind, reason, checked_at) VALUES (?1, 'removed', 'r', ?2)",
+                    rusqlite::params![id, now],
+                )?;
+            }
+            t.execute("UPDATE tracks SET state = 'downloaded' WHERE id = 'dl'", [])?;
+            t.execute("UPDATE tracks SET state = 'cached' WHERE id = 'cch'", [])?;
+            Ok(())
+        })
+        .unwrap();
+        let ids = ["cch", "rem", "plain", "dl", "old", "brk"].map(TrackId::from);
+        let got = db.read(|c| tracks_by_ids(c, &ids)).unwrap();
+        assert_eq!(got.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["cch", "rem", "plain", "dl", "old", "brk"], "order kept");
+        let marks: Vec<Option<(mixtape_core::UnplayableKind, &str)>> =
+            got.iter().map(|t| t.unplayable.as_ref().map(|u| (u.kind, u.reason.as_str()))).collect();
+        assert_eq!(
+            marks,
+            [None, Some((Copyright, "takedown")), None, None, None, Some((Region, "geo"))],
+            "remote and broken with a fresh mark only"
+        );
+    }
+
+    #[test]
+    fn a_mark_changes_no_other_field_of_the_row() {
+        let (_d, db) = db();
+        db.write(|t| {
+            upsert_track(t, &meta("a", "Song", ("UCx", "X"), Some(("MPa", "Album"))))?;
+            set_yt_plays(t, &TrackId::from("a"), Some(7), 1)?;
+            set_liked(t, &TrackId::from("a"), true)
+        })
+        .unwrap();
+        let before = one(&db, "a");
+        assert!(before.unplayable.is_none());
+        db.write(|t| {
+            crate::unplayable::mark(t, &TrackId::from("a"), &gone(mixtape_core::UnplayableKind::Age, "r"), now_ms()).map(|_| ())
+        })
+        .unwrap();
+        let after = one(&db, "a");
+        assert!(after.unplayable.is_some());
+        assert_eq!(Track { unplayable: None, ..after }, before);
+    }
+
+    #[test]
+    fn a_file_clears_the_mark_a_cache_fill_too() {
+        for location in [FileLocation::Library, FileLocation::Cache] {
+            let (_d, db) = db();
+            db.write(move |t| {
+                upsert_track(t, &meta("a", "A", ("UCx", "X"), None))?;
+                crate::unplayable::mark(t, &TrackId::from("a"), &gone(mixtape_core::UnplayableKind::Removed, "r"), now_ms())?;
+                put_media_file(t, &media("a", location))
+            })
+            .unwrap();
+            let t = one(&db, "a");
+            assert!(t.unplayable.is_none());
+            let rows: i64 = db.read(|c| Ok(c.query_row("SELECT count(*) FROM track_unplayable", [], |r| r.get(0))?)).unwrap();
+            assert_eq!(rows, 0, "the row is deleted, not only hidden");
+        }
     }
 
     #[test]
