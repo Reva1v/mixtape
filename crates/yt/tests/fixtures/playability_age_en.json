@@ -1,0 +1,37 @@
+{
+ "case": "age",
+ "videoId": "HtVdAasjOgU",
+ "hl": "en",
+ "capturedAt": "2026-12-19",
+ "clients": [
+  {
+   "client": "visionOS",
+   "playabilityStatus": {
+    "reason": "This video is unavailable",
+    "status": "UNPLAYABLE"
+   }
+  },
+  {
+   "client": "Android VR 1.61",
+   "playabilityStatus": {
+    "reason": "Sign in to confirm your age",
+    "status": "LOGIN_REQUIRED"
+   }
+  },
+  {
+   "client": "Android VR 1.43",
+   "playabilityStatus": {
+    "reason": "Sign in to confirm your age",
+    "status": "LOGIN_REQUIRED"
+   }
+  },
+  {
+   "client": "Android Reel",
+   "playabilityStatus": {
+    "reason": "This video may be inappropriate for some users.",
+    "reasonTitle": "You must sign in to view this video",
+    "status": "LOGIN_REQUIRED"
+   }
+  }
+ ]
+}

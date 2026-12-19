@@ -27,46 +27,46 @@ L and P start from F's merged branch; they share no file (`session`: L owns `str
 
 ## Phase 2: Agent F — types, classification, marks (foundation, blocks L and P)
 
-- [ ] T002 `crates/core/src/model.rs`: `UnplayableKind` (`as_str`/`parse`/`label` with `tr`), `Unplayable`,
+- [X] T002 `crates/core/src/model.rs`: `UnplayableKind` (`as_str`/`parse`/`label` with `tr`), `Unplayable`,
   `Track.unplayable` (plan). Tests: JSON round-trip, `Track` without the field deserialises, `skip_serializing_if`,
   `as_str`/`parse` for all 7 kinds and `parse("x") == None`, labels non-empty and distinct per language
-- [ ] T003 `crates/yt/examples/playability_probe.rs` + fixtures `crates/yt/tests/fixtures/playability_*.json`:
+- [X] T003 `crates/yt/examples/playability_probe.rs` + fixtures `crates/yt/tests/fixtures/playability_*.json`:
   `baAsUR851Eg` ru/en (status `ERROR`, the Believe text), a missing id ru/en, and private / region / age examples in
   ru/uk/en if the implementer finds public ids (record which in the fixture file name); noise keys stripped as in 016
-- [ ] T004 `crates/yt/src/playability.rs` (new, pure): `Verdict`, `classify_status`, the word table (plan). Tests: every
+- [X] T004 `crates/yt/src/playability.rs` (new, pure): `Verdict`, `classify_status`, the word table (plan). Tests: every
   table row in en/ru/uk, the fixtures' texts, case-insensitivity, `UNPLAYABLE` with an unknown reason → `Transient`,
   `LOGIN_REQUIRED` bot check in ru/uk/en → `BotCheck`, `LIVE_STREAM_OFFLINE`/`CONTENT_CHECK_REQUIRED`/`""` →
   `Transient`, «age» only as a word («page» does not match)
-- [ ] T005 `crates/yt/src/lib.rs`: `YtError::Unplayable`, `unplayable()`, `From<YtError> for AppError`; `resolver.rs`
+- [X] T005 `crates/yt/src/lib.rs`: `YtError::Unplayable`, `unplayable()`, `From<YtError> for AppError`; `resolver.rs`
   `clone_err`. Audit every `YtError::Unavailable` match in the workspace (list in the commit message); resolver
   consumers treat `Unplayable` as final. Tests: Display = label in each language, `unplayable()` some/none
-- [ ] T006 `crates/yt/src/direct.rs`: `parse_player_with` via `classify_status`, reason ≤ 300 chars, `telling` = 4 for
+- [X] T006 `crates/yt/src/direct.rs`: `parse_player_with` via `classify_status`, reason ≤ 300 chars, `telling` = 4 for
   `Unplayable`, the client loop stops at the first `ERROR`. Tests: fixtures → `Unplayable(Copyright)` with the ru/en
   text; missing id → `Removed`; a fake 3-client run `[UNPLAYABLE «not on this app», ERROR, OK]` → stops at 2 with
   `Unplayable`; `[UNPLAYABLE odd, OK]` → stream; bot check → `RateLimited`
-- [ ] T007 `crates/yt/src/resolver.rs` `classify` (plan) and `retry_anonymously` false for `Unplayable`. Tests: the real
+- [X] T007 `crates/yt/src/resolver.rs` `classify` (plan) and `retry_anonymously` false for `Unplayable`. Tests: the real
   line «Video unavailable. It was removed following a copyright removal request by Believe Distribution Service» →
   `Copyright` with that text; «Sign in to confirm your age» → `Age` (not `Auth`); «…is not available on this app» →
   transient; «Requested format is not available» → transient; private/members/premium/geo/terminated; every existing
   `classify` test still passes (texts where kept); a fake runner shows no anonymous retry after `Unplayable` and still
   one after `Tool`
-- [ ] T008 `crates/yt/src/chain.rs` `pick_error` (plan D3). Tests: table of (direct, yt-dlp) pairs incl. `Unplayable`
+- [X] T008 `crates/yt/src/chain.rs` `pick_error` (plan D3). Tests: table of (direct, yt-dlp) pairs incl. `Unplayable`
   vs `Tool`/`Parse`/no-data (direct wins), vs `RateLimited`/`Network`/`Auth` (yt-dlp wins), yt-dlp `Unplayable` kept
-- [ ] T009 `crates/library/migrations/015_track_unplayable.sql`, `db.rs` (`M::up`, `SCHEMA_FLOORS`). Tests: migration
+- [X] T009 `crates/library/migrations/015_track_unplayable.sql`, `db.rs` (`M::up`, `SCHEMA_FLOORS`). Tests: migration
   from the previous version keeps rows; table exists; cascade on track delete
-- [ ] T010 `crates/library/src/unplayable.rs` (new): `UNPLAYABLE_TTL_MS`, `mark`, `clear`, `get`, `fresh_among`
+- [X] T010 `crates/library/src/unplayable.rs` (new): `UNPLAYABLE_TTL_MS`, `mark`, `clear`, `get`, `fresh_among`
   (plan). Tests: mark without a track row / with a media file → false, nothing written; upsert refreshes time and
   reason; `get` at TTL−1 ms some, TTL+1 ms none; stale rows deleted by the next `mark`; unknown kind string → none;
   `fresh_among` with 1 200 ids across chunks; `clear` twice
-- [ ] T011 `crates/library/src/repo.rs`: `tracks_by_ids` fills `unplayable` (fresh, state `remote`/`broken`);
+- [X] T011 `crates/library/src/repo.rs`: `tracks_by_ids` fills `unplayable` (fresh, state `remote`/`broken`);
   `put_media_file` clears the mark. Tests: remote marked → some; downloaded/cached marked → none; broken → some;
   expired → none; `put_media_file` clears; order and other fields unchanged
-- [ ] T012 Every `Track { .. }` literal in the workspace gets `unplayable: None` (core, library, player, sync, session,
+- [X] T012 Every `Track { .. }` literal in the workspace gets `unplayable: None` (core, library, player, sync, session,
   examples, tests); `cargo check -p` per touched crate, then once `cargo check --workspace --all-targets` (F is alone
   in wave 1 on Rust, so this one workspace check is allowed)
-- [ ] T013 Regenerate ts-rs bindings (`Unplayable.ts`, `UnplayableKind.ts`, `Track.ts`) and compare with U's
+- [X] T013 Regenerate ts-rs bindings (`Unplayable.ts`, `UnplayableKind.ts`, `Track.ts`) and compare with U's
   hand-written ones (must be byte-identical; fix whichever is wrong)
-- [ ] T014 F's gates: `cargo test -p mixtape-core -p mixtape-library -p mixtape-yt`, clippy for the three
+- [X] T014 F's gates: `cargo test -p mixtape-core -p mixtape-library -p mixtape-yt`, clippy for the three
 
 ## Phase 3: Agent L — skip and toast (US1, US2)
 

@@ -1,0 +1,33 @@
+{
+ "case": "missing",
+ "videoId": "xxxxxxxxxxx",
+ "hl": "uk",
+ "capturedAt": "2026-12-19",
+ "clients": [
+  {
+   "client": "visionOS",
+   "playabilityStatus": {
+    "reason": "Це відео недоступне",
+    "status": "ERROR"
+   }
+  },
+  {
+   "client": "Android VR 1.61",
+   "playabilityStatus": {
+    "reason": "Це відео недоступне",
+    "status": "ERROR"
+   }
+  },
+  {
+   "client": "Android VR 1.43",
+   "playabilityStatus": {
+    "reason": "Це відео недоступне",
+    "status": "ERROR"
+   }
+  },
+  {
+   "client": "Android Reel",
+   "playabilityStatus": {}
+  }
+ ]
+}

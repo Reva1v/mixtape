@@ -25,6 +25,7 @@ pub mod search;
 pub mod settings;
 pub mod stats;
 pub mod twins;
+pub mod unplayable;
 pub mod views;
 pub mod ytm;
 

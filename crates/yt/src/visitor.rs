@@ -393,7 +393,10 @@ mod tests {
         let (v, fetches) = visitor(vec!["a", "b"]);
         let (vd, _) = visited(api, v);
         let e = vd.resolve(&TrackId::new("dQw4w9WgXcQ")).await.unwrap_err();
-        assert!(matches!(e, YtError::Unavailable(_)), "{e:?}");
+        assert!(
+            matches!(&e, YtError::Unplayable(u) if u.kind == mixtape_core::UnplayableKind::Private),
+            "a private video is a verdict, not a visitor problem: {e:?}"
+        );
         assert_eq!(fetches.load(Ordering::SeqCst), 1);
     }
 }

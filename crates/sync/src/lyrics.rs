@@ -579,6 +579,7 @@ mod tests {
             liked: false,
             yt_plays: None,
             my_plays: 0,
+            unplayable: None,
         }
     }
 

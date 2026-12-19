@@ -1,0 +1,37 @@
+{
+ "case": "age",
+ "videoId": "HtVdAasjOgU",
+ "hl": "uk",
+ "capturedAt": "2026-12-19",
+ "clients": [
+  {
+   "client": "visionOS",
+   "playabilityStatus": {
+    "reason": "Це відео недоступне",
+    "status": "UNPLAYABLE"
+   }
+  },
+  {
+   "client": "Android VR 1.61",
+   "playabilityStatus": {
+    "reason": "Увійдіть, щоб підтвердити свій вік",
+    "status": "LOGIN_REQUIRED"
+   }
+  },
+  {
+   "client": "Android VR 1.43",
+   "playabilityStatus": {
+    "reason": "Увійдіть, щоб підтвердити свій вік",
+    "status": "LOGIN_REQUIRED"
+   }
+  },
+  {
+   "client": "Android Reel",
+   "playabilityStatus": {
+    "reason": "Це відео може бути неприйнятним для деяких користувачів.",
+    "reasonTitle": "Щоб переглянути це відео, потрібно ввійти в обліковий запис",
+    "status": "LOGIN_REQUIRED"
+   }
+  }
+ ]
+}

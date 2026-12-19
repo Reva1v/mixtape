@@ -1,0 +1,36 @@
+{
+ "case": "takedown",
+ "videoId": "baAsUR851Eg",
+ "hl": "en",
+ "capturedAt": "2026-12-19",
+ "clients": [
+  {
+   "client": "visionOS",
+   "playabilityStatus": {
+    "reason": "It was removed following a copyright removal request by Believe Distribution Service",
+    "status": "ERROR"
+   }
+  },
+  {
+   "client": "Android VR 1.61",
+   "playabilityStatus": {
+    "reason": "It was removed following a copyright removal request by Believe Distribution Service",
+    "status": "ERROR"
+   }
+  },
+  {
+   "client": "Android VR 1.43",
+   "playabilityStatus": {
+    "reason": "It was removed following a copyright removal request by Believe Distribution Service",
+    "status": "ERROR"
+   }
+  },
+  {
+   "client": "Android Reel",
+   "playabilityStatus": {
+    "reason": "It was removed following a copyright removal request by Believe Distribution Service",
+    "status": "ERROR"
+   }
+  }
+ ]
+}

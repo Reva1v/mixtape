@@ -2,7 +2,7 @@
 import type { UnplayableKind } from "./UnplayableKind";
 
 /**
- * A permanent refusal: the kind, and YouTube's or yt-dlp's own text.
+ * A track YouTube will not play: the kind and YouTube's (or yt-dlp's) own words.
  */
 export type Unplayable = { kind: UnplayableKind, 
 /**

@@ -13,6 +13,7 @@ pub mod limits;
 pub mod loudness;
 pub mod meta;
 pub mod parse;
+pub mod playability;
 pub mod playlist_edit;
 pub mod plays;
 pub mod radio;
@@ -24,7 +25,7 @@ pub mod visitor;
 pub mod ytdlp_release;
 pub mod ytdlp_update;
 
-use mixtape_core::{AppError, ErrorKind, tr};
+use mixtape_core::{AppError, ErrorKind, Unplayable, tr};
 
 #[derive(Debug, thiserror::Error)]
 pub enum YtError {
@@ -47,6 +48,12 @@ pub enum YtError {
     /// This item cannot be played or downloaded; the text says why, in the app language.
     #[error("{0}")]
     Unavailable(String),
+    /// YouTube refuses this track for good (copyright, removed, private, region, age, members
+    /// or Premium only), and no other client or sign-in will change that. Only the resolvers
+    /// (direct, yt-dlp, chain) produce it; the text is the kind's short label, YouTube's own
+    /// words are in [`Unplayable::reason`].
+    #[error("{}", .0.kind.label())]
+    Unplayable(Unplayable),
     #[error("{}: {}", tr("Couldn't read the YouTube response", "Не вдалося розібрати відповідь YouTube", "не удалось разобрать ответ YouTube"), .0)]
     Parse(String),
     #[error("yt-dlp: {0}")]
@@ -54,6 +61,16 @@ pub enum YtError {
 }
 
 pub type Result<T> = std::result::Result<T, YtError>;
+
+impl YtError {
+    /// The mark for a track YouTube refuses for good; `None` for every transient failure.
+    pub fn unplayable(&self) -> Option<&Unplayable> {
+        match self {
+            Self::Unplayable(u) => Some(u),
+            _ => None,
+        }
+    }
+}
 
 impl From<reqwest::Error> for YtError {
     fn from(e: reqwest::Error) -> Self {
@@ -66,7 +83,11 @@ impl From<YtError> for AppError {
         let kind = match e {
             YtError::Network(_) => ErrorKind::Network,
             YtError::Auth => ErrorKind::Auth,
-            YtError::RateLimited | YtError::Unavailable(_) | YtError::Parse(_) | YtError::Tool(_) => {
+            YtError::RateLimited
+            | YtError::Unavailable(_)
+            | YtError::Unplayable(_)
+            | YtError::Parse(_)
+            | YtError::Tool(_) => {
                 ErrorKind::YouTube
             }
         };

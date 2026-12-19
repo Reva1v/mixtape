@@ -18,6 +18,7 @@ ytPlays?: number,
  */
 myPlays: number, 
 /**
- * YouTube will not play it, for good; a track with a media file is never treated as marked.
+ * Set while YouTube is known to refuse this track and no audio is on this device
+ * (`library::unplayable`); lists grey the row and the queue passes over it.
  */
 unplayable?: Unplayable, };
