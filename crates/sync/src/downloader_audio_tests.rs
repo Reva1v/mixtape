@@ -20,17 +20,27 @@ fn id(s: &str) -> TrackId {
 
 type Log = Arc<Mutex<Vec<String>>>;
 
+/// Videos the resolver answers as broadcasts.
+#[derive(Default)]
+struct Air {
+    on: std::collections::HashSet<TrackId>,
+    /// Their first link is an expired file link; by the next request they are on air.
+    going: std::collections::HashSet<TrackId>,
+}
+
 /// Hands out the test server's URL for every id and logs what it was asked.
 struct UrlResolver {
     url: String,
+    expired: String,
     size: u64,
     log: Log,
+    air: Arc<Mutex<Air>>,
 }
 
 impl Resolve for UrlResolver {
     fn resolve_one<'a>(&'a self, id: &'a TrackId) -> ResolveFuture<'a> {
         self.log.lock().unwrap().push(format!("resolve:{id}"));
-        let stream = ResolvedStream {
+        let mut stream = ResolvedStream {
             url: self.url.clone(),
             itag: 251,
             container: Container::Webm,
@@ -38,6 +48,20 @@ impl Resolve for UrlResolver {
             duration_ms: 1000,
             expires_at: u64::MAX,
         };
+        let mut air = self.air.lock().unwrap();
+        if air.on.contains(id) {
+            stream = ResolvedStream {
+                url: format!("{}.m3u8", self.url),
+                itag: 234,
+                container: Container::Hls,
+                size: None,
+                duration_ms: 0,
+                ..stream
+            };
+        } else if air.going.remove(id) {
+            stream.url = self.expired.clone();
+            air.on.insert(id.clone());
+        }
         Box::pin(async move { Ok(stream) })
     }
 
@@ -120,6 +144,7 @@ struct Rig {
     log: Log,
     map: AudioMap,
     body: Arc<Vec<u8>>,
+    air: Arc<Mutex<Air>>,
 }
 
 impl Rig {
@@ -130,11 +155,14 @@ impl Rig {
         let server = test_http::serve(body.clone(), mode).await;
         let log: Log = Arc::default();
         let map = AudioMap::default();
+        let air: Arc<Mutex<Air>> = Arc::default();
         let resolver: Arc<dyn Resolve> = Arc::new(MappedResolver::new(
             Arc::new(UrlResolver {
                 url: server.base.clone(),
+                expired: server.expired.clone(),
                 size: body.len() as u64,
                 log: log.clone(),
+                air: air.clone(),
             }),
             map.clone(),
         ));
@@ -155,7 +183,29 @@ impl Rig {
             log,
             map,
             body,
+            air,
         }
+    }
+
+    fn marked_live(&self, tid: &str) -> bool {
+        let key = id(tid);
+        self.db.read(move |c| live::is_live(c, &key)).unwrap()
+    }
+
+    fn job_error(&self, job: i64) -> Option<String> {
+        self.db
+            .read(move |c| Ok(jobs::get(c, job)?.and_then(|j| j.error)))
+            .unwrap()
+    }
+
+    /// Files in `library/` whose name starts with `tid` (the download or its partial file).
+    fn library_files(&self, tid: &str) -> Vec<String> {
+        let Ok(dir) = std::fs::read_dir(self.root().join("library")) else {
+            return Vec::new();
+        };
+        dir.filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| n.starts_with(tid) && !n.ends_with(".src"))
+            .collect()
     }
 
     fn root(&self) -> &Path {
@@ -608,4 +658,56 @@ async fn a_source_that_moves_during_a_download_queues_the_replacement() {
     );
     assert!(!rig.root().join("library/clipAAAAAAA.webm").exists());
     assert_eq!(rig.file_source(CLIP), Some(id(AUDIO)));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_broadcast_job_fails_with_the_reason_and_the_rest_of_the_batch_downloads() {
+    let rig = Rig::new(Mode::Partial).await;
+    rig.track(CLIP);
+    rig.track(AUDIO);
+    rig.air.lock().unwrap().on.insert(id(CLIP));
+    let on_air = rig.queue(CLIP, "liked");
+    let file = rig.queue(AUDIO, "liked");
+    rig.dl.wake();
+    until("both jobs", || {
+        rig.job_status(on_air).as_deref() == Some("Failed")
+            && rig.job_status(file).as_deref() == Some("Done")
+    })
+    .await;
+    assert_eq!(rig.job_error(on_air).as_deref(), Some(live_refusal()));
+    assert!(rig.marked_live(CLIP));
+    assert!(rig.media(CLIP).is_none());
+    assert_eq!(rig.library_files(CLIP), Vec::<String>::new(), "no partial file is claimed");
+    let key = id(CLIP);
+    let refused = rig.db.read(move |c| unplayable::get(c, &key, repo::now_ms())).unwrap();
+    assert!(refused.is_none(), "a broadcast plays: it is not a refused track");
+    assert_eq!(rig.media(AUDIO).unwrap().path, "library/audioBBBBBB.webm");
+    assert!(!rig.marked_live(AUDIO));
+    assert_eq!(*rig.hooks.finished.lock().unwrap(), [id(AUDIO)]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_answer_clears_the_live_mark() {
+    let rig = Rig::new(Mode::Partial).await;
+    rig.track(CLIP);
+    rig.db
+        .write(|t| live::set_live(t, &id(CLIP), true, 1))
+        .unwrap();
+    let job = rig.queue(CLIP, "liked");
+    rig.dl.wake();
+    until("the job", || rig.job_status(job).as_deref() == Some("Done")).await;
+    assert!(!rig.marked_live(CLIP));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_video_that_is_on_air_by_the_fresh_link_fails_the_job_and_leaves_no_partial_file() {
+    let rig = Rig::new(Mode::Partial).await;
+    rig.track(CLIP);
+    rig.air.lock().unwrap().going.insert(id(CLIP));
+    let job = rig.queue(CLIP, "liked");
+    rig.dl.wake();
+    until("the job", || rig.job_status(job).as_deref() == Some("Failed")).await;
+    assert_eq!(rig.job_error(job).as_deref(), Some(live_refusal()));
+    assert!(rig.marked_live(CLIP));
+    assert_eq!(rig.library_files(CLIP), Vec::<String>::new());
 }

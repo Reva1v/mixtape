@@ -1194,3 +1194,24 @@ async fn leaving_the_game_gives_the_previous_queue_back_paused() {
         "and paused"
     );
 }
+
+#[test]
+fn a_broadcast_has_no_length_for_the_game_and_is_marked() {
+    use mixtape_yt::resolver::Container;
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(&dir.path().join("t.db")).unwrap();
+    let id = tid("radio000001");
+    let marked = || db.read(|c| live::is_live(c, &id)).unwrap();
+    let stream = |container, duration_ms| ResolvedStream {
+        url: "u".into(),
+        itag: 234,
+        container,
+        size: None,
+        duration_ms,
+        expires_at: u64::MAX,
+    };
+    assert!(card_length(&db, &id, &stream(Container::Hls, 0)).is_err());
+    assert!(marked());
+    assert_eq!(card_length(&db, &id, &stream(Container::Webm, 180_000)), Ok(180_000));
+    assert!(!marked(), "a file answer clears the mark");
+}

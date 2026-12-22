@@ -824,3 +824,32 @@ async fn an_empty_library_is_an_empty_history_not_an_error() {
 fn the_finds_playlist_has_a_title_in_every_language() {
     assert!(!finds_title().is_empty());
 }
+
+// ---------- live broadcasts ----------
+
+#[test]
+fn a_live_card_of_a_shelf_is_not_a_candidate() {
+    let shelves = vec![HomeShelf {
+        title: "Listen together".into(),
+        items: vec![
+            HomeItem::Live(song(1, "Radio")),
+            HomeItem::Track(song(2, "Band")),
+        ],
+    }];
+    let got = shelf_candidates(&shelves, SourceKind::HomeForYou);
+    assert_eq!(ids_of(&got), [id(2).as_str()]);
+}
+
+#[tokio::test]
+async fn a_track_known_to_be_on_air_stays_out_of_the_pool() {
+    let (_dir, db) = open_db();
+    let fake = abundant();
+    let before = build_pool(&fake, &db, NOW, 7, 5).await.unwrap();
+    let on_air = before.ranked[0].candidate.id.clone();
+    let marked = on_air.clone();
+    db.write(move |t| mixtape_library::live::set_live(t, &marked, true, NOW))
+        .unwrap();
+    let after = build_pool(&fake, &db, NOW, 7, 5).await.unwrap();
+    assert_eq!(after.ranked.len(), before.ranked.len() - 1);
+    assert!(after.ranked.iter().all(|r| r.candidate.id != on_air));
+}

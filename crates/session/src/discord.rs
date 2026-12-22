@@ -771,6 +771,35 @@ mod tests {
     }
 
     #[test]
+    fn a_broadcast_has_no_end_time() {
+        use mixtape_core::{TrackId, TrackState};
+        let track = Track {
+            id: TrackId::from("rFZHOHl-L8A"),
+            title: "Radio 24/7".into(),
+            artists: Vec::new(),
+            album: None,
+            track_no: None,
+            duration_ms: 0,
+            cover_key: None,
+            state: TrackState::Remote,
+            liked: false,
+            yt_plays: None,
+            my_plays: 0,
+            unplayable: None,
+        };
+        let s = PlaybackState {
+            track_id: Some(track.id.clone()),
+            status: Status::Playing,
+            position_ms: 90_000,
+            duration_ms: 0,
+            timestamp_ms: 1_700_000_090_000,
+            ..Default::default()
+        };
+        let a = desired(&track, &s, None, 1_700_000_090_000).unwrap();
+        assert_eq!((a.start_ms, a.end_ms), (1_700_000_000_000, None), "elapsed, no end");
+    }
+
+    #[test]
     fn activity_follows_position_and_status() {
         use mixtape_core::{ArtistRef, TrackId, TrackState};
         let track = Track {
