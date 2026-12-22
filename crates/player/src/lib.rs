@@ -2,6 +2,7 @@
 
 pub mod analyzer;
 pub mod autoplay;
+pub mod eq_settings;
 pub mod listen;
 pub mod mix;
 pub mod player;
@@ -12,6 +13,7 @@ pub mod state;
 
 pub use analyzer::Analyzer;
 pub use autoplay::{AUTOPLAY_AHEAD, AUTOPLAY_TIMEOUT, Autoplay, AutoplayRequest};
+pub use eq_settings::{EqOutput, EqPreset, EqSettings, OutputCorrection, ProfileRef};
 pub use listen::Listen;
 pub use mix::{Cursor, CursorUpdate, Feed, MixChip, MixPage, MixSession, MorePage, MoreRequest};
 pub use player::{EndPreview, EventSink, Player, PlayerEvent, Snapshot};

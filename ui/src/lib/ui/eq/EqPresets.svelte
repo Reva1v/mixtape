@@ -9,7 +9,14 @@
   import { presetMenu } from "./presetMenu";
   import IconSave from "~icons/solar/add-circle-linear";
 
-  let { store = eq }: { store?: EqStore } = $props();
+  let {
+    store = eq,
+    full = false,
+  }: {
+    store?: EqStore;
+    /** Every row at its height, for a page that scrolls as a whole. */
+    full?: boolean;
+  } = $props();
 
   const settings = $derived(store.settings);
 
@@ -43,7 +50,7 @@
 <div
   role="group"
   aria-label={t.eq.presets}
-  class="flex max-h-[66px] flex-wrap gap-1.5 overflow-y-auto"
+  class="flex flex-wrap gap-1.5 {full ? '' : 'max-h-[66px] overflow-y-auto'}"
 >
   {#each store.builtin as p (p.id)}
     {@render chip(p, t.eq.presetNames[p.id] ?? p.name)}

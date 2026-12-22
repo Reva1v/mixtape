@@ -51,6 +51,15 @@ describe("the panel", () => {
     expect(dialog).not.toContain("aria-modal");
   });
 
+  it("fills the content area in the island and floats elsewhere", async () => {
+    const store = await make({});
+    const open = (fill: boolean) => tag(render(EqPanel, { props: { store, fill } }).body, "data-eq-panel");
+    expect(open(true)).toContain("inset-0");
+    expect(open(true)).not.toContain("above-bar");
+    expect(open(false)).toContain("above-bar");
+    expect(open(false)).not.toContain("inset-0");
+  });
+
   it("says how much the whole sound is lowered, and why", async () => {
     const out = await show({ curve: five([4.5, 0, 0, 0, 0]) });
     const headroom = out.slice(out.indexOf("data-eq-headroom"), out.indexOf("data-eq-copy"));

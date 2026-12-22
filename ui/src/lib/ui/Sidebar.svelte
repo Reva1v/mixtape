@@ -9,6 +9,7 @@
   import { layout } from "$lib/stores/layout.svelte";
   import { downloads } from "$lib/stores/downloads.svelte";
   import { embedded, toIsland } from "$lib/ipc/embed";
+  import { eq } from "$lib/stores/eq.svelte";
   import IconOut from "~icons/solar/arrow-right-up-linear";
 
   type Item = { label: string; icon: Component; route: Route; match: Route["name"][] };
@@ -31,6 +32,11 @@
   const dlPercent = $derived(dl.total > 0 ? Math.min(100, (dl.done / dl.total) * 100) : 0);
 
   const settings: Item = $derived({ label: t.nav.settings, icon: icons.settings, route: { name: "settings" }, match: ["settings"] });
+
+  /** In the island the equalizer covers the current page; its own button brings the page back. */
+  function leaveEq() {
+    if (embedded) eq.open = false;
+  }
 </script>
 
 {#snippet navItem(item: Item)}
@@ -45,7 +51,7 @@
     class="relative grid size-10 place-items-center transition-colors
       {active ? 'cursor-default text-ink' : 'text-[#8a8a8e] hover:text-ink'}"
     {@attach pressable(0.92, springs.soft)}
-    onclick={() => !active && router.go(item.route)}
+    onclick={() => (active ? leaveEq() : router.go(item.route))}
   >
     <item.icon class="size-7" />
     {#if badge}
