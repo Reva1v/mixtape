@@ -42,6 +42,12 @@ pub struct PlaybackState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub sleep: Option<SleepView>,
+    /// The current item is a live broadcast (spec 014): no duration, no seek, and
+    /// `position_ms` is the time listened since joining. From the library's mark while the
+    /// source opens, then from what the source turns out to be.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub live: bool,
 }
 
 /// What the user asked to play.
@@ -79,6 +85,10 @@ pub struct QueueEntry {
     pub uid: u64,
     pub origin: crate::queue::Origin,
     pub track: mixtape_core::Track,
+    /// Last seen as a live broadcast (the library's mark), for a badge instead of a duration.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub live: bool,
 }
 
 /// What the queue panel shows.
@@ -127,6 +137,48 @@ mod tests {
     fn a_missing_sleep_is_not_serialized() {
         let json = serde_json::to_value(PlaybackState::default()).unwrap();
         assert!(json.get("sleep").is_none(), "{json}");
+    }
+
+    #[test]
+    fn live_is_absent_from_the_json_when_false_and_reads_false_when_absent() {
+        let json = serde_json::to_value(PlaybackState::default()).unwrap();
+        assert!(json.get("live").is_none(), "{json}");
+        let old = r#"{"status":"playing","positionMs":5,"durationMs":9,"volume":0.5,
+            "repeat":"off","shuffle":false,"timestampMs":1}"#;
+        assert!(!serde_json::from_str::<PlaybackState>(old).unwrap().live);
+    }
+
+    #[test]
+    fn a_live_state_round_trips() {
+        let state = PlaybackState { live: true, ..Default::default() };
+        let json = serde_json::to_value(&state).unwrap();
+        assert_eq!(json.get("live"), Some(&serde_json::Value::Bool(true)));
+        assert_eq!(serde_json::from_value::<PlaybackState>(json).unwrap(), state);
+    }
+
+    #[test]
+    fn a_queue_entry_says_live_only_when_it_is() {
+        let entry = |live| QueueEntry {
+            uid: 1,
+            origin: crate::queue::Origin::User,
+            track: mixtape_core::Track {
+                id: TrackId::from("t0"),
+                title: "t0".into(),
+                artists: vec![],
+                album: None,
+                track_no: None,
+                duration_ms: 0,
+                cover_key: None,
+                state: mixtape_core::TrackState::Remote,
+                liked: false,
+                yt_plays: None,
+                my_plays: 0,
+                unplayable: None,
+            },
+            live,
+        };
+        assert!(serde_json::to_value(entry(false)).unwrap().get("live").is_none());
+        assert_eq!(serde_json::to_value(entry(true)).unwrap().get("live"), Some(&serde_json::Value::Bool(true)));
     }
 
     #[test]

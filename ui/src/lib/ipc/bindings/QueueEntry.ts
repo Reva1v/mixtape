@@ -2,4 +2,8 @@
 import type { Origin } from "./Origin";
 import type { Track } from "./Track";
 
-export type QueueEntry = { uid: number, origin: Origin, track: Track, };
+export type QueueEntry = { uid: number, origin: Origin, track: Track, 
+/**
+ * Last seen as a live broadcast (the library's mark), for a badge instead of a duration.
+ */
+live?: boolean, };

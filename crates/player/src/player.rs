@@ -11,7 +11,7 @@ use crate::sleep::{EndDecision, RESTORE_MS, SleepAction, SleepRequest, SleepTime
 use crate::state::{PlaybackState, QueueEntry, QueueView, Status};
 use mixtape_audio::{Engine, EngineEvent, Source, TrackAnalysis};
 use mixtape_core::{AppError, AppResult, ErrorKind, Track, TrackId, Unplayable, tr, trf};
-use mixtape_library::{Db, analysis, repo, settings, stats, unplayable};
+use mixtape_library::{Db, analysis, live, repo, settings, stats, unplayable};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -244,6 +244,10 @@ struct Inner {
     /// A successor the engine failed to open: not lined up again, so the current track
     /// plays to its end and the failure is handled when it becomes current.
     failed_next: Option<TrackId>,
+    /// Tracks whose source last opened as a live broadcast (spec 014): no play of them is
+    /// counted. A set, not one id: the engine reports the end of a play after the next track
+    /// was taken up. An id leaves it when it loads from a file again.
+    live_ids: HashSet<TrackId>,
     /// Listening time of the plays in progress, for the statistics log.
     listens: Listens,
     /// The sleep timer; its view is mirrored in `state.sleep`.
@@ -284,6 +288,20 @@ impl Inner {
         if self.state.duration_ms > 0 { ms.min(self.state.duration_ms) } else { ms }
     }
 
+    /// The position to save or hand over: a broadcast is joined at its live edge, so nothing.
+    fn kept_position(&self) -> u64 {
+        if self.state.live { 0 } else { self.live_position() }
+    }
+
+    /// The player stops on a live item: nothing in the engine can resume it, so the next
+    /// Play opens the broadcast again.
+    fn keep_live_rejoin(&mut self) {
+        let current = self.queue.current().map(|i| &i.track_id);
+        if self.state.live && self.preview.is_none() && current == self.state.track_id.as_ref() {
+            self.deferred = current.map(|id| (id.clone(), 0));
+        }
+    }
+
     fn set_position(&mut self, ms: u64) {
         self.state.position_ms = ms;
         self.position_at = Instant::now();
@@ -312,13 +330,18 @@ impl Inner {
     }
 
     /// What the autoplay decision reads.
-    fn autoplay_facts(&self) -> Facts {
+    fn autoplay_facts(&self, db: &Db) -> Facts {
+        let last = self.queue.items().last().map(|i| i.track_id.clone());
+        let last_live = last
+            .as_ref()
+            .is_some_and(|id| self.live_ids.contains(id) || db.read(|c| live::is_live(c, id)).unwrap_or(false));
         Facts {
             is_mix: matches!(self.queue.context(), QueueContext::Mix(_)) || self.mix.is_some(),
             repeat: self.queue.repeat(),
             active: is_active(self.state.status),
             remaining: self.queue.remaining(),
-            last: self.queue.items().last().map(|i| i.track_id.clone()),
+            last,
+            last_live,
         }
     }
 
@@ -326,7 +349,7 @@ impl Inner {
     fn live_snapshot(&self) -> Snapshot {
         Snapshot {
             queue: self.queue.clone(),
-            position_ms: self.live_position(),
+            position_ms: self.kept_position(),
             volume: self.state.volume,
             mix: self.mix.clone(),
         }
@@ -396,6 +419,7 @@ impl Player {
                 deferred: None,
                 next_request: None,
                 failed_next: None,
+                live_ids: HashSet::new(),
                 listens: Listens::default(),
                 sleep: SleepTimer::new(),
                 left_playing: None,
@@ -549,6 +573,8 @@ impl Player {
             }
         };
         let streamed = src.is_none();
+        // A hint until the source opens; a file on disk is never a broadcast.
+        let live_hint = streamed && self.db.read(|c| live::is_live(c, id)).unwrap_or(false);
         let (seq, was_playing) = {
             let mut inner = self.lock();
             let was_playing = matches!(inner.state.status, Status::Playing | Status::Buffering | Status::Loading);
@@ -560,6 +586,11 @@ impl Player {
             inner.failed_next = None;
             // A new track: let the provider hear about the window again (retries failures).
             inner.last_prefetch = None;
+            // Before the stream is asked for: its answer has the last word.
+            inner.state.live = live_hint;
+            if !streamed {
+                inner.live_ids.remove(id);
+            }
             (inner.load_seq, was_playing)
         };
         match src {
@@ -586,9 +617,13 @@ impl Player {
         inner.seeked_forward = start_ms > 0;
         inner.state.track_id = Some(id.clone());
         inner.set_status(if play { Status::Loading } else { Status::Paused });
-        inner.set_position(start_ms);
+        let live = inner.state.live;
+        inner.set_position(if live { 0 } else { start_ms });
+        if live {
+            inner.state.duration_ms = 0;
+        }
         if let Ok(Some(t)) = self.db.read(|c| repo::track(c, id)) {
-            inner.state.duration_ms = t.duration_ms;
+            inner.state.duration_ms = if live { 0 } else { t.duration_ms };
             drop(inner);
             self.announce(t);
             let mut inner = self.lock();
@@ -632,25 +667,73 @@ impl Player {
                     return;
                 }
                 match res {
-                    Ok(mut src) => {
-                        // Under the lock, so a `refresh_gain` cannot slip in between.
-                        let mut inner = p.lock();
-                        src.gain_db = p.track_gain(&id2);
-                        src.analysis = p.track_analysis(&id2);
-                        let at = inner.live_position().max(start_ms);
-                        p.engine.load(src, at, true);
-                        // The engine was stopped for this load, so its fader is back at full.
-                        if let Some(SleepAction::Refade { ms }) = inner.sleep.on_play(now_ms()) {
-                            p.engine.set_fader(0.0, ms);
-                            inner.state.sleep = inner.sleep.view();
-                            p.emit_state(&mut inner);
-                        }
-                    }
+                    Ok(src) => p.stream_opened(&id2, seq, start_ms, src),
                     Err(OpenError { unplayable: Some(u), message }) => p.open_refused(id2, message, u),
                     Err(e) => p.on_engine(EngineEvent::Error { id: id2.0, message: e.message }),
                 }
             }),
         );
+    }
+
+    /// The stream of the current track is there: what it is decides whether the track is a
+    /// broadcast, then the engine takes it.
+    fn stream_opened(&self, id: &TrackId, seq: u64, start_ms: u64, mut src: Source) {
+        let live = src.is_live();
+        let row_ms = self.db.read(|c| repo::track(c, id)).ok().flatten().map(|t| t.duration_ms);
+        let cancelled = {
+            // Under the lock, so a `refresh_gain` cannot slip in between.
+            let mut inner = self.lock();
+            // A pause of a broadcast may have dropped the load while this waited.
+            if inner.load_seq != seq {
+                return;
+            }
+            let was_live = std::mem::replace(&mut inner.state.live, live);
+            src.gain_db = self.track_gain(id);
+            src.analysis = if live { None } else { self.track_analysis(id) };
+            let at = if live { 0 } else { inner.live_position().max(start_ms) };
+            let mut cancelled = false;
+            if live {
+                inner.live_ids.insert(id.clone());
+                inner.state.duration_ms = 0;
+                inner.set_position(0);
+                // A broadcast has no end to stop at. That timer never fades: no fader to restore.
+                if inner.sleep.blocks_successor() {
+                    inner.sleep.cancel();
+                    inner.state.sleep = None;
+                    cancelled = true;
+                }
+            } else {
+                inner.live_ids.remove(id);
+                if was_live {
+                    inner.state.duration_ms = row_ms.unwrap_or(0);
+                }
+            }
+            self.engine.load(src, at, true);
+            // The engine was stopped for this load, so its fader is back at full.
+            let mut changed = live || was_live;
+            if let Some(SleepAction::Refade { ms }) = inner.sleep.on_play(now_ms()) {
+                self.engine.set_fader(0.0, ms);
+                inner.state.sleep = inner.sleep.view();
+                changed = true;
+            }
+            if changed {
+                self.emit_state(&mut inner);
+            }
+            cancelled
+        };
+        if cancelled {
+            (self.sink)(PlayerEvent::Error(
+                tr(
+                    "The sleep timer «until end of track» was cancelled: a live broadcast has no end",
+                    "Таймер сну «до кінця треку» скасовано: ефір не має кінця",
+                    "Таймер сна «до конца трека» отменён: у эфира нет конца",
+                )
+                .to_owned(),
+            ));
+            self.sleep_wake.poke();
+            // The timer had cleared the successor.
+            self.refresh_next();
+        }
     }
 
     /// The provider says YouTube refuses the current track for good. The track is marked at once.
@@ -923,6 +1006,7 @@ impl Player {
             let mut inner = self.lock();
             inner.set_status(Status::Idle);
             inner.set_position(0);
+            inner.keep_live_rejoin();
             self.emit_state(&mut inner);
             drop(inner);
             self.save_snapshot(true);
@@ -936,6 +1020,7 @@ impl Player {
         self.engine.stop();
         let mut inner = self.lock();
         inner.set_status(Status::Idle);
+        inner.keep_live_rejoin();
         self.emit_state(&mut inner);
         drop(inner);
         self.save_snapshot(true);
@@ -1234,7 +1319,7 @@ impl Player {
             if inner.preview.is_some() {
                 return;
             }
-            let facts = inner.autoplay_facts();
+            let facts = inner.autoplay_facts(&self.db);
             inner.autoplay.retry(&facts)
         };
         if let Some(request) = request {
@@ -1302,9 +1387,24 @@ impl Player {
     }
 
     pub fn pause(&self) {
-        self.engine.pause();
         let mut inner = self.lock();
-        inner.set_status(Status::Paused);
+        match inner.state.track_id.clone().filter(|_| inner.state.live) {
+            // A broadcast is not held where it was: it stops, and Play joins the live edge.
+            Some(id) => {
+                // A stream answer still on its way must not start it.
+                inner.load_seq += 1;
+                inner.next_request = None;
+                inner.pending_next = None;
+                self.engine.stop();
+                inner.set_status(Status::Paused);
+                inner.set_position(0);
+                inner.deferred = Some((id, 0));
+            }
+            None => {
+                self.engine.pause();
+                inner.set_status(Status::Paused);
+            }
+        }
         self.emit_state(&mut inner);
         drop(inner);
         self.save_snapshot(true);
@@ -1335,7 +1435,11 @@ impl Player {
         }
     }
 
+    /// Nothing while a live broadcast plays: there is nowhere to go in it.
     pub fn seek(&self, ms: u64) {
+        if self.lock().state.live {
+            return;
+        }
         self.engine.seek(ms);
         let mut inner = self.lock();
         if ms > inner.live_position() + 5_000 {
@@ -1410,7 +1514,7 @@ impl Player {
             if inner.preview.is_some() {
                 return;
             }
-            let facts = inner.autoplay_facts();
+            let facts = inner.autoplay_facts(&self.db);
             inner.autoplay.begin(&facts)
         };
         if let Some(request) = request {
@@ -1488,6 +1592,7 @@ impl Player {
         let tracks = self.db.read(|c| repo::tracks_by_ids(c, &ids)).unwrap_or_default();
         let by_id: std::collections::HashMap<&str, &Track> =
             tracks.iter().map(|t| (t.id.as_str(), t)).collect();
+        let live = self.db.read(|c| live::live_among(c, &ids)).unwrap_or_default();
         // Items added meanwhile have no row here and are left out until the next refresh.
         let inner = self.lock();
         let items = inner
@@ -1499,6 +1604,7 @@ impl Player {
                     uid: i.uid,
                     origin: i.origin,
                     track: (*t).clone(),
+                    live: live.contains(&i.track_id),
                 })
             })
             .collect();
@@ -1559,10 +1665,13 @@ impl Player {
             s.crossfade = !same_album;
         }
         let mut inner = self.lock();
+        // «Until end of track» or a fragment may have started while the source was looked up:
+        // checked again under the lock that hands it over, or the track would play on.
+        let src = successor_for(inner.sleep.blocks_successor() || inner.preview.is_some(), src);
         inner.pending_next = src.as_ref().and(next);
         inner.next_request = None;
-        drop(inner);
         self.engine.set_next(src);
+        drop(inner);
         self.prefetch();
     }
 
@@ -1575,6 +1684,11 @@ impl Player {
                 return;
             }
             inner.next_request = Some(id.clone());
+            // Another successor is still lined up from before: it must not play in place of
+            // this one, which may never be handed over (a broadcast).
+            if inner.pending_next.take().is_some() {
+                self.engine.set_next(None);
+            }
         }
         let me = self.me.clone();
         let id2 = id.clone();
@@ -1583,6 +1697,14 @@ impl Player {
             Box::new(move |res| {
                 let Some(p) = me.upgrade() else { return };
                 let mut src = match res {
+                    // A broadcast is never lined up ahead: it is opened again once current.
+                    Ok(src) if src.is_live() => {
+                        let mut inner = p.lock();
+                        if inner.next_request.as_ref() == Some(&id2) {
+                            inner.next_request = None;
+                        }
+                        return;
+                    }
                     Ok(src) => src,
                     // The successor is refused for good: marked now, so the one after it is lined up.
                     Err(OpenError { unplayable: Some(u), .. }) => return p.note_unplayable(&id2, u),
@@ -1640,6 +1762,9 @@ impl Player {
                         inner.pending_next = None;
                         inner.seeked_forward = false;
                         inner.queue_dirty = true;
+                        // A broadcast is never lined up, so what follows is a finite track.
+                        inner.state.live = false;
+                        inner.live_ids.remove(&id);
                         inner.set_position(0);
                     }
                     inner.state.track_id = Some(id.clone());
@@ -1688,6 +1813,11 @@ impl Player {
             }
             EngineEvent::Buffering(on) => {
                 let mut inner = self.lock();
+                // The end of a wait that a stop or pause cut short (a broadcast paused while
+                // joining) is no reason to say it plays.
+                if !on && inner.state.status != Status::Buffering {
+                    return;
+                }
                 inner.set_status(if on { Status::Buffering } else { Status::Playing });
                 self.emit_state(&mut inner);
             }
@@ -1815,9 +1945,13 @@ impl Player {
         }
     }
 
+    /// A broadcast is never counted: it has no end to complete (its listening time is logged).
     fn count_play(&self, id: &TrackId, full: bool) {
-        if self.lock().preview.is_some() {
-            return;
+        {
+            let inner = self.lock();
+            if inner.preview.is_some() || inner.live_ids.contains(id) {
+                return;
+            }
         }
         let id2 = id.clone();
         if let Ok(full_plays) = self.db.write(move |t| repo::record_play(t, &id2, full)) {
@@ -1853,7 +1987,7 @@ impl Player {
             if inner.preview.is_some() {
                 return;
             }
-            let position_ms = inner.live_position();
+            let position_ms = inner.kept_position();
             let snapshot = std::mem::take(&mut inner.queue_dirty).then(|| Snapshot {
                 queue: inner.queue.clone(),
                 position_ms,
@@ -1901,6 +2035,12 @@ impl Player {
     pub fn set_sleep(&self, req: SleepRequest) -> AppResult<SleepView> {
         let (view, restore, reline) = {
             let mut inner = self.lock();
+            if req == SleepRequest::EndOfTrack && inner.state.live {
+                return Err(err(
+                    ErrorKind::Invalid,
+                    tr("A live broadcast has no end", "Ефір не має кінця", "У эфира нет конца"),
+                ));
+            }
             let had_block = inner.sleep.blocks_successor();
             let has_track = inner.state.track_id.is_some();
             let (view, restore) = inner.sleep.arm(req, now_ms(), has_track)?;
@@ -2077,6 +2217,8 @@ impl Player {
             inner.state.repeat = inner.queue.repeat();
             inner.state.shuffle = inner.queue.shuffle();
             inner.state.track_id = current.clone();
+            // `load_track` sets it again for the restored item.
+            inner.state.live = false;
             inner.set_status(if current.is_some() { Status::Paused } else { Status::Idle });
             inner.set_position(position_ms);
         }
@@ -3413,4 +3555,5 @@ mod tests {
 
     include!("player_autoplay_tests.rs");
     include!("player_unplayable_tests.rs");
+    include!("player_live_tests.rs");
 }

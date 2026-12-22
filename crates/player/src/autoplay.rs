@@ -39,6 +39,9 @@ pub struct Facts {
     pub remaining: usize,
     /// The last item in play order: the seed.
     pub last: Option<TrackId>,
+    /// That last item is a live broadcast (spec 014): it has no end to continue from, and
+    /// is no seed for a radio.
+    pub last_live: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,7 +105,7 @@ impl Autoplay {
     }
 
     /// Everything but the phase: setting on, a finite queue, nothing repeating, someone
-    /// listening, at most [`AUTOPLAY_AHEAD`] items to go.
+    /// listening, a last item that ends, at most [`AUTOPLAY_AHEAD`] items to go.
     fn wanted(&self, f: &Facts) -> bool {
         self.enabled
             && !f.is_mix
@@ -110,6 +113,7 @@ impl Autoplay {
             && f.active
             && f.remaining <= AUTOPLAY_AHEAD
             && f.last.is_some()
+            && !f.last_live
     }
 
     /// Whether a radio should be asked for now.
@@ -223,6 +227,7 @@ mod tests {
             active: true,
             remaining: 1,
             last: Some(tid("t5")),
+            last_live: false,
         }
     }
 
@@ -295,6 +300,23 @@ mod tests {
                 "many left",
                 Facts {
                     remaining: 40,
+                    ..facts()
+                },
+                false,
+            ),
+            (
+                "the last item is a live broadcast",
+                Facts {
+                    last_live: true,
+                    ..facts()
+                },
+                false,
+            ),
+            (
+                "a live broadcast as the only item left",
+                Facts {
+                    remaining: 0,
+                    last_live: true,
                     ..facts()
                 },
                 false,
