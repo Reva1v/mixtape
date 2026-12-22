@@ -9,6 +9,7 @@
   import { visible } from "$lib/stores/visible.svelte";
   import { router } from "$lib/stores/router.svelte";
   import { menu } from "$lib/stores/overlay.svelte";
+  import { eq } from "$lib/stores/eq.svelte";
   import { t } from "$lib/i18n";
   import { pressable } from "$lib/motion";
   import { setLiked, trackMenu } from "./trackMenu";
@@ -28,6 +29,7 @@
   import IconLyrics from "~icons/solar/microphone-2-linear";
   import IconExpand from "~icons/solar/maximize-square-3-linear";
   import IconMini from "~icons/solar/to-pip-linear";
+  import IconEq from "~icons/solar/slider-vertical-linear";
   import { mini } from "$lib/stores/mini";
   import { embedded } from "$lib/ipc/embed";
 
@@ -265,6 +267,7 @@
     )}
     <Volume compact />
     <SleepTimer class={compact ? "@max-[460px]:hidden" : ""} />
+    {@render capsuleButton(t.eq.title, IconEq, eq.settings.on, () => (eq.open = !eq.open), false, compact ? "@max-[460px]:hidden" : "")}
     {@render capsuleButton(t.player.lyrics, IconLyrics, false, () => layout.toggleLyrics(), !track)}
     {#if !compact}
       {@render capsuleButton(t.player.fullscreen, IconExpand, false, () => (layout.fullscreen = true), !track)}

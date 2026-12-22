@@ -29,6 +29,8 @@
   import SleepCustom from "$lib/ui/SleepCustom.svelte";
   import ContinueHint from "$lib/ui/ContinueHint.svelte";
   import { carry } from "$lib/stores/carry.svelte";
+  import { eq } from "$lib/stores/eq.svelte";
+  import EqPanel from "$lib/ui/eq/EqPanel.svelte";
   import ConnectAccount from "$lib/ui/ConnectAccount.svelte";
   import ImportUrlModal from "$lib/ui/ImportUrlModal.svelte";
   import EmptyState from "$lib/ui/EmptyState.svelte";
@@ -56,6 +58,8 @@
     void updates.init();
     void mini.init();
     void carry.init().catch((e) => console.error("carry init failed", e));
+    // The bar's button and the Settings switch show whether the equalizer is on.
+    void eq.load();
     const un = on<{ level: "info" | "error"; text: string }>("toast", (e) => toasts.push(e.text, e.level));
     // The tray menu's «Settings».
     const unSettings = on("app:open-settings", () => router.go({ name: "settings" }));
@@ -275,6 +279,10 @@
   <MiniWindow />
 {:else if layout.fullscreen && player.track}
   <FullscreenPlayer />
+{/if}
+
+{#if eq.open && !layout.mini}
+  <EqPanel />
 {/if}
 
 <ContextMenu />
