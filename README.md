@@ -48,6 +48,7 @@ Streams and downloads from your YouTube Music account, plays offline, and keeps 
 | ⚡ **Instant streaming** | Tracks play while they download and the next ones are prepared ahead, so skipping doesn't wait. |
 | 💾 **Offline library** | Download a track, album, playlist or a whole discography; tracks you play often are kept automatically. |
 | 🎤 **Synced lyrics** | Line-by-line lyrics from LRCLIB in the full-screen player, with an offset control. |
+| 🎚️ **Equalizer** | A curve with draggable dots over a live spectrum, presets, and corrections for 6,000+ headphones per output. |
 | 🔎 **Search** | Your library and the YouTube Music catalog in one place, with suggestions and recent searches. |
 | ⌨️ **Keyboard and Windows** | Keyboard shortcuts, media keys, the Windows media overlay and taskbar buttons. |
 | 🌐 **Three languages** | English, Ukrainian and Russian, switched in Settings without a restart. |
@@ -67,6 +68,7 @@ Streams and downloads from your YouTube Music account, plays offline, and keeps 
 | `↑` / `↓` | Volume ±5% |
 | `S` · `R` · `L` | Shuffle · repeat · like |
 | `F` · `Q` · `T` | Full-screen player · queue · lyrics |
+| `E` | Equalizer |
 | `Ctrl + K` · `/` | Search |
 | `Ctrl + L` | Add from link (a pasted YouTube link offers a download too) |
 | `?` | All shortcuts |

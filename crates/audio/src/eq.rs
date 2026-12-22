@@ -689,5 +689,8 @@ mod tests {
         st.config.corrections[0].bands = (0..30).map(|_| band(3_000.0, -1.0, 2.0)).collect();
         let spec = st.spec("Speakers (FiiO K11)", 48_000);
         assert_eq!(spec.n as usize, MAX_CURVE_BANDS + MAX_CORRECTION_BANDS);
+        // Not merely full: the last places are the correction's.
+        let its = coefficients(band(3_000.0, -1.0, 2.0), 48_000);
+        assert!(spec.c[MAX_CURVE_BANDS..].iter().all(|c| *c == its));
     }
 }
