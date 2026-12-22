@@ -143,7 +143,7 @@ describe("the headphones row", () => {
   it("shows a linked profile with its author, strength and removal", async () => {
     const out = await show(linked());
     expect(out).toContain("Truthear Zero Red");
-    expect(out).toContain(t.eq.by("oratory1990"));
+    expect(out).toContain(` · ${t.eq.by("oratory1990")}`);
     expect(out).toContain("50%");
     expect(out).toContain("data-eq-unlink");
     expect(tag(out, `aria-label="${t.eq.correctionOn}"`)).toContain('aria-checked="true"');
@@ -288,6 +288,7 @@ describe("the import page", () => {
     const done = await page({ result: { kind: "done", skipped: [2, 5], cut: true } });
     expect(done).toContain(t.eq.skipped("2, 5"));
     expect(done).toContain(t.eq.full);
+    expect(done).toContain(t.common.ok);
     expect(await page({ result: { kind: "bad" } })).toContain(t.eq.badText);
   });
 });

@@ -28,12 +28,11 @@
     {#if !output}
       <div class="text-[12.5px] leading-snug text-ink-2" data-eq-no-output>{t.eq.noOutput}</div>
     {:else if correction}
-      <div class="truncate text-[13px] leading-tight font-medium text-ink" title={correction.profile.model}>
-        {correction.profile.model}
+      <div class="truncate text-[13px] leading-tight text-ink" title={correction.profile.model}>
+        <span class="font-medium">{correction.profile.model}</span>
+        {#if correction.profile.author}<span class="text-[12px] text-ink-2">{" · " + t.eq.by(correction.profile.author)}</span>{/if}
       </div>
-      <div class="truncate text-[12px] leading-tight text-ink-3" title={t.eq.forOutput(output.name)}>
-        {#if correction.profile.author}<span class="text-ink-2">{t.eq.by(correction.profile.author)}</span> · {/if}{t.eq.forOutput(output.name)}
-      </div>
+      <div class="mt-0.5 truncate text-[12px] leading-tight text-ink-3" title={output.name}>{t.eq.forOutput(output.name)}</div>
     {:else}
       <div class="text-[13px] leading-tight font-medium text-ink">{t.eq.headphones}</div>
       <div class="truncate text-[12px] leading-tight text-ink-3" title={output.name}>{t.eq.forOutput(output.name)}</div>
@@ -41,8 +40,7 @@
   </div>
 
   {#if output && correction}
-    <div class="flex shrink-0 items-center gap-2" data-eq-strength>
-      <span class="text-[12px] text-ink-3">{t.eq.strength}</span>
+    <div class="flex shrink-0 items-center gap-2" data-eq-strength data-tip={t.eq.strength}>
       <Slider
         class="w-24 {correction.on ? '' : 'opacity-40'}"
         label={t.eq.strength}
@@ -58,9 +56,6 @@
     <div class="flex shrink-0 items-center">
       <button type="button" aria-label={t.eq.choose} data-tip={t.eq.choose} data-eq-choose class={iconClass} onclick={() => (eqUi.page = "picker")}>
         <IconChange class="size-[17px]" />
-      </button>
-      <button type="button" aria-label={t.eq.paste} data-tip={t.eq.paste} data-eq-paste class={iconClass} onclick={() => (eqUi.page = "import")}>
-        <IconPaste class="size-[17px]" />
       </button>
       <button type="button" aria-label={t.eq.remove} data-tip={t.eq.remove} data-eq-unlink class={iconClass} onclick={() => store.unlink()}>
         <IconRemove class="size-[17px]" />

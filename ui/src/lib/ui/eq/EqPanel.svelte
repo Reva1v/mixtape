@@ -19,7 +19,7 @@
   import HeadphonePicker from "./HeadphonePicker.svelte";
   import EqImport from "./EqImport.svelte";
   import Switch from "../Switch.svelte";
-  import { curveHeight, escape, eqUi, panelKey, signedDb } from "./panel.svelte";
+  import { curveHeight, escape, eqUi, isShort, panelKey, signedDb } from "./panel.svelte";
   import { copyCurve } from "./importing";
   import IconClose from "~icons/solar/close-circle-linear";
   import IconUndo from "~icons/solar/undo-left-linear";
@@ -33,6 +33,7 @@
   const texts = $derived({ ...t.eq, tag: locale.tag });
   const settings = $derived(store.settings);
   const page = $derived(eqUi.page);
+  const short = $derived(isShort(innerHeight));
 
   let root = $state<HTMLDivElement>();
   let curve = $state<ReturnType<typeof EqCurve>>();
@@ -41,7 +42,8 @@
   let mainHeight = $state(0);
   let focused = false;
 
-  // Focus goes to the first dot once there is one, and back to where it came from on close.
+  // Focus goes to the first dot once there is one (again after another page, so the keys stay in
+  // the panel), and back to where it came from on close.
   onMount(() => {
     const opener = document.activeElement as HTMLElement | null;
     return () => {
@@ -52,6 +54,7 @@
     };
   });
   $effect(() => {
+    if (page !== "main") focused = false;
     if (!store.ready || focused || page !== "main" || !curve) return;
     focused = true;
     void tick().then(() => curve?.focus());
@@ -96,7 +99,7 @@
   onkeydown={(e) => panelKey(e, store)}
   transition:rise={{ y: 12 }}
 >
-  <header class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 px-4 pt-3 pb-2.5">
+  <header class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 px-4 {short ? 'pt-2 pb-2' : 'pt-3 pb-2.5'}">
     <h2 id={titleId} class="text-[15px] font-semibold text-ink">{t.eq.title}</h2>
     <Switch checked={settings.on} label={t.eq.turnOn} onchange={(on) => store.setOn(on)} />
     <div class="ml-auto flex items-center gap-1">
@@ -129,7 +132,7 @@
     </div>
   </header>
 
-  <div class="min-h-0 overflow-y-auto px-4 pb-3">
+  <div class="min-h-0 overflow-y-auto px-4 pt-0.5 pb-3">
     {#if store.loadFailed && !store.ready}
       <div class="flex flex-col items-center gap-3 py-14" data-eq-load-failed>
         <div class="text-[13px] text-ink-2">{t.eq.loadFailed}</div>
@@ -157,16 +160,19 @@
         <EqImport {store} />
       </div>
     {:else}
-      <div class="flex flex-col gap-3" bind:clientHeight={mainHeight}>
+      <div class="flex flex-col {short ? 'gap-2' : 'gap-3'}" bind:clientHeight={mainHeight}>
         <EqPresets {store} />
-        <EqCurve bind:this={curve} {store} {texts} height={curveHeight(innerHeight)} />
+        <EqCurve bind:this={curve} {store} {texts} height={curveHeight(innerHeight, settings.expert)} />
         {#if settings.expert}
           <EqBandFields {store} />
         {/if}
         <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <div class="min-w-0 flex-1 basis-[220px] transition-opacity {settings.on ? '' : 'opacity-60'}">
+          <div
+            class="min-w-0 flex-1 basis-[220px] transition-opacity {settings.on ? '' : 'opacity-60'}"
+            data-tip={short ? t.eq.headroomHint : undefined}
+          >
             <div class="tnum text-[13px] font-medium text-ink" data-eq-headroom>{t.eq.headroom(signedDb(store.headroom, locale.tag))}</div>
-            <div class="text-[11.5px] leading-snug text-ink-3">{t.eq.headroomHint}</div>
+            {#if !short}<div class="text-[11.5px] leading-snug text-ink-3">{t.eq.headroomHint}</div>{/if}
           </div>
           <div class="ml-auto flex items-center gap-1.5">
             <button type="button" aria-label={t.eq.copy} data-tip={t.eq.copy} data-eq-copy class={iconClass} onclick={copy}>

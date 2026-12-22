@@ -16,11 +16,14 @@ export function escape(store: Pick<EqStore, "open">) {
   else store.open = false;
 }
 
-/** The graph gives up height before the panel has to scroll. */
-export function curveHeight(windowHeight: number | undefined): number {
+/** A window too low for everything at full size: the panel draws itself tighter. */
+export const isShort = (windowHeight: number | undefined) => !!windowHeight && windowHeight < 640;
+
+/** The graph gives up height before the panel has to scroll, more of it under the band fields. */
+export function curveHeight(windowHeight: number | undefined, expert = false): number {
   if (!windowHeight || windowHeight >= 700) return 232;
-  if (windowHeight >= 600) return 188;
-  return 152;
+  if (expert) return 144;
+  return windowHeight >= 600 ? 188 : 152;
 }
 
 /** «−4.5», «0»: the headroom in the reader's numbers, with a real minus. */

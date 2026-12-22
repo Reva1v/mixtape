@@ -13,14 +13,15 @@
   import IconBack from "~icons/solar/alt-arrow-left-linear";
   import IconNext from "~icons/solar/alt-arrow-right-linear";
   import IconLink from "~icons/solar/link-linear";
+  import IconPaste from "~icons/solar/clipboard-text-linear";
 
   let { store = eq, picker = new Picker() }: { store?: EqStore; picker?: Picker } = $props();
 
-  let input = $state<HTMLInputElement>();
+  /** The field or the back button of the view just drawn takes the focus its predecessor lost. */
+  const focus = (el: HTMLElement) => el.focus({ preventScroll: true });
 
   onMount(() => {
     if (eqUi.query) untrack(() => picker.type(eqUi.query, true));
-    input?.focus({ preventScroll: true });
   });
   onDestroy(() => picker.destroy());
 
@@ -55,6 +56,7 @@
         data-eq-picker-back
         class="grid size-8 shrink-0 place-items-center rounded-full text-ink-2 transition-colors hover:bg-fill-2 hover:text-ink"
         onclick={() => picker.back()}
+        {@attach focus}
       >
         <IconBack class="size-[18px]" />
       </button>
@@ -76,7 +78,7 @@
       <label class="flex h-9 flex-1 items-center gap-2 rounded-md bg-fill-1 px-2.5 ring-1 ring-line transition-colors focus-within:bg-fill-2 focus-within:ring-white/25">
         <IconSearch class="size-4 shrink-0 text-ink-3" />
         <input
-          bind:this={input}
+          {@attach focus}
           type="search"
           aria-label={t.eq.headphones}
           placeholder={t.eq.search}
@@ -90,6 +92,16 @@
           }}
         />
       </label>
+      <button
+        type="button"
+        aria-label={t.eq.paste}
+        data-tip={t.eq.paste}
+        data-eq-paste
+        class="grid size-9 shrink-0 place-items-center rounded-md text-ink-2 transition-colors hover:bg-fill-2 hover:text-ink"
+        onclick={() => (eqUi.page = "import")}
+      >
+        <IconPaste class="size-[17px]" />
+      </button>
     </div>
   {/if}
 

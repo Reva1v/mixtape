@@ -67,6 +67,7 @@
     {:else if outcome?.kind === "noOutput"}
       <span class="text-ink-2">{t.eq.noOutput}</span>
     {:else if outcome?.kind === "done"}
+      <div class="text-ink">{t.common.ok}</div>
       {#if outcome.skipped.length}<div class="text-ink-2">{t.eq.skipped(outcome.skipped.join(", "))}</div>{/if}
       {#if outcome.cut}<div class="text-ink-2">{t.eq.full}</div>{/if}
     {/if}

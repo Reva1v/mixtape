@@ -10,7 +10,7 @@
   import Select from "../Select.svelte";
   import Switch from "../Switch.svelte";
   import IconDelete from "~icons/solar/trash-bin-minimalistic-linear";
-  import IconAdd from "~icons/solar/add-circle-linear";
+  import IconAdd from "~icons/lucide/plus";
 
   let { store = eq }: { store?: EqStore } = $props();
 
@@ -95,15 +95,16 @@
     </button>
   {/if}
   <!-- A wrapper, so the tooltip still answers over the disabled button. -->
-  <span class="ml-auto" data-tip={full ? t.eq.full : undefined}>
+  <span class="ml-auto" data-tip={full ? t.eq.full : t.eq.add}>
     <button
       type="button"
+      aria-label={t.eq.add}
       data-eq-add
       disabled={full}
-      class="flex h-8 items-center gap-1.5 rounded-full bg-fill-1 pr-3.5 pl-3 text-[12.5px] font-medium text-ink-2 transition-colors hover:bg-fill-3 hover:text-ink disabled:opacity-40 disabled:hover:bg-fill-1 disabled:hover:text-ink-2"
+      class="grid size-8 place-items-center rounded-full bg-fill-2 text-ink transition-colors hover:bg-fill-3 disabled:opacity-35 disabled:hover:bg-fill-2"
       onclick={() => store.addBand()}
     >
-      <IconAdd class="size-4" />{t.eq.add}
+      <IconAdd class="size-[18px]" />
     </button>
   </span>
 </div>

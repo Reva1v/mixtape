@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { curveHeight, escape, eqUi, panelKey, signedDb } from "./panel.svelte";
+import { curveHeight, escape, eqUi, isShort, panelKey, signedDb } from "./panel.svelte";
 import { presetMenu } from "./presetMenu";
 import { t } from "$lib/i18n";
 import { prompt, toasts } from "$lib/stores/overlay.svelte";
@@ -21,6 +21,9 @@ describe("the panel's rules", () => {
     expect(curveHeight(900)).toBe(232);
     expect(curveHeight(600)).toBe(188);
     expect(curveHeight(480)).toBe(152);
+    expect(curveHeight(600, true)).toBe(144);
+    expect(curveHeight(900, true)).toBe(232);
+    expect([isShort(undefined), isShort(600), isShort(640)]).toEqual([false, true, false]);
   });
 
   it("writes the headroom with a sign and the reader's decimal mark", () => {
