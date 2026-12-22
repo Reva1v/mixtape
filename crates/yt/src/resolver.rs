@@ -1138,7 +1138,7 @@ fn is_live_info(v: &Value) -> bool {
     v["is_live"].as_bool() == Some(true) || v["live_status"].as_str() == Some("is_live")
 }
 
-fn live_unavailable() -> YtError {
+pub(crate) fn live_unavailable() -> YtError {
     YtError::Unavailable(
         tr(
             "No playable stream for this broadcast",

@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::innertube::{MAX_JSON_BYTES, read_limited};
 use crate::playability::{Verdict, classify_status};
-use crate::resolver::{Container, Resolve, ResolveFuture, ResolvedStream, parse_expire};
+use crate::resolver::{Container, Resolve, ResolveFuture, ResolvedStream, live_unavailable, parse_expire};
 use crate::{Result, YtError};
 
 /// The built-in client list, best first.
@@ -353,7 +353,7 @@ pub fn parse_player_with(v: &Value, now: u64, quality: Quality) -> Result<Resolv
         // this client cannot play it; the chain asks the next tier.
         let master = v["streamingData"]["hlsManifestUrl"]
             .as_str()
-            .ok_or_else(no_direct_url)?
+            .ok_or_else(live_unavailable)?
             .to_owned();
         return Ok(ResolvedStream {
             expires_at: parse_expire(&master).unwrap_or(now + FALLBACK_TTL_SECS),
@@ -763,9 +763,9 @@ mod tests {
     }
 
     #[test]
-    fn a_live_answer_without_an_hls_manifest_is_no_direct_url() {
+    fn a_live_answer_without_an_hls_manifest_names_the_broadcast() {
         let e = parse_player(&without_hls(fixture("player_live.json")), 0).unwrap_err();
-        assert_eq!(e.to_string(), no_direct_url().to_string());
+        assert_eq!(e.to_string(), live_unavailable().to_string());
         // Not a file either: the adaptive URLs of a broadcast must never be range-fetched.
         assert!(matches!(e, YtError::Unavailable(_)));
     }
@@ -834,7 +834,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_live_answer_from_no_client_keeps_the_no_url_reason() {
+    async fn a_live_answer_from_no_client_says_so() {
         let (api, hits) = serve(vec![without_hls(fixture("player_live.json"))]).await;
         let clients = parse_clients(DEFAULT_CLIENTS).unwrap();
         let n = clients.len();
@@ -843,7 +843,7 @@ mod tests {
             .resolve_one(&TrackId::new("rFZHOHl-L8A"))
             .await
             .unwrap_err();
-        assert_eq!(e.to_string(), no_direct_url().to_string());
+        assert_eq!(e.to_string(), live_unavailable().to_string());
         assert_eq!(hits.load(Ordering::SeqCst), n);
     }
 
