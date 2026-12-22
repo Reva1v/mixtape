@@ -3558,7 +3558,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs the analyser of spectrum.rs filled in; un-ignore after the merge"]
     fn the_spectrum_reaches_the_sink_while_playing() {
         let (mut st, _rx, dev) = engine();
         load(&mut st, A, 0, true);

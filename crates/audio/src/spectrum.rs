@@ -1,7 +1,6 @@
 //! The spectrum behind the equalizer's curve (spec 018): a pure analyser, no thread and no I/O.
 // Only the engine calls the analyser; without this line a build with the engine not yet using it
 // fails on dead code. Remove it once it does.
-#![cfg_attr(not(test), allow(dead_code))]
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
