@@ -1,4 +1,7 @@
 //! The spectrum behind the equalizer's curve (spec 018): a pure analyser, no thread and no I/O.
+// Only the engine calls the analyser; without this line a build with the engine not yet using it
+// fails on dead code. Remove it once it does.
+#![cfg_attr(not(test), allow(dead_code))]
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -65,8 +68,8 @@ pub(crate) struct SpectrumAnalyser {
 /// The FFT is as long as it takes to keep the same bass detail at every rate.
 fn fft_len(rate: u32) -> usize {
     match rate {
-        ..=50_000 => 4096,
-        ..=100_000 => 8192,
+        0..=50_000 => 4096,
+        50_001..=100_000 => 8192,
         _ => 16384,
     }
 }
@@ -362,7 +365,11 @@ mod tests {
             .collect();
         let mean = db.iter().sum::<f64>() / db.len() as f64;
         for (i, d) in db.iter().enumerate() {
-            assert!((d - mean).abs() <= 3.0, "band {i}: {} dB from the mean", d - mean);
+            assert!(
+                (d - mean).abs() <= 3.0,
+                "band {i}: {} dB from the mean",
+                d - mean
+            );
         }
     }
 

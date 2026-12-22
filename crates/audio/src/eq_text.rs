@@ -167,11 +167,23 @@ mod tests {
     #[test]
     fn reads_every_spelling_in_any_case() {
         for (line, want) in [
-            ("filter 1: on peq fc 100 hz gain 1 db q 2", peak(100.0, 1.0, 2.0)),
-            ("FILTER: ON MODAL FC 100 HZ GAIN 1 DB Q 2", peak(100.0, 1.0, 2.0)),
+            (
+                "filter 1: on peq fc 100 hz gain 1 db q 2",
+                peak(100.0, 1.0, 2.0),
+            ),
+            (
+                "FILTER: ON MODAL FC 100 HZ GAIN 1 DB Q 2",
+                peak(100.0, 1.0, 2.0),
+            ),
             ("Filter12: ON PK Fc 100Hz Gain 1 Q 2", peak(100.0, 1.0, 2.0)),
-            ("  Filter  3 :  ON PK Q 2 Gain 1 dB Fc 100 Hz  ", peak(100.0, 1.0, 2.0)),
-            ("Filter: ON PK Fc 100,5 Hz Gain -1,5 dB Q 0,7", peak(100.5, -1.5, 0.7)),
+            (
+                "  Filter  3 :  ON PK Q 2 Gain 1 dB Fc 100 Hz  ",
+                peak(100.0, 1.0, 2.0),
+            ),
+            (
+                "Filter: ON PK Fc 100,5 Hz Gain -1,5 dB Q 0,7",
+                peak(100.5, -1.5, 0.7),
+            ),
         ] {
             let p = parse(line);
             // «100Hz» glued together is not a number.
@@ -186,7 +198,13 @@ mod tests {
     #[test]
     fn an_off_filter_is_kept_switched_off() {
         let p = parse("Filter 1: OFF PK Fc 100 Hz Gain 1 dB Q 2");
-        assert_eq!(p.bands, [EqBand { on: false, ..peak(100.0, 1.0, 2.0) }]);
+        assert_eq!(
+            p.bands,
+            [EqBand {
+                on: false,
+                ..peak(100.0, 1.0, 2.0)
+            }]
+        );
     }
 
     #[test]
@@ -278,7 +296,10 @@ mod tests {
     fn formats_the_preamp_and_one_line_a_band() {
         let bands = [
             band(BandKind::LowShelf, 105.0, -2.8, 0.7),
-            EqBand { on: false, ..peak(1_000.5, 3.0, 1.0) },
+            EqBand {
+                on: false,
+                ..peak(1_000.5, 3.0, 1.0)
+            },
             band(BandKind::HighShelf, 10_000.0, 2.0, 0.71),
             peak(f32::NAN, 1.0, 1.0),
         ];
@@ -298,7 +319,10 @@ mod tests {
         let bands = vec![
             band(BandKind::LowShelf, 5.0, -24.0, 0.1),
             peak(8.5, 0.1, 1.4141),
-            EqBand { on: false, ..peak(1234.567, -0.333, 20.0) },
+            EqBand {
+                on: false,
+                ..peak(1234.567, -0.333, 20.0)
+            },
             band(BandKind::HighShelf, 22_000.0, 24.0, 0.71),
             peak(100.0, 0.0, 1.0),
         ];

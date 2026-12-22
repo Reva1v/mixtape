@@ -126,6 +126,25 @@ agent parameters) and the shape of their `player` / `reel/reel_item_watch` reque
 (https://gitlab.com/revanced/revanced-patches, `extensions/shared/library/.../spoof/ClientType.java`
 and `requests/PlayerRoutes.java`), © ReVanced contributors, GPL-3.0.
 
+## Bundled data
+
+**Headphone correction profiles** (`crates/headphones/data/opra.tsv`, built into the app) come
+from [OPRA](https://github.com/opra-project/OPRA), an open database of headphone corrections,
+© the OPRA contributors, licensed under
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/legalcode). The profiles are the
+work of [AutoEq](https://github.com/jaakkopasanen/AutoEq) (Jaakko Pasanen) and oratory1990,
+some of them made from Rtings measurements; each profile names its author in the app.
+
+Changes made: only the vendor, product name and form of each headphone and the author, details,
+link and filters of each profile are kept, in another file format; profiles with a low-pass
+filter are left out, as are filters of 0 dB, profiles identical to another of the same model,
+pictures and each profile's own preamp; control characters in texts are replaced by spaces and
+links other than `https://` are left out. The resulting file remains under CC BY-SA 4.0. The
+date and checksum of the source are in its first line.
+
+The OPRA logo (`ui/src/assets/opra.png`, unchanged from the project's `images/` folder) is
+shown beside the profiles, as the project asks. CC BY-SA 4.0 does not license trademarks.
+
 ## Rust crates
 
 The app is built from many Rust crates (Tauri, symphonia, cpal, rusqlite with bundled SQLite,
