@@ -52,7 +52,9 @@ database migration** (settings are one JSON value).
 - **D7 — automatic headroom** = −max(0, peak of the summed response), over 512 log points 20 Hz–20 kHz plus every band's
   centre. (Checked on 1 500 OPRA profiles: misses at most 0.02 dB.) A preamp inside an imported profile is ignored.
 - **D8 — filters restart from zero when the ring is discarded and when it runs dry.** The second also covers a seek on an
-  empty ring, where no flush reaches the callback.
+  empty ring, where no flush reaches the callback. Known gap, accepted (review 2026-12-22): a seek that finds the ring empty
+  exactly at the end of a callback and refills it before the next one keeps the old state, about 1 seek in hundreds of a dry
+  ring; all it leaves is a short bass tail under the 10 ms fade-in.
 - **D9 — spectrum on the engine thread, not a new thread.** It already owns the output and wakes about ten times a
   second; a separate worker would need the tap handed over on every device change. Cost: a few 4096-point FFTs per wake.
 - **D10 — settings under their own key `eq`**, whole-document writes. Two commands: `eq_apply` (engine only, synchronous

@@ -41,7 +41,7 @@ use crate::analysis::TrackAnalysis;
 use crate::crossfade::Mixer;
 use crate::eq::{EqConfig, EqState};
 use crate::gain::volume_curve;
-use crate::output::{Output, RING_MS};
+use crate::output::{Output, RING_MS, push_frames};
 use crate::pipeline::Pipeline;
 use crate::smart::{self, Fx, SmartPlan, Varispeed};
 use crate::spectrum::{SPECTRUM_EVERY, SpectrumAnalyser, SpectrumSink};
@@ -1275,12 +1275,9 @@ impl State {
             return false;
         }
         if self.pending_at < self.pending.len() {
-            let (pushed, rest) = out
-                .ring
-                .push_partial_slice(&self.pending[self.pending_at..]);
-            let n = pushed.len();
-            let done = rest.is_empty();
+            let n = push_frames(&mut out.ring, &self.pending[self.pending_at..]);
             self.pending_at += n;
+            let done = self.pending_at == self.pending.len();
             self.written += (n / 2) as u64;
             if done {
                 self.pending.clear();

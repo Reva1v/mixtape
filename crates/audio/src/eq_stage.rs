@@ -668,13 +668,15 @@ mod tests {
         };
         let seconds = 20;
         for (name, fading, budget) in [("steady", false, 1.0), ("fading", true, 2.0)] {
-            let (mut tx, mut st) = stage(many(3.0));
+            // The coefficients are the engine thread's work, not the callback's.
+            let (up, down) = (many(3.0), many(-3.0));
+            let (mut tx, mut st) = stage(up);
             let mut sum = 0.0f32;
             let start = std::time::Instant::now();
             for n in 0..seconds * 100 {
                 // A new fade every 20 ms keeps both chains busy.
                 if fading && n % 2 == 0 {
-                    tx.push(many(if n % 4 == 0 { -3.0 } else { 3.0 })).unwrap();
+                    tx.push(if n % 4 == 0 { down } else { up }).unwrap();
                 }
                 st.poll(false);
                 for i in 0..480 {

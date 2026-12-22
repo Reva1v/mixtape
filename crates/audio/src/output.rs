@@ -179,7 +179,7 @@ impl Renderer {
 
     pub fn render(&mut self, data: &mut [f32]) {
         self.poll_fader();
-        // Silent (paused, or just flushed): new settings need no crossfade.
+        // Silent (paused): new settings need no crossfade.
         self.stage.poll(self.level == 0.0);
         let tap = self.shared.tap.load(Ordering::Relaxed);
         let flush = self.shared.flush.load(Ordering::Acquire);
@@ -221,6 +221,11 @@ impl Renderer {
                         self.stage.reset();
                     }
                     starved = true;
+                    if paused {
+                        // Nothing sounds, so the pause ramp is done: settings that arrive
+                        // from here on need no crossfade, and a resume ramps up from silence.
+                        self.level = 0.0;
+                    }
                     frame.fill(0.0);
                     continue;
                 }
@@ -264,6 +269,14 @@ impl Renderer {
         }
         (n / 2) as u64
     }
+}
+
+/// Pushes as many whole stereo frames of `samples` as fit; returns the number of samples. The
+/// callback pops left and right one by one, so the free space may be odd for a moment: half a
+/// frame pushed then could swap the channels after the next flush.
+pub(crate) fn push_frames(ring: &mut Producer<f32>, samples: &[f32]) -> usize {
+    let n = samples.len().min(ring.slots()) & !1;
+    ring.push_partial_slice(&samples[..n]).0.len()
 }
 
 #[inline]
@@ -949,6 +962,10 @@ mod tests {
                 let (l, r) = match (s.ring.pop(), s.ring.pop()) {
                     (Ok(l), Ok(r)) => (l, r),
                     _ => {
+                        // A pause on a dry ring: fixed together with spec 018, not part of it.
+                        if paused {
+                            s.level = 0.0;
+                        }
                         frame.fill(0.0);
                         continue;
                     }
@@ -1042,6 +1059,44 @@ mod tests {
         assert!(!rig.r.stage.has_zero_state());
         rig.render(1, 1);
         assert!(rig.r.stage.has_zero_state());
+    }
+
+    #[test]
+    fn a_pause_on_a_dry_ring_is_silent_so_new_settings_need_no_fade() {
+        let mut rig = Rig::new(ChainSpec::FLAT, 2, false);
+        rig.tone(0, 1_000, 60.0);
+        rig.render(1_000, 100);
+        assert_eq!(rig.r.level, 1.0);
+        rig.render(100, 100);
+        assert_eq!(rig.r.level, 1.0, "a gap while playing keeps the level");
+        rig.shared.paused.store(true, Ordering::Relaxed);
+        rig.render(100, 100);
+
+        // Refilled and changed while paused, then resumed.
+        rig.tone(0, 1_000, 60.0);
+        rig.eq.push(bass(RATE)).unwrap();
+        rig.shared.paused.store(false, Ordering::Relaxed);
+        let out = rig.render(100, 100);
+        assert!(!rig.r.stage.fading());
+        assert!(rig.r.stage.in_force() == bass(RATE));
+        assert!(rig.r.level < 1.0, "the resume ramps up from silence");
+        assert!(out.iter().any(|v| *v != 0.0));
+    }
+
+    #[test]
+    fn only_whole_frames_go_into_the_ring() {
+        let (mut tx, mut rx) = RingBuffer::new(8);
+        assert_eq!(push_frames(&mut tx, &[1.0, -1.0, 2.0, -2.0]), 4);
+        assert_eq!(push_frames(&mut tx, &[3.0, -3.0, 4.0, -4.0, 5.0, -5.0]), 4);
+        assert_eq!(push_frames(&mut tx, &[5.0, -5.0]), 0, "full");
+        // The callback is between left and right: one sample free.
+        assert_eq!(rx.pop(), Ok(1.0));
+        assert_eq!(push_frames(&mut tx, &[5.0, -5.0]), 0);
+        for _ in 0..2 {
+            rx.pop().unwrap();
+        }
+        assert_eq!(push_frames(&mut tx, &[5.0, -5.0, 6.0, -6.0]), 2);
+        assert_eq!(push_frames(&mut tx, &[]), 0);
     }
 
     #[test]
