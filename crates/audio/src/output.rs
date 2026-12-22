@@ -1072,7 +1072,10 @@ mod tests {
         let mut flushed = loud();
         flushed.tone(2_000, 1_000, 40.0);
         flushed.shared.flush.store(1, Ordering::Release);
-        flushed.render(481, 481);
+        // The callback ends on the frame that discards, and the new position is queued before
+        // the next one: no starved frame in between.
+        flushed.render(480, 480);
+        assert_eq!(flushed.shared.flushed.load(Ordering::Acquire), 1);
         assert!(silence(&mut flushed).iter().all(|v| *v == 0.0));
     }
 

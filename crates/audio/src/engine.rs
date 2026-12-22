@@ -3506,6 +3506,23 @@ mod tests {
     }
 
     #[test]
+    fn another_output_starts_the_spectrum_anew() {
+        let (mut st, _rx, dev) = engine();
+        load(&mut st, A, 0, true);
+        st.handle(Command::Spectrum(Some(counting().0)));
+        st.turn();
+        // Stands for what the old analyser has gathered: its pacing.
+        let old = Instant::now() + Duration::from_secs(60);
+        st.spectrum.due = Some(old);
+        *dev.next.lock().unwrap() = (SPEAKERS.into(), 96_000);
+        st.out.as_ref().unwrap().shared.failed.store(true, Ordering::Release);
+        st.turn();
+        assert_eq!(dev.opened(), 2);
+        assert!(tap_on(&st) && st.spectrum.analyser.is_some());
+        assert!(st.spectrum.due.is_some_and(|due| due < old), "a new analyser for the new rate");
+    }
+
+    #[test]
     fn the_spectrum_is_due_at_most_ten_times_a_second() {
         let (mut st, _rx, dev) = engine();
         load(&mut st, A, 0, true);
@@ -3549,7 +3566,9 @@ mod tests {
         let (sink, sent) = counting();
         st.handle(Command::Spectrum(Some(sink)));
         let t0 = Instant::now();
+        // A second of turns every 10 ms; the ring is refilled, the device plays it.
         for i in 0..100u64 {
+            while st.pump() {}
             dev.render(480, &mut Vec::new());
             let out = st.out.as_mut();
             st.spectrum.turn(out, true, t0 + Duration::from_millis(10 * i));
