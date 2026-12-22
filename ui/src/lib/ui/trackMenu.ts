@@ -5,6 +5,7 @@ import type { AudioVersion } from "$lib/ipc/bindings/AudioVersion";
 import { invoke } from "$lib/ipc";
 import { t } from "$lib/i18n";
 import { player } from "$lib/stores/player.svelte";
+import { unplayableOf } from "$lib/stores/unplayable.svelte";
 import { router } from "$lib/stores/router.svelte";
 import { toasts, type MenuItem } from "$lib/stores/overlay.svelte";
 import { playlistPicker } from "$lib/stores/playlistPicker.svelte";
@@ -180,6 +181,12 @@ export function trackMenu(track: Track, extra: MenuItem[] = []): MenuItem[] {
         }
       : downloading.has(track.id)
         ? { label: t.trackMenu.downloading, icon: IconDownload, disabled: true, action: () => {} }
-        : { label: t.track.download, icon: IconDownload, action: () => download(track) },
+        : {
+            label: t.track.download,
+            icon: IconDownload,
+            // YouTube will not give this track's audio: a download could only fail.
+            disabled: unplayableOf(track) !== undefined,
+            action: () => download(track),
+          },
   ];
 }

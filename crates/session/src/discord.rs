@@ -786,6 +786,9 @@ mod tests {
             cover_key: None,
             state: TrackState::Remote,
             liked: false,
+            yt_plays: None,
+            my_plays: 0,
+            unplayable: None,
         };
         let s = PlaybackState {
             track_id: Some(track.id.clone()),

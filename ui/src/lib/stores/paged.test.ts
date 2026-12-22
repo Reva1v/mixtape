@@ -141,6 +141,69 @@ describe("Paged", () => {
     rows.reset(10);
     expect(rows.epoch).not.toBe(before);
   });
+
+  // A reload must not blank the list on screen (the liked list blinked on every `library:changed`).
+  describe("after a reset, until the fresh page arrives", () => {
+    function reloading(count: number) {
+      const { rows } = source(count);
+      const g = gate();
+      const fresh = vi.fn(async (offset: number, limit: number) => {
+        await g.opened;
+        return Array.from({ length: Math.max(0, Math.min(limit, count - offset)) }, (_, i) => ({
+          id: `new${offset + i}`,
+        }));
+      });
+      return { rows, g, fresh };
+    }
+
+    it("get keeps showing the old row, then the fresh one", async () => {
+      const { rows, g, fresh } = reloading(150);
+      await rows.range(0, 150);
+      rows.reset(150, fresh);
+      expect(rows.get(5)?.id).toBe("t5");
+      expect(rows.get(120)?.id).toBe("t120");
+      g.open();
+      await rows.range(0, 150);
+      expect(rows.get(5)?.id).toBe("new5");
+      expect(rows.get(120)?.id).toBe("new120");
+    });
+
+    it("shows nothing past the new count", async () => {
+      const { rows, fresh } = reloading(50);
+      await rows.range(0, 50);
+      rows.reset(10, fresh);
+      expect(rows.get(9)?.id).toBe("t9");
+      expect(rows.get(10)).toBeUndefined();
+      expect(rows.get(49)).toBeUndefined();
+    });
+
+    it("a page never loaded before stays empty", () => {
+      const { rows, fresh } = reloading(300);
+      rows.reset(300, fresh);
+      expect(rows.get(250)).toBeUndefined();
+    });
+
+    it("range never returns the old rows", async () => {
+      const { rows, g, fresh } = reloading(100);
+      await rows.range(0, 100);
+      rows.reset(100, fresh);
+      const pending = rows.range(0, 3);
+      g.open();
+      expect(ids(await pending)).toEqual(["new0", "new1", "new2"]);
+    });
+
+    it("the old rows survive two resets in a row", async () => {
+      const { rows, g, fresh } = reloading(100);
+      await rows.range(0, 100);
+      rows.reset(100, fresh);
+      rows.get(0); // starts the load that the second reset makes stale
+      rows.reset(100, fresh);
+      expect(rows.get(7)?.id).toBe("t7");
+      g.open();
+      await rows.range(0, 100);
+      expect(rows.get(7)?.id).toBe("new7");
+    });
+  });
 });
 
 describe("Fixed", () => {

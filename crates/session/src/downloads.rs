@@ -53,6 +53,11 @@ impl Hooks for AppHooks {
         }
     }
 
+    /// A download YouTube refused for good marked the track: lists grey it at once.
+    fn unplayable(&self, track: &TrackId, why: &mixtape_core::Unplayable) {
+        crate::events::emit_unplayable_changed(&self.app, track.clone(), Some(why.clone()));
+    }
+
     /// The first track of a burst schedules one event; the rest join it. No timer runs idle.
     fn finished(&self, _track: &TrackId) {
         if let Some(st) = self.app.try_state::<Arc<Session>>()

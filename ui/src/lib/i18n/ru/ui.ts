@@ -1,5 +1,6 @@
 // Component and store strings (lib/ui, lib/stores).
 import type { ui as en } from "../en/ui";
+import { slavic } from "../plural";
 
 export const ui: typeof en = {
   trackMenu: {
@@ -95,12 +96,24 @@ export const ui: typeof en = {
     discography: "Собираю дискографию — треки появятся в загрузках",
     adding: "Добавляю в загрузки…",
   },
+  /** Why a track will not play (spec 017): the grey label on rows and in the players. */
+  unplayable: {
+    copyright: "Удалено правообладателем",
+    removed: "Видео удалено",
+    private: "Приватное видео",
+    region: "Недоступно в вашей стране",
+    age: "Ограничение по возрасту",
+    membersOnly: "Только для спонсоров канала",
+    premium: "Только YouTube Premium",
+  },
   queuePanel: {
     streaming: "Играет из сети",
     cached: "В кэше",
     remove: "Убрать из очереди",
   },
   trackRow: {
+    ytPlays: (n, full) => `${full} ${slavic(n, "прослушивание", "прослушивания", "прослушиваний")} на YouTube`,
+    myPlays: (n) => `Вы слушали ${n} ${slavic(n, "раз", "раза", "раз")}`,
     more: "Ещё",
     /** Menu item that starts a multi-select with this row (spec 011). */
     select: "Выбрать",

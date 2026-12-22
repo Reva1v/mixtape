@@ -3,8 +3,22 @@ import type { AlbumRef } from "./AlbumRef";
 import type { ArtistRef } from "./ArtistRef";
 import type { TrackId } from "./TrackId";
 import type { TrackState } from "./TrackState";
+import type { Unplayable } from "./Unplayable";
 
 /**
  * A track row as lists and the player show it.
  */
-export type Track = { id: TrackId, title: string, artists: Array<ArtistRef>, album?: AlbumRef, trackNo?: number, durationMs: number, coverKey?: string, state: TrackState, liked: boolean, };
+export type Track = { id: TrackId, title: string, artists: Array<ArtistRef>, album?: AlbumRef, trackNo?: number, durationMs: number, coverKey?: string, state: TrackState, liked: boolean, 
+/**
+ * YouTube Music's play count, when YouTube gave one for this track.
+ */
+ytPlays?: number, 
+/**
+ * The owner's plays on all devices (`play_stats.play_count`); 0 = never played.
+ */
+myPlays: number, 
+/**
+ * Set while YouTube is known to refuse this track and no audio is on this device
+ * (`library::unplayable`); lists grey the row and the queue passes over it.
+ */
+unplayable?: Unplayable, };

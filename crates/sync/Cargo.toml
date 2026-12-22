@@ -14,7 +14,8 @@ mixtape-yt.workspace = true
 mixtape-audio.workspace = true
 mixtape-player.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+# `float_roundtrip`: the loudness a file carries over the wire must come back bit for bit.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 rusqlite.workspace = true
 ts-rs.workspace = true
 thiserror.workspace = true

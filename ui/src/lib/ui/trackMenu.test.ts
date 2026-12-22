@@ -4,6 +4,7 @@ import { invoke } from "$lib/ipc";
 import { t } from "$lib/i18n";
 import { audioVersions } from "$lib/stores/audioVersions.svelte";
 import { toasts, type MenuItem } from "$lib/stores/overlay.svelte";
+import { unplayable } from "$lib/stores/unplayable.svelte";
 import { downloads } from "$lib/stores/downloads.svelte";
 import { playlistPicker } from "$lib/stores/playlistPicker.svelte";
 import { selection } from "$lib/stores/selection.svelte";
@@ -72,6 +73,31 @@ describe("the remove item", () => {
     const menu = trackMenu(track({ state: "remote" }));
     expect(item(menu, t.track.remove)).toBeUndefined();
     expect(item(menu, t.track.download)).toBeDefined();
+  });
+
+  it("offers Download for a remote track that YouTube plays", () => {
+    const menu = trackMenu(track({ state: "remote" }));
+    expect(item(menu, t.track.download)!.disabled).toBeFalsy();
+  });
+
+  it("disables Download for a track YouTube refuses (the mark from the list)", () => {
+    const menu = trackMenu(track({ state: "remote", unplayable: { kind: "copyright", reason: "x" } }));
+    expect(item(menu, t.track.download)!.disabled).toBe(true);
+    expect(item(menu, t.track.mix)).toBeDefined();
+  });
+
+  it("follows a mark that arrives, and clears, after the list loaded", () => {
+    const id = "mmmmmmmmmmm";
+    expect(item(trackMenu(track({ id })), t.track.download)!.disabled).toBeFalsy();
+    unplayable.apply({ trackId: id, unplayable: { kind: "region", reason: "" } });
+    expect(item(trackMenu(track({ id })), t.track.download)!.disabled).toBe(true);
+    unplayable.apply({ trackId: id });
+    expect(item(trackMenu(track({ id, unplayable: { kind: "region", reason: "" } })), t.track.download)!.disabled).toBeFalsy();
+  });
+
+  it("does not disable the menu of a track with a file whatever its mark says", () => {
+    const menu = trackMenu(track({ state: "downloaded", unplayable: { kind: "removed", reason: "" } }));
+    expect(item(menu, t.track.remove)!.disabled).toBe(false);
   });
 
   it("calls library_remove and offers Undo for the length of the undo window", async () => {

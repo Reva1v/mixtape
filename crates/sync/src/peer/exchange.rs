@@ -18,12 +18,16 @@
 //! frame arrives (the client applied the answer). A cut anywhere in between leaves the cursor
 //! behind, the next exchange resends, and the merge, being idempotent, makes that harmless.
 //!
+//! Revision 4 adds a third: `Fetch { track }` as the first frame ([`serve_with`] returns
+//! [`Served::Fetch`]) asks for a track's audio file; `super::fetch` answers and receives it.
+//!
 //! Revision 2 adds a second kind of connection: the client opens it with `Watch` instead of
 //! `Cursors` ([`watch`]), the server answers `Watching` ([`serve_with`] returns
 //! [`Served::Live`]), and the session is then the caller's to run (`super::carry`). Both kinds
 //! store the other side's announced revision (`peer_rev`) after the handshake.
 
 use super::carry::PlayState;
+use super::fetch::FetchRequest;
 use super::wire::{Msg, REV, Refusal, Session, Stream, read_hello, refuse};
 use super::{PairCode, PeerError, now_s};
 use mixtape_library::Db;
@@ -82,6 +86,9 @@ pub enum Served<S> {
     /// The phone opened a live connection (revision 2); it is the caller's to run, with no
     /// time limit of its own.
     Live(Box<Live<S>>),
+    /// The phone asked for a track's file (revision 4); the paired device is known and the
+    /// session open, the host answers it ([`FetchRequest::serve`]) under its own time limit.
+    Fetch(Box<FetchRequest<S>>),
 }
 
 /// Answers one connection on the PC. `code` is the pairing code on screen, if any; a
@@ -102,7 +109,7 @@ where
 }
 
 /// [`serve_with`] announcing revision `rev` (tests play a build without the revisions).
-async fn serve_rev<S, F>(mut stream: S, db: &Db, code: Option<&PairCode>, rev: u32, state: F) -> Result<Served<S>, PeerError>
+pub(super) async fn serve_rev<S, F>(mut stream: S, db: &Db, code: Option<&PairCode>, rev: u32, state: F) -> Result<Served<S>, PeerError>
 where
     S: Stream,
     F: FnOnce() -> Option<PlayState> + Send,
@@ -157,6 +164,10 @@ where
             note_peer_rev(db, s.peer_rev()).await?;
             s.send(&Msg::Watching { state: state() }).await?;
             return Ok(Served::Live(Box::new(Live { session: s, peer_state: theirs })));
+        }
+        Msg::Fetch { track } if s.rev() >= 4 => {
+            note_peer_rev(db, s.peer_rev()).await?;
+            return Ok(Served::Fetch(Box::new(FetchRequest { session: s, track, peer_name: pairing.peer_name })));
         }
         _ => return Err(PeerError::Protocol("expected Cursors".into())),
     };
@@ -286,7 +297,7 @@ fn save_new_pairing(t: &rusqlite::Transaction<'_>, p: &Pairing, peer_rev: u32) -
 }
 
 /// Remembers the revision the other side announced.
-async fn note_peer_rev(db: &Db, rev: u32) -> Result<(), PeerError> {
+pub(super) async fn note_peer_rev(db: &Db, rev: u32) -> Result<(), PeerError> {
     db_write(db, move |t| peer_store::set_peer_rev(t, rev)).await
 }
 
@@ -428,7 +439,7 @@ async fn merge(db: &Db, events: Vec<mixtape_library::peer_store::PeerEvent>) -> 
 }
 
 /// Runs a read off the async threads.
-async fn blocking<R, F>(db: &Db, f: F) -> Result<R, PeerError>
+pub(super) async fn blocking<R, F>(db: &Db, f: F) -> Result<R, PeerError>
 where
     R: Send + 'static,
     F: FnOnce(&rusqlite::Connection) -> mixtape_library::Result<R> + Send + 'static,
@@ -441,7 +452,7 @@ where
 }
 
 /// Runs a write transaction off the async threads.
-async fn db_write<R, F>(db: &Db, f: F) -> Result<R, PeerError>
+pub(super) async fn db_write<R, F>(db: &Db, f: F) -> Result<R, PeerError>
 where
     R: Send + 'static,
     F: FnOnce(&rusqlite::Transaction<'_>) -> mixtape_library::Result<R> + Send + 'static,
@@ -1254,6 +1265,28 @@ mod tests {
             for db in [&pc, &phone] {
                 assert_eq!(finds(db), [vid(1).as_str(), vid(2).as_str()], "{pc_rev}/{phone_rev}");
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_revision_3_peer_still_syncs_plays_searches_and_verdicts_with_a_revision_4_one() {
+        let now = now_ms();
+        for (pc_rev, phone_rev) in [(3, 4), (4, 3), (3, 3), (4, 4)] {
+            let (_a, pc) = open();
+            let (_b, phone) = open();
+            paired(&pc, &phone).await;
+            seed(&pc, "p", 2);
+            seed(&phone, "m", 3);
+            recent_add(&phone, "from phone", now - 2000);
+            recent_add(&pc, "from pc", now - 1000);
+            judge(&pc, 1, Verdict::Find, 10);
+            judge(&phone, 2, Verdict::Find, 20);
+
+            let (report, s) = sync_rev(&pc, &phone, pc_rev, phone_rev).await.unwrap();
+            assert_eq!((report.received, report.sent, report.recent), (2, 3, true), "{pc_rev}/{phone_rev}");
+            assert_eq!((served(s).received, recent_texts(&pc).len(), recent_texts(&phone).len()), (3, 2, 2));
+            assert_eq!((plays(&pc), plays(&phone)), (5, 5));
+            assert_eq!((verdict_of(&pc, 2).map(|v| v.0), verdict_of(&phone, 1).map(|v| v.0)), (Some(Verdict::Find), Some(Verdict::Find)));
         }
     }
 

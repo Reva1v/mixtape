@@ -1,0 +1,36 @@
+{
+ "case": "takedown",
+ "videoId": "baAsUR851Eg",
+ "hl": "uk",
+ "capturedAt": "2026-12-19",
+ "clients": [
+  {
+   "client": "visionOS",
+   "playabilityStatus": {
+    "reason": "Його вилучено через запит Believe Distribution Service на видалення відео через порушення авторських прав.",
+    "status": "ERROR"
+   }
+  },
+  {
+   "client": "Android VR 1.61",
+   "playabilityStatus": {
+    "reason": "Його вилучено через запит Believe Distribution Service на видалення відео через порушення авторських прав.",
+    "status": "ERROR"
+   }
+  },
+  {
+   "client": "Android VR 1.43",
+   "playabilityStatus": {
+    "reason": "Його вилучено через запит Believe Distribution Service на видалення відео через порушення авторських прав.",
+    "status": "ERROR"
+   }
+  },
+  {
+   "client": "Android Reel",
+   "playabilityStatus": {
+    "reason": "Його вилучено через запит Believe Distribution Service на видалення відео через порушення авторських прав.",
+    "status": "ERROR"
+   }
+  }
+ ]
+}

@@ -77,6 +77,9 @@ pub struct Session {
     pub carry: crate::commands::carry::CarryState,
     /// The discovery game (specs/012): the round, the pool cache, the filter of player events.
     pub discover: crate::commands::discover::DiscoverState,
+    /// Albums whose YouTube play counts were already re-read this run (spec 015, decision D1):
+    /// one background read per album per app start. In memory on purpose.
+    pub plays_read: Mutex<std::collections::HashSet<mixtape_core::AlbumId>>,
     lrclib: OnceLock<Lrclib>,
 }
 
@@ -191,6 +194,7 @@ impl Session {
             peer: Default::default(),
             carry: Default::default(),
             discover: Default::default(),
+            plays_read: Default::default(),
             lrclib: OnceLock::new(),
         })
     }

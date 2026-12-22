@@ -66,7 +66,7 @@ network, no sound. No new dependency.
 
 ### `crates/library`
 
-- `migrations/013_live_tracks.sql`: `CREATE TABLE live_tracks (track_id TEXT PRIMARY KEY, seen_at INTEGER NOT NULL)`.
+- `migrations/016_live_tracks.sql`: `CREATE TABLE live_tracks (track_id TEXT PRIMARY KEY, seen_at INTEGER NOT NULL)`.
 - `live.rs` (new, `pub mod live`): `set_live(conn, id, live: bool, now_ms)` (insert-or-replace / delete),
   `is_live(conn, id) -> bool`, `live_among(conn, ids: &[TrackId]) -> HashSet<TrackId>`.
 
@@ -313,7 +313,7 @@ the HLS/TS code is small, pure and tested; the mark is a table, not a model chan
   `parse_player_with` on `player_live.json` → `Hls` with the master URL; `isLive` without `hlsManifestUrl` →
   `no_direct_url`; VOD fixtures unchanged. `home::item` on `browse_home_live.json` → `HomeItem::Live`; the plain card
   next to it stays `Track`.
-- `crates/library`: migration from 12 → 13 keeps data; `set_live` true/false/true; `live_among` subset; unknown id →
+- `crates/library`: migration from 14 → 15 keeps data; `set_live` true/false/true; `live_among` subset; unknown id →
   false.
 - `crates/audio` (`live.rs`, decoder): reader before 3 segments → `can_open` false; `WouldBlock` when drained and
   open, EOF when ended and drained, `Error::Live(reason)` when failed; trimming keeps the newest 3 segments plus unread

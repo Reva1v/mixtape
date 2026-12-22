@@ -1,4 +1,6 @@
 // Component and store strings (lib/ui, lib/stores). English is the reference shape.
+import { english } from "../plural";
+
 export const ui = {
   trackMenu: {
     playsNext: "Will play next",
@@ -96,12 +98,26 @@ export const ui = {
     discography: "Gathering the discography. Tracks will appear in Downloads",
     adding: "Adding to downloads…",
   },
+  /** Why a track will not play (spec 017): the grey label on rows and in the players. */
+  unplayable: {
+    copyright: "Removed by the copyright holder",
+    removed: "Video removed",
+    private: "Private video",
+    region: "Not available in your country",
+    age: "Age-restricted",
+    membersOnly: "Channel members only",
+    premium: "YouTube Premium only",
+  },
   queuePanel: {
     streaming: "Streaming",
     cached: "Cached",
     remove: "Remove from queue",
   },
   trackRow: {
+    /** Tooltip of the YouTube play count on a row; `full` is the whole number, already grouped. */
+    ytPlays: (n: number, full: string) => `${full} ${english(n, "play")} on YouTube`,
+    /** Tooltip of the owner's own play count on a row. */
+    myPlays: (n: number) => (n === 1 ? "You played it once" : `You played it ${n} times`),
     more: "More",
     /** Menu item that starts a multi-select with this row (spec 011). */
     select: "Select",

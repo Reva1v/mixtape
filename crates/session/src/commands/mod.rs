@@ -8,6 +8,7 @@ pub mod discover;
 pub mod home;
 pub mod mix;
 pub mod peer;
+pub mod peer_fetch;
 pub mod lyrics;
 pub mod player;
 pub mod recent;

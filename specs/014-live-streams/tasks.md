@@ -27,7 +27,7 @@ Proposed split (≤ 10 tasks each, disjoint trees per phase):
 
 ## Phase 1: Setup
 
-- [ ] T001 Branch `014-live-streams` from `main` (orchestrator); agents in worktrees off it (skill `parallel-agents`)
+- [X] T001 Branch `014-live-streams` from `main` (orchestrator); agents in worktrees off it (skill `parallel-agents`)
 - [X] T002 (agent B, blocks T007/T008) Capture fixtures with an `#[ignore] live_capture_live_fixtures` test in
   `crates/yt/src/direct.rs` tests (network, run once; scrub URLs' signatures/tokens/cookies to placeholders that keep
   `/itag/<n>/` and `/expire/<n>/`): `crates/yt/tests/fixtures/player_live.json` (direct answer of a live video),
@@ -100,8 +100,8 @@ Proposed split (≤ 10 tasks each, disjoint trees per phase):
   found no client with `hlsManifestUrl`, add one at the end of `crates/yt/src/clients.json` and a parse test for it
 - [X] T015 [P] [US5] `crates/yt/src/home.rs`: `HomeItem::Live(YtTrack)` by the badge T002 found; tests on
   `browse_home_live.json` (the live card → `Live`, its neighbour stays `Track`) and `browse_home.json` (no `Live`)
-- [X] T016 [P] [US3][US5] `crates/library/migrations/013_live_tracks.sql` + `MIGRATIONS_SLICE` entry;
-  `crates/library/src/live.rs` (`set_live`, `is_live`, `live_among`); tests: 12 → 13 keeps data, set true/false/true,
+- [X] T016 [P] [US3][US5] `crates/library/migrations/016_live_tracks.sql` + `MIGRATIONS_SLICE` entry;
+  `crates/library/src/live.rs` (`set_live`, `is_live`, `live_among`); tests: 14 → 15 keeps data, set true/false/true,
   `live_among` subset, unknown id false
 - [X] T017 `cargo test -p mixtape-yt -p mixtape-library`, `cargo clippy -p mixtape-yt -p mixtape-library
   --all-targets -- -D warnings`

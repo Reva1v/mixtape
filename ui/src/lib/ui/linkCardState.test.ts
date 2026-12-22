@@ -9,6 +9,7 @@ const track = (id: string): Track => ({
   durationMs: 1000,
   state: "remote",
   liked: false,
+  myPlays: 0,
 });
 
 function deferred<T>() {

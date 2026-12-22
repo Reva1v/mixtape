@@ -15,8 +15,8 @@ pub use autoplay::{AUTOPLAY_AHEAD, AUTOPLAY_TIMEOUT, Autoplay, AutoplayRequest};
 pub use listen::Listen;
 pub use mix::{Cursor, CursorUpdate, Feed, MixChip, MixPage, MixSession, MorePage, MoreRequest};
 pub use player::{EndPreview, EventSink, Player, PlayerEvent, Snapshot};
-pub use prefetch::{Opened, StreamProvider};
-pub use queue::{Origin, Queue, QueueContext, QueueItem, QueueParts, Repeat};
+pub use prefetch::{OpenError, Opened, StreamProvider};
+pub use queue::{Origin, Pass, Queue, QueueContext, QueueItem, QueueParts, Repeat};
 pub use sleep::{
     EndDecision, SleepAction, SleepKind, SleepRequest, SleepTimer, SleepView,
 };

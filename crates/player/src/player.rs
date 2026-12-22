@@ -5,14 +5,15 @@
 use crate::autoplay::{Autoplay, AutoplayRequest, Facts, Phase};
 use crate::listen::{Listen, Listens};
 use crate::mix::{MixPage, MixSession, MorePage, MoreRequest};
-use crate::prefetch::{self, StreamProvider};
-use crate::queue::{Origin, Queue, QueueContext, Repeat};
+use crate::prefetch::{self, OpenError, StreamProvider};
+use crate::queue::{Origin, Pass, Queue, QueueContext, Repeat};
 use crate::sleep::{EndDecision, RESTORE_MS, SleepAction, SleepRequest, SleepTimer, SleepView};
 use crate::state::{PlaybackState, QueueEntry, QueueView, Status};
 use mixtape_audio::{Engine, EngineEvent, Source, TrackAnalysis};
-use mixtape_core::{AppError, AppResult, ErrorKind, Track, TrackId, tr, trf};
-use mixtape_library::{Db, analysis, repo, settings, stats};
+use mixtape_core::{AppError, AppResult, ErrorKind, Track, TrackId, Unplayable, tr, trf};
+use mixtape_library::{Db, analysis, repo, settings, stats, unplayable};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
@@ -35,6 +36,14 @@ pub enum PlayerEvent {
     /// to [`Player::autoplay_accept`] (or tells [`Player::autoplay_failed`]). Once per queue,
     /// plus at most one retry ([`Player::autoplay_retry`]); spec 013.
     AutoplayDue(AutoplayRequest),
+    /// A track's «YouTube will not play this» mark was set (`Some`) or cleared (`None`), so lists
+    /// can grey or restore the row without reloading (spec 017).
+    Unplayable { track_id: TrackId, unplayable: Option<Unplayable> },
+    /// The queue passed over `count` tracks YouTube refuses: one event per run of skips, never one
+    /// per track, and never an `Error`. `message` is ready for an info toast (the title and reason
+    /// of the first track when `count` is 1, else the count; «nothing can be played» when the run
+    /// ended the queue).
+    Skipped { count: u32, message: String },
 }
 
 /// What [`Player::end_preview`] does with the state that was set aside.
@@ -245,6 +254,17 @@ struct Inner {
     preview: Option<Preview>,
     /// Numbers the previews, so an event of an older one is told apart.
     preview_generation: u64,
+    /// The tracks passed over since the last toast (spec 017); flushed as one
+    /// [`PlayerEvent::Skipped`].
+    skip_run: Option<SkipRun>,
+}
+
+/// A run of tracks skipped because YouTube refuses them: how many, and the first one's title and
+/// reason for the toast.
+struct SkipRun {
+    count: u32,
+    title: String,
+    label: String,
 }
 
 /// Playing, or about to: the states `snapshot` reports as playing.
@@ -381,6 +401,7 @@ impl Player {
                 left_playing: None,
                 preview: None,
                 preview_generation: 0,
+                skip_run: None,
             }),
             sleep_wake: Arc::new(SleepWake::default()),
             engine,
@@ -466,18 +487,20 @@ impl Player {
 
     /// The current track and the one that plays after it, if any.
     pub fn upcoming(&self) -> Vec<TrackId> {
+        let next = self.pass_next(true).map(|p| p.track_id);
         let inner = self.lock();
-        inner.queue.current().into_iter().chain(inner.queue.peek_next(true)).map(|i| i.track_id.clone()).collect()
+        inner.queue.current().map(|i| i.track_id.clone()).into_iter().chain(next).collect()
     }
 
     /// The audio file of `id` moved (cache → library, or a download finished). A successor
     /// lined up from the old path is lined up again, so it does not fail when it is due.
     pub fn media_moved(&self, id: &TrackId) {
+        let next = self.pass_next(true).map(|p| p.track_id);
         let lined_up = {
             let inner = self.lock();
             inner.pending_next.as_ref() == Some(id)
                 || inner.failed_next.as_ref() == Some(id)
-                || inner.queue.peek_next(true).is_some_and(|i| &i.track_id == id)
+                || next.as_ref() == Some(id)
         };
         if lined_up {
             self.lock().failed_next = None;
@@ -623,10 +646,194 @@ impl Player {
                             p.emit_state(&mut inner);
                         }
                     }
-                    Err(message) => p.on_engine(EngineEvent::Error { id: id2.0, message }),
+                    Err(OpenError { unplayable: Some(u), message }) => p.open_refused(id2, message, u),
+                    Err(e) => p.on_engine(EngineEvent::Error { id: id2.0, message: e.message }),
                 }
             }),
         );
+    }
+
+    /// The provider says YouTube refuses the current track for good. The track is marked at once.
+    /// During a preview this is an ordinary failure (the card is replaced, as before). Otherwise
+    /// it is not an error: the queue passes over the track, and the skip is counted in the run
+    /// that becomes one toast, not in `skips` (the stop after [`MAX_SKIPS`] failures in a row).
+    fn open_refused(&self, id: TrackId, message: String, u: Unplayable) {
+        self.note_unplayable(&id, u.clone());
+        if self.lock().preview.is_some() {
+            self.on_engine(EngineEvent::Error { id: id.0, message });
+            return;
+        }
+        tracing::info!(%id, kind = ?u.kind, "track cannot be played, skipping");
+        let listened = self.lock().listens.end(id.as_str(), None);
+        self.log_listens(listened.into_iter().collect());
+        self.skip_run_add(std::slice::from_ref(&id), Some(&u));
+        // The run has gone round the whole queue (a track that cannot be marked would loop).
+        let (run, len) = {
+            let inner = self.lock();
+            (inner.skip_run.as_ref().map_or(0, |r| r.count as usize), inner.queue.items().len())
+        };
+        if run >= len {
+            self.stop_idle();
+        } else if self.advance_playable(false) {
+            (self.sink)(PlayerEvent::QueueChanged);
+            self.start_current(0);
+        } else {
+            self.queue_ran_out(false);
+        }
+    }
+
+    // ---------- tracks YouTube refuses (spec 017) ----------
+
+    /// Which of `ids` carry a fresh mark and have no audio on this device.
+    fn marked_among(&self, ids: &[TrackId]) -> HashSet<TrackId> {
+        if ids.is_empty() {
+            return HashSet::new();
+        }
+        self.db.read(|c| unplayable::fresh_among(c, ids, repo::now_ms())).unwrap_or_default()
+    }
+
+    /// The marked tracks of the queue: one query, read when a move needs it.
+    fn blocked_in_queue(&self) -> HashSet<TrackId> {
+        let mut seen = HashSet::new();
+        let ids: Vec<TrackId> = {
+            let inner = self.lock();
+            inner.queue.items().iter().filter(|i| seen.insert(&i.track_id)).map(|i| i.track_id.clone()).collect()
+        };
+        self.marked_among(&ids)
+    }
+
+    /// Where an automatic (`auto`) or manual move forward lands, passing over marked tracks.
+    fn pass_next(&self, auto: bool) -> Option<Pass> {
+        let blocked = self.blocked_in_queue();
+        self.lock().queue.next_where(auto, |id| blocked.contains(id))
+    }
+
+    /// Where «previous» lands, passing over marked tracks.
+    fn pass_back(&self) -> Option<Pass> {
+        let blocked = self.blocked_in_queue();
+        self.lock().queue.back_where(|id| blocked.contains(id))
+    }
+
+    /// Makes the pass's item current and counts what it passed over in the skip run.
+    fn take_pass(&self, pass: Pass) -> bool {
+        let moved = self.lock().queue.jump(pass.uid).is_some();
+        if moved {
+            self.skip_run_add(&pass.skipped, None);
+        }
+        moved
+    }
+
+    /// Moves the queue to the next item that can play; `false` (and nothing moves) when none can.
+    fn advance_playable(&self, auto: bool) -> bool {
+        match self.pass_next(auto) {
+            Some(pass) => self.take_pass(pass),
+            None => false,
+        }
+    }
+
+    /// Adds `ids` (in the order passed) to the skip run. `known` is the mark of the first one when
+    /// the caller has it in hand; otherwise it is read from the library.
+    fn skip_run_add(&self, ids: &[TrackId], known: Option<&Unplayable>) {
+        let Some(first) = ids.first() else { return };
+        let title = self
+            .db
+            .read(|c| repo::track(c, first))
+            .ok()
+            .flatten()
+            .map_or_else(|| first.as_str().to_owned(), |t| t.title);
+        let label = match known.cloned().or_else(|| self.db.read(|c| unplayable::get(c, first, repo::now_ms())).ok().flatten())
+        {
+            Some(u) => u.kind.label().to_owned(),
+            None => tr("Unavailable", "Недоступно", "Недоступно").to_owned(),
+        };
+        let mut inner = self.lock();
+        let n = ids.len() as u32;
+        match inner.skip_run.as_mut() {
+            Some(run) => run.count += n,
+            None => inner.skip_run = Some(SkipRun { count: n, title, label }),
+        }
+    }
+
+    /// The queue ended with marked tracks the move would have passed over (repeat-all with
+    /// everything marked): they are the skip run, so the stop carries its one toast.
+    fn note_marked_ahead(&self) {
+        let blocked = self.blocked_in_queue();
+        if blocked.is_empty() {
+            return;
+        }
+        let passed: Vec<TrackId> = {
+            let inner = self.lock();
+            let (c, wrap) = (inner.queue.current_index(), inner.queue.repeat() != Repeat::Off);
+            inner
+                .queue
+                .items()
+                .iter()
+                .enumerate()
+                .filter(|(i, it)| Some(*i) != c && (wrap || c.is_some_and(|c| *i > c)) && blocked.contains(&it.track_id))
+                .map(|(_, it)| it.track_id.clone())
+                .collect()
+        };
+        self.skip_run_add(&passed, None);
+    }
+
+    /// Ends the skip run with its toast, if one is open: `nothing_playable` when the player stops
+    /// because nothing in the queue can play. Never with the player's lock held.
+    fn flush_skips(&self, nothing_playable: bool) {
+        let Some(run) = self.lock().skip_run.take() else { return };
+        let message = if nothing_playable {
+            tr("Nothing in the queue can be played", "У черзі немає доступних треків", "В очереди нет доступных треков").to_owned()
+        } else if run.count == 1 {
+            let (title, label) = (run.title, run.label);
+            trf!("Skipped «{title}»: {label}", "Пропущено «{title}»: {label}", "Пропущен «{title}»: {label}")
+        } else {
+            let n = run.count;
+            trf!(
+                "Skipped {n} unavailable tracks",
+                "Пропущено недоступних треків: {n}",
+                "Пропущено недоступных треков: {n}"
+            )
+        };
+        (self.sink)(PlayerEvent::Skipped { count: run.count, message });
+    }
+
+    /// YouTube refuses `id` for good (a provider that resolves ahead found out, or an open
+    /// failed): stores the mark, tells the lists, and lines up the successor again if `id` was
+    /// near the front. Nothing happens for a track that has audio here or no library row.
+    pub fn note_unplayable(&self, id: &TrackId, u: Unplayable) {
+        let (id2, u2) = (id.clone(), u.clone());
+        let written = self.db.write(move |t| unplayable::mark(t, &id2, &u2, repo::now_ms())).unwrap_or(false);
+        if !written {
+            return;
+        }
+        (self.sink)(PlayerEvent::Unplayable { track_id: id.clone(), unplayable: Some(u) });
+        let near_front = {
+            let mut inner = self.lock();
+            let lined = inner.pending_next.as_ref() == Some(id);
+            if lined {
+                inner.pending_next = None;
+            }
+            if inner.next_request.as_ref() == Some(id) {
+                inner.next_request = None;
+            }
+            inner.preview.is_none()
+                && (lined || inner.queue.upcoming(prefetch::RESOLVE_AHEAD).any(|i| &i.track_id == id))
+        };
+        if near_front {
+            // The engine may hold the marked track as its successor: drop it before choosing again.
+            self.engine.set_next(None);
+            self.refresh_next();
+        }
+    }
+
+    /// The track started playing: a mark it had is stale.
+    fn clear_mark(&self, id: &TrackId) {
+        if self.marked_among(std::slice::from_ref(id)).is_empty() {
+            return;
+        }
+        let id2 = id.clone();
+        if self.db.write(move |t| unplayable::clear(t, &id2)).unwrap_or(false) {
+            (self.sink)(PlayerEvent::Unplayable { track_id: id.clone(), unplayable: None });
+        }
     }
 
     /// Tells the provider which remote tracks come next.
@@ -641,7 +848,8 @@ impl Player {
             }
             (inner.state.track_id.clone(), prefetch::window(&inner.queue))
         };
-        let upcoming = prefetch::upcoming_remote(window, |id| self.has_audio(id));
+        let blocked = self.marked_among(&window);
+        let upcoming = prefetch::upcoming_remote(window, |id| self.has_audio(id), |id| blocked.contains(id));
         {
             let mut inner = self.lock();
             let call = (current, upcoming);
@@ -683,8 +891,8 @@ impl Player {
                 self.save_snapshot(false);
                 return;
             }
-            if self.lock().queue.advance(false).is_none() {
-                // The last item cannot play and nothing follows it.
+            if !self.advance_playable(false) {
+                // The last item cannot play and nothing playable follows it.
                 self.queue_ran_out(false);
                 return;
             }
@@ -718,6 +926,7 @@ impl Player {
             self.emit_state(&mut inner);
             drop(inner);
             self.save_snapshot(true);
+            self.flush_skips(true);
         } else {
             self.stop_idle();
         }
@@ -730,6 +939,8 @@ impl Player {
         self.emit_state(&mut inner);
         drop(inner);
         self.save_snapshot(true);
+        // Stopping with a run of skips open: nothing in the queue could be played.
+        self.flush_skips(true);
     }
 
     // ---------- commands ----------
@@ -738,6 +949,8 @@ impl Player {
         if ids.is_empty() {
             return;
         }
+        // A pick by the user is tried even if marked; what was skipped before is reported first.
+        self.flush_skips(false);
         {
             let mut inner = self.lock();
             inner.queue.set(ids, start, context);
@@ -762,6 +975,7 @@ impl Player {
     /// [`Player::start_mix`] that remembers what started the mix (a Home mix card's playlist id).
     pub fn start_mix_from(&self, seed: TrackId, page: MixPage, source: Option<String>) {
         let (session, tracks) = MixSession::start_from(seed.clone(), page, source);
+        self.flush_skips(false);
         let keep_playing = {
             let mut inner = self.lock();
             // A preview of the seed is a fragment, not the queue's item: start it properly.
@@ -805,6 +1019,7 @@ impl Player {
             return;
         }
         let Some((session, tracks)) = MixSession::start_seeds(seeds.clone(), page, None) else { return };
+        self.flush_skips(false);
         let keep_playing = {
             let mut inner = self.lock();
             let was_previewing = inner.preview.take().is_some();
@@ -937,6 +1152,7 @@ impl Player {
             Play,
             LoadPaused,
         }
+        let mut moved_on = false;
         let then = {
             let mut inner = self.lock();
             let Some(seed) = inner.autoplay.seed().filter(|_| inner.autoplay.accepts(generation)).cloned() else {
@@ -960,8 +1176,8 @@ impl Player {
                     // The queue ran out: append and move on in one step, so nothing lines up
                     // a successor for a track that has already ended.
                     inner.queue.append_mix(tracks);
-                    inner.queue.advance(false);
                     inner.queue_dirty = true;
+                    moved_on = true;
                     if status == Status::Loading { Then::Play } else { Then::LoadPaused }
                 } else {
                     drop(inner);
@@ -969,6 +1185,11 @@ impl Player {
                     return;
                 }
             }
+        };
+        // Radio tracks YouTube is known to refuse are passed over like any others.
+        let then = match then {
+            Then::Play | Then::LoadPaused if moved_on && !self.advance_playable(false) => Then::Idle,
+            other => other,
         };
         match then {
             Then::Nothing => {}
@@ -1094,7 +1315,7 @@ impl Player {
             return;
         }
         self.record_end(false);
-        let moved = self.lock().queue.advance(false).is_some();
+        let moved = self.advance_playable(false);
         if moved {
             (self.sink)(PlayerEvent::QueueChanged);
             self.start_current(0);
@@ -1107,7 +1328,7 @@ impl Player {
         if self.is_previewing() {
             return;
         }
-        let moved = self.lock().queue.back().is_some();
+        let moved = self.pass_back().is_some_and(|pass| self.take_pass(pass));
         if moved {
             (self.sink)(PlayerEvent::QueueChanged);
             self.start_current(0);
@@ -1252,6 +1473,8 @@ impl Player {
 
     pub fn jump(&self, uid: u64) {
         self.record_end(false);
+        // The item the user picks is tried even if marked.
+        self.flush_skips(false);
         let ok = self.lock().queue.jump(uid).is_some();
         if ok {
             (self.sink)(PlayerEvent::QueueChanged);
@@ -1306,10 +1529,11 @@ impl Player {
             self.engine.set_next(None);
             return;
         }
+        // Marked tracks are passed over: the successor is the next one that can play.
+        let target = self.pass_next(true).map(|p| p.track_id);
         let next = {
             let inner = self.lock();
-            let next =
-                inner.queue.peek_next(true).map(|i| i.track_id.clone()).filter(|id| inner.failed_next.as_ref() != Some(id));
+            let next = target.filter(|id| inner.failed_next.as_ref() != Some(id));
             successor_for(inner.sleep.blocks_successor(), next)
         };
         let mut src = None;
@@ -1358,12 +1582,18 @@ impl Player {
             id,
             Box::new(move |res| {
                 let Some(p) = me.upgrade() else { return };
-                let Ok(mut src) = res else { return };
+                let mut src = match res {
+                    Ok(src) => src,
+                    // The successor is refused for good: marked now, so the one after it is lined up.
+                    Err(OpenError { unplayable: Some(u), .. }) => return p.note_unplayable(&id2, u),
+                    Err(_) => return,
+                };
+                let target = p.pass_next(true).map(|x| x.track_id);
                 let mut inner = p.lock();
                 let still_next = inner.next_request.as_ref() == Some(&id2)
                     && inner.preview.is_none()
                     && !inner.sleep.blocks_successor()
-                    && inner.queue.peek_next(true).map(|i| &i.track_id) == Some(&id2);
+                    && target.as_ref() == Some(&id2);
                 if !still_next {
                     return;
                 }
@@ -1382,10 +1612,16 @@ impl Player {
         match ev {
             EngineEvent::Started { id, duration_ms } => {
                 let id = TrackId(id);
+                // It plays, so whatever YouTube said about it earlier is stale.
+                self.clear_mark(&id);
                 if self.lock().preview.is_some() {
                     self.preview_started(id, duration_ms);
                     return;
                 }
+                // The gapless successor may be several items on: it passed over marked ones.
+                let lined_up = self.lock().pending_next.as_ref() == Some(&id);
+                let gapless_pass = if lined_up { self.pass_next(true) } else { None };
+                let mut passed: Vec<TrackId> = Vec::new();
                 let (advanced, closed) = {
                     let mut inner = self.lock();
                     inner.skips = 0;
@@ -1395,7 +1631,12 @@ impl Player {
                     // gapless successor (including the same track under repeat-one).
                     let gapless = inner.pending_next.as_ref() == Some(&id);
                     if gapless {
-                        inner.queue.advance(true);
+                        match gapless_pass.filter(|p| p.track_id == id) {
+                            Some(pass) if inner.queue.jump(pass.uid).is_some() => passed = pass.skipped,
+                            _ => {
+                                inner.queue.advance(true);
+                            }
+                        }
                         inner.pending_next = None;
                         inner.seeked_forward = false;
                         inner.queue_dirty = true;
@@ -1412,6 +1653,8 @@ impl Player {
                     (gapless, closed)
                 };
                 self.log_listens(closed);
+                self.skip_run_add(&passed, None);
+                self.flush_skips(false);
                 if advanced {
                     if let Ok(Some(t)) = self.db.read(|c| repo::track(c, &id)) {
                         self.announce(t);
@@ -1455,12 +1698,14 @@ impl Player {
                     self.preview_track_ended(&id, completed);
                     return;
                 }
+                // Marked tracks do not count as «something follows».
+                let playable_ahead = self.pass_next(true).is_some();
                 let (full, last, stalled, stop_on_next, listened, slept) = {
                     let mut inner = self.lock();
                     let listened = inner.listens.end(id.as_str(), Some(played_ms));
                     let dur = inner.state.duration_ms.max(1);
                     let full = !inner.seeked_forward && (completed || played_ms * 10 >= dur * 9);
-                    let ahead = inner.queue.peek_next(true).is_some();
+                    let ahead = playable_ahead;
                     let current = inner.state.track_id.as_ref() == Some(&id);
                     let last = completed && inner.pending_next.is_none() && !ahead;
                     // «Until end of track»: the track ended by itself with nothing lined up.
@@ -1479,7 +1724,7 @@ impl Player {
                     self.stop_on_next();
                 }
                 if stalled {
-                    self.lock().queue.advance(true);
+                    self.advance_playable(true);
                     (self.sink)(PlayerEvent::QueueChanged);
                     self.start_current(0);
                 }
@@ -1492,6 +1737,7 @@ impl Player {
                     drop(inner);
                     self.save_snapshot(true);
                 } else if last {
+                    self.note_marked_ahead();
                     self.queue_ran_out(true);
                 }
             }
@@ -1502,13 +1748,14 @@ impl Player {
                 }
                 // The queued successor failed while the current track still plays: leave the
                 // current one alone; the successor is retried (and skipped) when it is due.
+                let target = self.pass_next(true).map(|p| p.track_id);
                 let successor = {
                     let mut inner = self.lock();
                     let successor = is_successor_error(
                         &id,
                         inner.state.track_id.as_ref(),
                         inner.pending_next.as_ref(),
-                        inner.queue.peek_next(true).map(|i| &i.track_id),
+                        target.as_ref(),
                     );
                     if successor {
                         inner.pending_next = None;
@@ -1528,15 +1775,17 @@ impl Player {
                     "Ошибка воспроизведения: {message}",
                 )));
                 // `ran_out`: nothing follows the failed track (not: too many failures in a row).
-                let (skip, ran_out) = {
+                let too_many = {
                     let mut inner = self.lock();
                     inner.skips += 1;
-                    if inner.skips > MAX_SKIPS {
-                        (false, false)
-                    } else {
-                        let moved = inner.queue.advance(false).is_some();
-                        (moved, !moved)
-                    }
+                    inner.skips > MAX_SKIPS
+                };
+                // Tracks YouTube is known to refuse are passed over on the way.
+                let (skip, ran_out) = if too_many {
+                    (false, false)
+                } else {
+                    let moved = self.advance_playable(false);
+                    (moved, !moved)
                 };
                 if skip {
                     (self.sink)(PlayerEvent::QueueChanged);
@@ -1760,22 +2009,24 @@ impl Player {
     /// «Until end of track» fired and a queue item follows: move to it and wait there, paused
     /// at its start, so Play continues the queue. The timer is already cleared.
     fn stop_on_next(&self) {
+        let moved = self.advance_playable(true);
         let next = {
             let mut inner = self.lock();
-            let next = inner.queue.advance(true).map(|i| i.track_id.clone());
             inner.queue_dirty = true;
-            next
+            moved.then(|| inner.queue.current().map(|i| i.track_id.clone())).flatten()
         };
         (self.sink)(PlayerEvent::QueueChanged);
-        if let Some(id) = next {
-            self.load_track(&id, 0, false);
-            // The timer is gone, so the successor of the new current track can be lined up.
-            self.refresh_next();
+        if let Some(id) = &next {
+            self.load_track(id, 0, false);
         }
         let mut inner = self.lock();
         self.emit_state(&mut inner);
         drop(inner);
         self.save_snapshot(true);
+        if next.is_some() {
+            // The timer is gone, so the successor of the new current track can be lined up.
+            self.refresh_next();
+        }
     }
 
     // ---------- hand-off and release ----------
@@ -1812,6 +2063,7 @@ impl Player {
     pub fn restore_snapshot(&self, snapshot: Snapshot, play: bool) {
         let (queue, position_ms, volume, mix) = restore(Some(snapshot), None);
         let current = queue.current().map(|i| i.track_id.clone());
+        self.flush_skips(false);
         {
             let mut inner = self.lock();
             inner.preview = None;
@@ -2193,6 +2445,11 @@ mod tests {
             player.lock().queue.set(ids.clone(), 0, QueueContext::None);
             assert!(player.load_track(&ids[0], 0, false));
         }
+        // The engine reports the load (Position, ...) from its own thread a moment later; let
+        // those events land before the test starts, or they race with what it checks (a late one
+        // takes the queue snapshot, or changes the status). More tests on the machine make the
+        // engine thread later, so the wait is generous.
+        std::thread::sleep(std::time::Duration::from_millis(150));
         events.lock().unwrap().clear();
         (dir, player, events)
     }
@@ -3155,4 +3412,5 @@ mod tests {
     }
 
     include!("player_autoplay_tests.rs");
+    include!("player_unplayable_tests.rs");
 }

@@ -1,0 +1,32 @@
+{
+ "case": "botcheck",
+ "videoId": "FIl7x6_3R5Y",
+ "hl": "en",
+ "capturedAt": "2026-12-19",
+ "clients": [
+  {
+   "client": "visionOS",
+   "playabilityStatus": {}
+  },
+  {
+   "client": "Android VR 1.61",
+   "playabilityStatus": {
+    "reason": "Sign in to confirm you’re not a bot",
+    "status": "LOGIN_REQUIRED"
+   }
+  },
+  {
+   "client": "Android VR 1.43",
+   "playabilityStatus": {
+    "reason": "Sign in to confirm you’re not a bot",
+    "status": "LOGIN_REQUIRED"
+   }
+  },
+  {
+   "client": "Android Reel",
+   "playabilityStatus": {
+    "status": "OK"
+   }
+  }
+ ]
+}

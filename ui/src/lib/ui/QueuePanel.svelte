@@ -8,6 +8,8 @@
   import type { TransitionConfig } from "svelte/transition";
   import { dragScroll, springCss, springs } from "$lib/motion";
   import ArtistLinks from "./ArtistLinks.svelte";
+  import TrackCounts from "./TrackCounts.svelte";
+  import { unplayableOf } from "$lib/stores/unplayable.svelte";
   import { invoke } from "$lib/ipc";
   import type { QueueView } from "$lib/ipc/bindings/QueueView";
   import type { QueueEntry } from "$lib/ipc/bindings/QueueEntry";
@@ -358,6 +360,7 @@
 </script>
 
 {#snippet row(e: QueueEntry, i: number, isCurrent: boolean)}
+  {@const grey = unplayableOf(e.track)}
   <div
     role="listitem"
     data-row=""
@@ -377,8 +380,8 @@
       menu.show(trackMenu(e.track), ev.clientX, ev.clientY);
     }}
   >
-    <Cover coverKey={e.track.coverKey} size={40} rounded="sm" />
-    <div class="min-w-0 flex-1">
+    <div class={grey ? "opacity-50" : ""}><Cover coverKey={e.track.coverKey} size={40} rounded="sm" /></div>
+    <div class="min-w-0 flex-1" class:opacity-50={!!grey} data-unplayable={grey?.kind} title={grey ? grey.reason || t.unplayable[grey.kind] : undefined}>
       <div class="flex items-center gap-2">
         {#if isCurrent}<Equalizer playing={player.playing} />{/if}
         <span class="truncate text-[13.5px] {isCurrent ? 'font-semibold text-ink' : 'text-ink'}">{e.track.title}</span>
@@ -388,7 +391,7 @@
           <span class="shrink-0 text-ink-3" title={t.queuePanel.cached}><IconCached class="size-3.5" /></span>
         {/if}
       </div>
-      <div class="truncate text-[12px] text-ink-3"><ArtistLinks artists={e.track.artists} /></div>
+      <div class="truncate text-[12px] text-ink-3"><ArtistLinks artists={e.track.artists} />{#if grey}{e.track.artists.length > 0 ? "\u00a0·\u00a0" : ""}<span data-unplayable-label>{t.unplayable[grey.kind]}</span>{:else}<TrackCounts track={e.track} lead={e.track.artists.length > 0} />{/if}</div>
     </div>
     {#if isCurrent}
       <span class="text-[12px] text-ink-3 tnum">{formatTime(e.track.durationMs)}</span>

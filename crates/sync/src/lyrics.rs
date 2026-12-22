@@ -577,6 +577,9 @@ mod tests {
             cover_key: None,
             state: TrackState::Remote,
             liked: false,
+            yt_plays: None,
+            my_plays: 0,
+            unplayable: None,
         }
     }
 

@@ -27,6 +27,8 @@ pub struct YtTrack {
     pub thumbnail: Option<String>,
     pub kind: VideoKind,
     pub track_no: Option<u32>,
+    /// YouTube's play or view count from the row, when it gave one.
+    pub plays: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
