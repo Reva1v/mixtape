@@ -68,12 +68,13 @@ export type SleepActions = {
 /**
  * The menu: presets, custom, until end of track and, only while a timer runs, «Turn off
  * timer». The running choice has a check mark (a custom length marks «Custom…»); «until end
- * of track» needs a track.
+ * of track» needs a track with an end, so not a live broadcast (`live`).
  */
 export function sleepMenuItems(
   sleep: SleepView | undefined | null,
   hasTrack: boolean,
   a: SleepActions,
+  live = false,
 ): MenuItem[] {
   const after = sleep?.kind === "after" ? sleep.minutes : undefined;
   const preset = (SLEEP_PRESETS as readonly number[]).includes(after ?? -1);
@@ -87,7 +88,8 @@ export function sleepMenuItems(
     {
       label: t.sleep.endOfTrack,
       checked: sleep?.kind === "endOfTrack",
-      disabled: !hasTrack,
+      disabled: !hasTrack || live,
+      ...(live ? { hint: t.sleep.liveNoEnd } : {}),
       action: () => a.set({ kind: "endOfTrack" }),
     },
   );

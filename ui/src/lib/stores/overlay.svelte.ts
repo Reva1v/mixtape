@@ -11,6 +11,8 @@ export type MenuItem =
       disabled?: boolean;
       /** The chosen option of a dropdown (`Select`): drawn with a check mark. */
       checked?: boolean;
+      /** A second, quieter line: why a disabled item is disabled. */
+      hint?: string;
     }
   | "separator";
 

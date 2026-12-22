@@ -38,7 +38,10 @@ function focusSearch() {
 }
 
 // Clamped like the seek bar: never to the very end, which would skip to the next track.
-const seekBy = (ms: number) => void player.scrubTo(player.livePosition() + ms);
+// A live broadcast has no timeline, so the seek keys do nothing while one plays.
+const seekBy = (ms: number) => {
+  if (!player.state.live) void player.scrubTo(player.livePosition() + ms);
+};
 const volumeBy = (d: number) =>
   void player.setVolume(Math.round(Math.min(1, Math.max(0, player.state.volume + d)) * 100) / 100);
 
@@ -172,7 +175,7 @@ export function handleHotkey(e: KeyboardEvent): boolean {
     return ((layout.shortcutsOpen = !layout.shortcutsOpen), true);
   if (e.key === "/") return (focusSearch(), true);
 
-  if (/^Digit\d$/.test(e.code) && player.state.durationMs) {
+  if (/^Digit\d$/.test(e.code) && player.state.durationMs && !player.state.live) {
     const d = Number(e.code.slice(5));
     void player.seek((player.state.durationMs * d) / 10);
     return true;

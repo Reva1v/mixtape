@@ -5,6 +5,7 @@
 //
 // URL switches: `lang=en|uk|ru` (interface language), `mock=off` (no account),
 // `scene=home|album|library|stats|fullscreen|queue|autoplay|mini|discover` (open that screen with a track playing),
+// `live` (with a scene: what plays is a 24/7 broadcast, first in the queue),
 // `peer=paired|firewall` (Settings → «Phone» paired, or not paired with the firewall rule missing).
 // `discover=offline|empty|short|guest` (the discovery game: no network, nothing new, a short round, a guest account).
 // `mix=offline|noRadio|local|failed` (the mix from selected tracks plays only the seeds: no network, no radio, local files
@@ -261,6 +262,23 @@ const NOW = track(0, 0);
 NOW.liked = true;
 NOW.state = "downloaded";
 
+// A 24/7 broadcast: a card on Home, and with `live` in the URL what is playing.
+const LIVE: Track = {
+  ...track(2, 0),
+  id: "demolive001",
+  title: "SYNE Radio – 24/7",
+  artists: [{ id: "UCdemoradio", name: "SYNE Radio" }],
+  album: undefined,
+  durationMs: 0,
+  state: "remote",
+  liked: false,
+  // A broadcast never counts as a play.
+  myPlays: 0,
+  coverKey: "demo-live",
+};
+const liveNow = params.has("live");
+const PLAYING = liveNow ? LIVE : NOW;
+
 // ---- Home ----
 
 const SHELVES: Record<Lang, string[]> = {
@@ -293,7 +311,13 @@ const homeShelves: HomeShelf[] = [
       coverKey: `demo-mix-${n}`,
     })),
   },
-  { title: again, items: range(0, 8).map((n) => ({ kind: "track", track: track((n + 3) % 10, n) })) },
+  {
+    title: again,
+    items: [
+      { kind: "track", track: LIVE, live: true },
+      ...range(0, 7).map((n) => ({ kind: "track" as const, track: track((n + 3) % 10, n) })),
+    ],
+  },
   {
     title: forYou,
     items: albums.slice(2, 10).map((a) => ({ kind: "album", id: a.id, title: a.title, artists: a.artists, year: a.year, coverKey: a.coverKey })),
@@ -310,14 +334,16 @@ const homeShelves: HomeShelf[] = [
 // ---- Player ----
 
 const state: PlaybackState = {
-  trackId: NOW.id,
+  trackId: PLAYING.id,
   status: params.has("paused") ? "paused" : "playing",
-  positionMs: 74_000,
-  durationMs: NOW.durationMs,
+  // A broadcast counts this join's listening time and keeps none while paused.
+  positionMs: liveNow && params.has("paused") ? 0 : 74_000,
+  durationMs: PLAYING.durationMs,
   volume: 0.8,
   repeat: "off",
   shuffle: false,
   timestampMs: Date.now(),
+  ...(liveNow ? { live: true } : {}),
 };
 
 // What «Stream links» says in Settings (the mock never resolves anything).
@@ -333,6 +359,7 @@ function pushState() {
 function armSleep(req: SleepRequest): SleepView {
   if (req.kind === "endOfTrack") {
     if (!state.trackId) throw { kind: "invalid", message: "Nothing is playing" };
+    if (state.live) throw { kind: "invalid", message: "A live broadcast has no end" };
     return { kind: "endOfTrack", fading: false };
   }
   if (!Number.isInteger(req.minutes) || req.minutes < 1 || req.minutes > 720)
@@ -374,6 +401,12 @@ const queue: QueueView = {
     selected: i === 0,
   })),
 };
+
+if (liveNow) {
+  queue.items.unshift({ uid: 90, origin: "context", track: LIVE, live: true });
+  // A second one further down, to show the pill on a row that is not playing.
+  queue.items.splice(3, 0, { uid: 91, origin: "context", track: { ...LIVE, id: "demolive002", title: "Lo-fi Station 24/7" }, live: true });
+}
 
 // An album that ended into autoplay's mix (`scene=autoplay`): the album part, then the divider
 // «Up next: mix from …» before the mix items, with the mix's chips.
@@ -768,7 +801,7 @@ mockIPC(
         if (!scene) return null;
         setTimeout(() => {
           ch.onmessage({ ...state, timestampMs: Date.now() });
-          void emit("track:changed", { track: NOW, palette: paletteOf(NOW.coverKey!) });
+          void emit("track:changed", { track: PLAYING, palette: paletteOf(PLAYING.coverKey!) });
         });
         return null;
       }

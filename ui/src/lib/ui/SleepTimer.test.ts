@@ -4,6 +4,8 @@ import SleepTimer from "./SleepTimer.svelte";
 import MiniPlayer from "./MiniPlayer.svelte";
 import { player } from "$lib/stores/player.svelte";
 import { t } from "$lib/i18n";
+import { menu } from "$lib/stores/overlay.svelte";
+import { openSleepMenu } from "./sleepActions";
 
 const html = () => render(SleepTimer, { props: {} }).body;
 
@@ -52,5 +54,20 @@ describe("the sleep timer button", () => {
     expect(render(MiniPlayer, { props: { compact: false } }).body).toContain(
       `aria-label="${t.sleep.title}"`,
     );
+  });
+});
+
+describe("the sleep menu opened while a live broadcast plays", () => {
+  it("has «Until end of track» disabled", () => {
+    const endOfTrack = () => menu.items.find((i) => i !== "separator" && i.label === t.sleep.endOfTrack);
+    player.track = { id: "live0000001" } as never;
+    player.state.live = true;
+    openSleepMenu(0, 0);
+    expect(endOfTrack()).toMatchObject({ disabled: true });
+    player.state.live = false;
+    openSleepMenu(0, 0);
+    expect(endOfTrack()).toMatchObject({ disabled: false });
+    menu.close();
+    player.track = null;
   });
 });

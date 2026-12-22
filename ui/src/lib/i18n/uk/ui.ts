@@ -158,5 +158,6 @@ export const ui: typeof en = {
     mixOffline: "Немає зв'язку з YouTube Music — мікс не продовжується",
     continueLocal: "Продовжити з бібліотеки",
     mixFailed: "Не вдалося увімкнути мікс",
+    liveEnded: "Ефір завершено",
   },
 };

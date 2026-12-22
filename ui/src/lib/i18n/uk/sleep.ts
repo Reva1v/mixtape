@@ -9,6 +9,7 @@ export const sleep: typeof en = {
     minutes: (n: number) => `${n} хв`,
     custom: "Свій час…",
     endOfTrack: "До кінця треку",
+    liveNoEnd: "Ефір не має кінця",
     endOfTrackShort: "Кінець треку",
     off: "Вимкнути таймер",
     customTitle: "Таймер сну",

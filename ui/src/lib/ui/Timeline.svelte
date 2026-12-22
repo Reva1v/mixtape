@@ -5,6 +5,7 @@
   import { visible } from "$lib/stores/visible.svelte";
   import { t } from "$lib/i18n";
   import Slider from "./Slider.svelte";
+  import LiveBadge from "./LiveBadge.svelte";
 
   let {
     class: cls = "",
@@ -23,20 +24,27 @@
   const duration = $derived(player.state.durationMs);
 </script>
 
-<div class="flex items-center gap-2.5 {cls}" {style} bind:clientWidth={width}>
-  <span class="w-10 text-right text-[11.5px] text-ink-3 tnum">{formatTime(scrub ?? pos)}</span>
-  <Slider
-    class="flex-1"
-    label={t.player.position}
-    valueText={formatTime(scrub ?? pos)}
-    value={pos}
-    max={duration || 1}
-    wheelStep={5000}
-    oninput={(v) => (scrub = v)}
-    onchange={(v) => {
-      scrub = null;
-      if (duration) void player.scrubTo(v);
-    }}
-  />
-  <span class="w-10 text-[11.5px] text-ink-3 tnum {compact ? 'hidden' : ''}">{formatTime(duration)}</span>
-</div>
+{#if player.state.live}
+  <!-- As tall as the slider's row, so the controls under it stay where they were. -->
+  <div class="flex h-5 items-center justify-center {cls}" {style}>
+    <LiveBadge {paused} />
+  </div>
+{:else}
+  <div class="flex items-center gap-2.5 {cls}" {style} bind:clientWidth={width}>
+    <span class="w-10 text-right text-[11.5px] text-ink-3 tnum">{formatTime(scrub ?? pos)}</span>
+    <Slider
+      class="flex-1"
+      label={t.player.position}
+      valueText={formatTime(scrub ?? pos)}
+      value={pos}
+      max={duration || 1}
+      wheelStep={5000}
+      oninput={(v) => (scrub = v)}
+      onchange={(v) => {
+        scrub = null;
+        if (duration) void player.scrubTo(v);
+      }}
+    />
+    <span class="w-10 text-[11.5px] text-ink-3 tnum {compact ? 'hidden' : ''}">{formatTime(duration)}</span>
+  </div>
+{/if}

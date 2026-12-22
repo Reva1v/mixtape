@@ -33,6 +33,7 @@
   import Cover from "$lib/ui/Cover.svelte";
   import DiscoverCard from "$lib/ui/DiscoverCard.svelte";
   import Equalizer from "$lib/ui/Equalizer.svelte";
+  import LiveBadge from "$lib/ui/LiveBadge.svelte";
   import Skeleton from "$lib/ui/Skeleton.svelte";
   import TrackList from "$lib/ui/TrackList.svelte";
   import EmptyState from "$lib/ui/EmptyState.svelte";
@@ -141,6 +142,9 @@
     }
   }
 
+  /** A track tile that is a live broadcast (a pill on it, no «Download»). */
+  const liveOf = (i: ShelfItem) => i.kind === "track" && player.isLive(i.track.id, i.live);
+
   const shelfTracks = (s: HomeShelf) => s.items.flatMap((i) => (i.kind === "track" ? [i.track] : []));
 
   /** A track tile plays the shelf's tracks from that one; the playing one pauses/resumes. */
@@ -179,7 +183,7 @@
   function itemMenu(i: ShelfItem): MenuItem[] {
     switch (i.kind) {
       case "track":
-        return trackMenu(i.track);
+        return trackMenu(i.track, { live: liveOf(i) });
       case "album": {
         const artist = i.artists.find((a) => a.id);
         return [
@@ -254,6 +258,7 @@
           onplay={i.kind === "track" || i.kind === "mix" ? () => activate(s, i) : undefined}
           current={(i.kind === "track" && player.currentId === i.track.id) || isCurrentMix(i, player.mixSource)}
           menu={() => itemMenu(i)}
+          live={liveOf(i)}
         />
       </div>
     {/each}
@@ -289,6 +294,7 @@
             {#if artistsOf(i)?.length}<ArtistLinks artists={artistsOf(i)!} />{:else}{subtitleOf(i) ?? ""}{/if}
           </div>
         </div>
+        {#if liveOf(i)}<LiveBadge pill class="ml-auto bg-fill-2" />{/if}
       </div>
     {/each}
   </div>

@@ -61,6 +61,8 @@ class Player {
       st.repeat = s.repeat;
       st.shuffle = s.shuffle;
       st.timestampMs = s.timestampMs;
+      // The core leaves the key out unless the current item is a live broadcast.
+      st.live = s.live ?? false;
       // Arrives with every state but changes only when the timer does.
       if (!sameSleep(st.sleep, s.sleep)) st.sleep = s.sleep;
     };
@@ -81,6 +83,8 @@ class Player {
     await on<PlaysChanged>("plays:changed", (e) => playCounts.apply(e));
     // A mark set or cleared (spec 017) greys or restores every open row of that track.
     await on<UnplayableChanged>("track:unplayable", (e) => unplayable.apply(e));
+    // A broadcast went off air; the core moves on to the next item itself.
+    await on<string>("live:ended", () => toasts.push(t.playerToasts.liveEnded));
     // The mix ran out and YouTube Music is out of reach.
     await on("mix:offline", () =>
       toasts.push(t.playerToasts.mixOffline, "error", 12000, {
@@ -99,6 +103,12 @@ class Player {
     if (s.status !== "playing") return s.positionMs;
     const ms = s.positionMs + (performance.now() - this.#receivedAt);
     return Math.min(ms, s.durationMs || ms);
+  }
+
+  /** Whether a track is a live broadcast. For the playing one the player knows best (its
+   * source is open); elsewhere the row's own mark (`marked`) is what there is. */
+  isLive(trackId: string, marked?: boolean): boolean {
+    return this.currentId === trackId ? !!this.state.live : !!marked;
   }
 
   /** The sleep timer, if one runs. */
@@ -135,6 +145,8 @@ class Player {
     return invoke("player_prev");
   }
   seek(positionMs: number) {
+    // A live broadcast has no timeline: every seek (keys, lyrics lines) does nothing.
+    if (this.state.live) return Promise.resolve();
     this.state.positionMs = positionMs;
     this.#receivedAt = performance.now();
     return invoke("player_seek", { positionMs: Math.round(positionMs) });

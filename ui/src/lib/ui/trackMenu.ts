@@ -121,12 +121,15 @@ export function selectionMenu(ids?: Ids): MenuItem[] {
   ];
 }
 
-export function trackMenu(track: Track, extra: MenuItem[] = []): MenuItem[] {
+/** `live`: the row or card says it is a live broadcast (the playing track is checked against
+ * the player, so every menu of it agrees). A broadcast has no file to download. */
+export function trackMenu(track: Track, { live = false, extra = [] }: { live?: boolean; extra?: MenuItem[] } = {}): MenuItem[] {
   const artist = track.artists.find((a) => a.id);
   const owned = track.state === "downloaded" || track.state === "broken";
   if (owned) downloading.delete(track.id);
   const version = versionSwitch(audioVersions.of(track.id));
-  return [
+  const broadcast = player.isLive(track.id, live);
+  const items: MenuItem[] = [
     { label: t.track.mix, icon: IconMix, action: () => void player.mix(track.id) },
     "separator",
     {
@@ -170,6 +173,10 @@ export function trackMenu(track: Track, extra: MenuItem[] = []): MenuItem[] {
         ]
       : []),
     ...extra,
+  ];
+  // A broadcast is never a file: no «Download», and no separator left hanging above it.
+  if (broadcast && !owned) return items;
+  items.push(
     "separator",
     owned
       ? {
@@ -188,5 +195,6 @@ export function trackMenu(track: Track, extra: MenuItem[] = []): MenuItem[] {
             disabled: unplayableOf(track) !== undefined,
             action: () => download(track),
           },
-  ];
+  );
+  return items;
 }

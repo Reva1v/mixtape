@@ -90,3 +90,19 @@ describe("the full-screen player's label for a track YouTube will not play (spec
     player.track = null;
   });
 });
+
+describe("the full-screen player while a live broadcast plays", () => {
+  it("has the badge in place of the timeline", async () => {
+    const { player } = await import("$lib/stores/player.svelte");
+    player.track = { id: "live0000001", title: "Radio", artists: [], durationMs: 0, state: "remote", liked: false, myPlays: 0 } as never;
+    player.state.live = true;
+    const live = html(false);
+    expect(live).toContain("data-live");
+    expect(live).not.toContain(`aria-label="${t.player.position}"`);
+    player.state.live = false;
+    const file = html(false);
+    expect(file).not.toContain("data-live");
+    expect(file).toContain(`aria-label="${t.player.position}"`);
+    player.track = null;
+  });
+});
