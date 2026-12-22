@@ -3367,6 +3367,20 @@ mod tests {
     }
 
     #[test]
+    fn an_opened_output_is_one_event_and_changes_nothing() {
+        let (_dir, player, events, _streams) = busy_player();
+        player.pause();
+        events.lock().unwrap().clear();
+        let before = (player.state(), saved(&player), player.queued_ids());
+        player.on_engine(EngineEvent::Output { device: "DAC".into(), rate: 96_000 });
+        assert!(matches!(
+            events.lock().unwrap().as_slice(),
+            [PlayerEvent::Output { device, rate: 96_000 }] if device == "DAC"
+        ));
+        assert_eq!((player.state(), saved(&player), player.queued_ids()), before);
+    }
+
+    #[test]
     fn an_opened_output_is_forwarded_during_a_preview_too() {
         let (_dir, player, events, _streams) = busy_player();
         let outputs = |events: &Events| {

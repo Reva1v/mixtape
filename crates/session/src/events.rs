@@ -1,10 +1,12 @@
 //! Rare global events sent to the UI with `emit` (contracts/ipc.md, «События»), and
 //! the bridge from player events to the UI and to Windows media controls.
 
+use crate::commands::eq::EqOutput;
 use crate::state::Session;
 use mixtape_core::{Lang, Track, TrackId, Unplayable};
 use mixtape_player::PlayerEvent;
 use serde::Serialize;
+use std::sync::Mutex;
 use tauri::{AppHandle, Manager};
 use ts_rs::TS;
 
@@ -101,6 +103,13 @@ pub fn announce_track(st: &Session, track: Track) {
     crate::host::emit(&st.app, "track:changed", TrackChanged { track, palette });
 }
 
+/// Remembers the opened output for `eq_get` and makes the `eq:output` event.
+fn note_output(slot: &Mutex<Option<EqOutput>>, device: String, rate: u32) -> EqOutput {
+    let output = EqOutput::new(device, rate);
+    *slot.lock().expect("eq output poisoned") = Some(output.clone());
+    output
+}
+
 /// Forwards player events. Called on the player's event thread.
 ///
 /// A fragment of the discovery game is not music the owner listens to: while the game holds the
@@ -178,8 +187,10 @@ pub fn on_player_event(app: &AppHandle, ev: PlayerEvent) {
         PlayerEvent::Unplayable { track_id, unplayable } => emit_unplayable_changed(app, track_id, unplayable),
         // The discovery game took it above (`discover:preview ended`).
         PlayerEvent::PreviewEnded { .. } => {}
-        // The equalizer's `eq:output` event is not sent yet (spec 018).
-        PlayerEvent::Output { .. } => {}
+        // Which headphone correction the panel shows; during the game too.
+        PlayerEvent::Output { device, rate } => {
+            crate::host::emit(app, "eq:output", note_output(&st.eq_output, device, rate));
+        }
         // The queue is about to end: fetch the mix that follows it (spec 013).
         PlayerEvent::AutoplayDue(req) => crate::commands::mix::autoplay(st.inner(), req),
     }
@@ -204,6 +215,20 @@ mod tests {
             words(Lang::Ru),
             ["1 трек", "2 трека", "5 треков", "11 треков", "21 трек", "22 трека", "112 треков"]
         );
+    }
+
+    #[test]
+    fn an_opened_output_is_remembered_and_sent_with_its_key() {
+        let slot = Mutex::new(None);
+        note_output(&slot, "Old".into(), 44_100);
+        let ev = note_output(&slot, "Speakers (2- FiiO K11)".into(), 96_000);
+        assert_eq!(
+            serde_json::to_string(&ev).unwrap(),
+            r#"{"key":"Speakers (FiiO K11)","name":"Speakers (2- FiiO K11)","rate":96000}"#
+        );
+        assert_eq!(*slot.lock().unwrap(), Some(ev));
+        let name = concat!("\"eq:", "output\", note_output(&st.eq_output");
+        assert!(include_str!("events.rs").contains(name), "the handler sends it");
     }
 
     #[test]
