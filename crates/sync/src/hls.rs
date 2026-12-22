@@ -25,6 +25,8 @@ pub struct Variant {
     pub itag: Option<u32>,
     /// No video: an `EXT-X-MEDIA` audio rendition, or a stream whose codecs are audio only.
     pub audio_only: bool,
+    /// HE-AAC (`mp4a.40.5`, `.29`): our decoder plays only its lower half of the frequencies.
+    pub he_aac: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,7 +92,7 @@ fn parse_master(lines: &[&str], base: &Url) -> Result<Vec<Variant>, HlsError> {
             if attr(rest, "TYPE").as_deref() == Some("AUDIO")
                 && let Some(uri) = attr(rest, "URI")
             {
-                out.push(variant(&uri, base, 0, true)?);
+                out.push(variant(&uri, base, 0, true, false)?);
             }
         } else if let Some(rest) = line.strip_prefix("#EXT-X-STREAM-INF:") {
             pending = Some(rest);
@@ -103,7 +105,8 @@ fn parse_master(lines: &[&str], base: &Url) -> Result<Vec<Variant>, HlsError> {
                 .unwrap_or(0);
             let audio_only = attr(attrs, "CODECS").is_some_and(|c| audio_codecs_only(&c))
                 && attr(attrs, "RESOLUTION").is_none();
-            out.push(variant(line, base, bandwidth, audio_only)?);
+            let he_aac = attr(attrs, "CODECS").is_some_and(|c| has_he_aac(&c));
+            out.push(variant(line, base, bandwidth, audio_only, he_aac)?);
         }
     }
     if out.is_empty() {
@@ -114,14 +117,25 @@ fn parse_master(lines: &[&str], base: &Url) -> Result<Vec<Variant>, HlsError> {
     Ok(out)
 }
 
-fn variant(uri: &str, base: &Url, bandwidth: u64, audio_only: bool) -> Result<Variant, HlsError> {
+fn variant(
+    uri: &str,
+    base: &Url,
+    bandwidth: u64,
+    audio_only: bool,
+    he_aac: bool,
+) -> Result<Variant, HlsError> {
     let url = resolve(base, uri)?;
     Ok(Variant {
         itag: itag_of(&url),
         url,
         bandwidth,
         audio_only,
+        he_aac,
     })
+}
+
+fn has_he_aac(codecs: &str) -> bool {
+    codecs.split(',').map(str::trim).any(|c| matches!(c, "mp4a.40.5" | "mp4a.40.29"))
 }
 
 fn parse_media(lines: &[&str], base: &Url) -> Result<MediaPlaylist, HlsError> {
@@ -254,7 +268,7 @@ pub fn pick_variant(variants: &[Variant]) -> Option<&Variant> {
         .iter()
         .filter(|v| v.audio_only)
         .max_by_key(|v| (rank(v), v.bandwidth))
-        .or_else(|| variants.iter().min_by_key(|v| v.bandwidth))
+        .or_else(|| variants.iter().min_by_key(|v| (v.he_aac, v.bandwidth)))
 }
 
 /// What to fetch of `playlist` when `last` is the sequence number of the last segment already
@@ -397,7 +411,27 @@ https://other.example/seg/1002.ts?sig=a,b
             bandwidth,
             itag,
             audio_only,
+            he_aac: false,
         }
+    }
+
+    #[test]
+    fn muxed_he_aac_gives_way_to_the_lightest_full_band_stream() {
+        // What Android Reel answered on 2026-12-22: no audio renditions, HE-AAC in the lightest.
+        let text = "#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=269034,CODECS=\"mp4a.40.5,avc1.42C00B\",RESOLUTION=256x144
+rel/itag/91/index.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=507418,CODECS=\"mp4a.40.5,avc1.4D4015\",RESOLUTION=426x240
+rel/itag/92/index.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=1282517,CODECS=\"mp4a.40.2,avc1.4D401F\",RESOLUTION=854x480
+rel/itag/94/index.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=962461,CODECS=\"mp4a.40.2,avc1.4D401E\",RESOLUTION=640x360
+rel/itag/93/index.m3u8
+";
+        assert_eq!(pick_variant(&master(text)).unwrap().itag, Some(93));
+        // Nothing but HE-AAC: still better than silence, the lightest one.
+        let only_he: String = text.lines().take(5).map(|l| format!("{l}\n")).collect();
+        assert_eq!(pick_variant(&master(&only_he)).unwrap().itag, Some(91));
     }
 
     #[test]

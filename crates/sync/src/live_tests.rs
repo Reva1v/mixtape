@@ -63,6 +63,8 @@ struct Inner {
     last_seq: Option<u64>,
     down: Vec<(Duration, Duration)>,
     dead_after: HashMap<u32, Duration>,
+    /// The status a dead link answers with.
+    dead_status: u16,
     fail_seg: HashMap<u64, Fail>,
     junk_from: Option<u64>,
     big: bool,
@@ -89,6 +91,7 @@ impl World {
                 last_seq: None,
                 down: Vec::new(),
                 dead_after: HashMap::new(),
+                dead_status: 403,
                 fail_seg: HashMap::new(),
                 junk_from: None,
                 big: false,
@@ -172,7 +175,7 @@ impl World {
             .expect("a generation in the path");
         let ver: u32 = seg[1..].parse().unwrap();
         if g.dead_after.get(&ver).is_some_and(|d| el >= *d) {
-            return Some(Err(GetError::Status(403)));
+            return Some(Err(GetError::Status(g.dead_status)));
         }
         if seg.starts_with('m') {
             return Some(Ok(format!(
@@ -341,6 +344,23 @@ async fn an_expired_playlist_asks_once_and_continues_after_the_retarget() {
     assert_eq!(read_all(&mut early), big_bodies(all.iter().copied()));
     run.fill.cancel();
     assert_eq!(run.fill.ended().await, LiveEnd::Cancelled);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_playlist_that_is_gone_is_a_dead_link_too() {
+    for status in [404, 410] {
+        let world = World::new(102, 12).with(|w| {
+            w.dead_status = status;
+            w.dead_after.insert(0, Duration::from_secs(12));
+        });
+        let run = start(&world, &World::media(0), &LiveBuffer::new());
+        secs(20).await;
+        assert_eq!(run.expired.load(Ordering::SeqCst), 1, "{status}: a fresh link is asked for");
+        run.fill.retarget(World::media(1));
+        secs(12).await;
+        assert!(world.count("/g1/") >= 2, "{status}: and followed");
+        run.fill.cancel();
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -539,6 +559,7 @@ async fn a_link_about_to_expire_is_refreshed_while_it_still_plays() {
     let buffer = LiveBuffer::new();
     let mut run = start(&world, &url, &buffer);
     run.asked.recv().await.unwrap();
+    assert!(world.elapsed() < Duration::from_secs(1), "asked ahead of the expiry, at the first look");
     secs(20).await;
     assert_eq!(run.expired.load(Ordering::SeqCst), 1, "asked once, not at every reload");
     // Still playing on the old link: segments keep coming.

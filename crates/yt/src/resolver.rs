@@ -1209,7 +1209,9 @@ pub(crate) fn pick_live_format(formats: &Value) -> Option<&Value> {
     audio.or_else(|| {
         hls.into_iter().min_by(|a, b| {
             let tbr = |f: &Value| f["tbr"].as_f64().unwrap_or(f64::MAX);
-            tbr(a).total_cmp(&tbr(b))
+            // HE-AAC last: our decoder plays only its lower half of the frequencies.
+            let he = |f: &Value| matches!(f["acodec"].as_str(), Some("mp4a.40.5" | "mp4a.40.29"));
+            he(a).cmp(&he(b)).then(tbr(a).total_cmp(&tbr(b)))
         })
     })
 }
@@ -1508,6 +1510,12 @@ mod tests {
         ]);
         let s = parse_info(&v, NOW).unwrap();
         assert_eq!((s.container, s.itag), (Container::Hls, 94));
+        // A lighter HE-AAC one gives way, unless it is all there is.
+        let mut he = live_format("91", "m3u8_native", "avc1.42C00B", None, Some(200.0));
+        he["acodec"] = "mp4a.40.5".into();
+        let lc = live_format("93", "m3u8_native", "avc1.4D401E", None, Some(900.0));
+        assert_eq!(parse_info(&live_info(vec![he.clone(), lc]), NOW).unwrap().itag, 93);
+        assert_eq!(parse_info(&live_info(vec![he]), NOW).unwrap().itag, 91);
     }
 
     #[test]

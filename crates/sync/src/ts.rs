@@ -493,6 +493,12 @@ mod tests {
         tagged.extend_from_slice(&[0x42; 20]);
         tagged.extend_from_slice(&raw);
         assert_eq!(to_adts(&tagged).unwrap(), raw);
+        // The footer flag: ten more bytes after the content.
+        let mut footed = b"ID3\x04\x00\x10\x00\x00\x00\x14".to_vec();
+        footed.extend_from_slice(&[0x42; 20]);
+        footed.extend_from_slice(b"3DI\x04\x00\x10\x00\x00\x00\x14");
+        footed.extend_from_slice(&raw);
+        assert_eq!(to_adts(&footed).unwrap(), raw);
     }
 
     #[test]
@@ -546,6 +552,25 @@ mod tests {
         assert!(got.ends_with(&frames[6..].concat()));
         assert!(got.len() < frames.concat().len());
         assert_eq!(frames_in(&got), got.len() / 500);
+    }
+
+    #[test]
+    fn a_cut_frame_never_borrows_the_bytes_of_the_next_one() {
+        // How many stream bytes the first packet of a PES carries.
+        let whole = pes(0x101, &mut 0, &frame(900, 1), None);
+        let kept = pes_payload(&whole[4..PACKET]).unwrap().len();
+        // The cut frame's length ends exactly where the frame after the next one starts, so
+        // glued together the two would look like one good frame.
+        let next: Vec<_> = (0..3).map(|i| frame(500, i)).collect();
+        let mut cc = 0;
+        let mut cut = pes(0x101, &mut cc, &frame(kept + 500, 9), None);
+        assert!(cut.len() > PACKET);
+        cut.truncate(PACKET);
+        let mut seg = pat(0x1000);
+        seg.extend(pmt(0x1000, &[(STREAM_AAC_ADTS, 0x101)]));
+        seg.extend(cut);
+        seg.extend(pes(0x101, &mut cc, &next.concat(), None));
+        assert_eq!(to_adts(&seg).unwrap(), next.concat());
     }
 
     fn frames_in(b: &[u8]) -> usize {
