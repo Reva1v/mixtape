@@ -30,17 +30,17 @@ F is merged before wave 1; A, B, U before wave 2. Files are disjoint inside a wa
 
 ## Phase 2: Agent F — contract (blocks everything)
 
-- [ ] T002 `crates/audio/src/lib.rs` (`mod eq, eq_stage, eq_presets, eq_text, spectrum`, public re-exports) and those files
+- [X] T002 `crates/audio/src/lib.rs` (`mod eq, eq_stage, eq_presets, eq_text, spectrum`, public re-exports) and those files
   with the plan's public types, constants and signatures; `sane()` and `device_key()` implemented, the rest stubs
   (neutral values, no `todo!`). Tests: JSON shape of every exported type; `sane` on NaN, ±∞, below and above each limit; `device_key`:
   «Speakers (2- FiiO K11)» = «Speakers (FiiO K11)», «2- X», spaces, empty, a name with a real «2-» inside kept
-- [ ] T003 `crates/audio/src/eq_presets.rs`: the eight presets of the plan's table. Tests: ids unique, five bands each, every band
+- [X] T003 `crates/audio/src/eq_presets.rs`: the eight presets of the plan's table. Tests: ids unique, five bands each, every band
   passes `sane`, `flat` all zero
-- [ ] T004 `specs/018-equalizer/golden.py` (independent RBJ in Python) and its output
+- [X] T004 `specs/018-equalizer/golden.py` (independent RBJ in Python) and its output
   `crates/audio/tests/fixtures/eq_golden.json` (plan «Tests»: 12 band sets incl. each type alone, each preset with boost, a
   10-band profile, extremes Q 0.1/20 and ±24 dB, a band above 0.45 of 16 kHz; 5 rates incl. 16 000; 64 frequencies;
   headroom). Deterministic: a second run gives the same bytes
-- [ ] T005 Stubs that compile across crates: `Engine::{set_eq, set_eq_compare, set_spectrum}`, `EngineEvent::Output`,
+- [X] T005 Stubs that compile across crates: `Engine::{set_eq, set_eq_compare, set_spectrum}`, `EngineEvent::Output`,
   `default_output`, `Player::*`, `PlayerEvent::Output` with a match arm everywhere; `crates/headphones` skeleton (Cargo.toml,
   API returning empty) in the workspace; all commands of the plan as stubs in `crates/session/src/commands/{eq,headphones}.rs`,
   `lib.rs` handler, `build.rs`, `src-tauri/capabilities/default.json`. Test: `COMMANDS`, the handler and the capability file agree for the new
