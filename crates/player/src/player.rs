@@ -1665,10 +1665,13 @@ impl Player {
             s.crossfade = !same_album;
         }
         let mut inner = self.lock();
+        // «Until end of track» or a fragment may have started while the source was looked up:
+        // checked again under the lock that hands it over, or the track would play on.
+        let src = successor_for(inner.sleep.blocks_successor() || inner.preview.is_some(), src);
         inner.pending_next = src.as_ref().and(next);
         inner.next_request = None;
-        drop(inner);
         self.engine.set_next(src);
+        drop(inner);
         self.prefetch();
     }
 
