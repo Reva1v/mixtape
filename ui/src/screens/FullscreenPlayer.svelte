@@ -24,6 +24,8 @@
   import Transport from "$lib/ui/Transport.svelte";
   import Timeline from "$lib/ui/Timeline.svelte";
   import Volume from "$lib/ui/Volume.svelte";
+  import { eq } from "$lib/stores/eq.svelte";
+  import IconEq from "~icons/solar/slider-vertical-linear";
   import { openSleepMenu, sleepItemLabel } from "$lib/ui/sleepActions";
   import IconMoon from "~icons/solar/moon-sleep-linear";
   import ContinueButton from "$lib/ui/ContinueButton.svelte";
@@ -232,6 +234,16 @@
 
         <div class="mt-6 flex items-center gap-3">
           <Volume class="w-40" />
+          <button
+            type="button"
+            aria-label={t.eq.title}
+            data-tip={t.eq.title}
+            data-eq-button
+            class="grid size-7 place-items-center rounded-full transition-colors {eq.open ? 'bg-white/14' : ''} {eq.settings.on ? 'text-ink' : 'text-ink-3 hover:text-ink'}"
+            onclick={() => (eq.open = !eq.open)}
+          >
+            <IconEq class="size-4" />
+          </button>
           <ContinueButton class="size-7 rounded-full" icon="size-4" />
           <button
             type="button"

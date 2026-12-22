@@ -1,0 +1,210 @@
+<script lang="ts">
+  // The equalizer (spec 018): a floating, non-modal panel above the player bar, also over the
+  // full-screen player. Clicks outside leave it open, so tracks can be changed while tuning.
+  import { onMount, tick } from "svelte";
+  import { t } from "$lib/i18n";
+  import { locale } from "$lib/i18n/locale.svelte";
+  import { rise } from "$lib/motion";
+  import { escapeLayer } from "$lib/stores/escape";
+  import { layout } from "$lib/stores/layout.svelte";
+  import { embedded } from "$lib/ipc/embed";
+  import { eqTextFormat } from "$lib/ipc/eq";
+  import { toasts } from "$lib/stores/overlay.svelte";
+  import { eq, type EqStore } from "$lib/stores/eq.svelte";
+  import EqCurve from "./EqCurve.svelte";
+  import EqPresets from "./EqPresets.svelte";
+  import EqBandFields from "./EqBandFields.svelte";
+  import EqCompare from "./EqCompare.svelte";
+  import HeadphoneRow from "./HeadphoneRow.svelte";
+  import HeadphonePicker from "./HeadphonePicker.svelte";
+  import EqImport from "./EqImport.svelte";
+  import Switch from "../Switch.svelte";
+  import { curveHeight, escape, eqUi, isShort, panelKey, signedDb } from "./panel.svelte";
+  import { copyCurve } from "./importing";
+  import IconClose from "~icons/solar/close-circle-linear";
+  import IconUndo from "~icons/solar/undo-left-linear";
+  import IconRedo from "~icons/solar/undo-right-linear";
+  import IconSpectrum from "~icons/solar/soundwave-linear";
+  import IconCopy from "~icons/solar/copy-linear";
+
+  let { store = eq }: { store?: EqStore } = $props();
+
+  const titleId = $props.id();
+  const texts = $derived({ ...t.eq, tag: locale.tag });
+  const settings = $derived(store.settings);
+  const page = $derived(eqUi.page);
+
+  let root = $state<HTMLDivElement>();
+  let curve = $state<ReturnType<typeof EqCurve>>();
+  let innerHeight = $state<number>();
+  const short = $derived(isShort(innerHeight));
+  /** The main page's height, which the other pages keep so the panel does not jump. */
+  let mainHeight = $state(0);
+  let focused = false;
+
+  // Focus goes to the first dot once there is one (again after another page, so the keys stay in
+  // the panel), and back to where it came from on close.
+  onMount(() => {
+    const opener = document.activeElement as HTMLElement | null;
+    return () => {
+      const at = document.activeElement;
+      if (at === document.body || root?.contains(at)) opener?.focus?.({ preventScroll: true });
+      eqUi.page = "main";
+      eqUi.query = "";
+    };
+  });
+  $effect(() => {
+    if (page !== "main") focused = false;
+    if (!store.ready || focused || page !== "main" || !curve) return;
+    focused = true;
+    void tick().then(() => curve?.focus());
+  });
+
+  // Put on top again when the full-screen player opens under it, so Esc takes the panel first.
+  $effect(() => {
+    void layout.fullscreen;
+    let off: (() => void) | undefined;
+    let gone = false;
+    queueMicrotask(() => {
+      if (!gone) off = escapeLayer(() => escape(store));
+    });
+    return () => {
+      gone = true;
+      off?.();
+    };
+  });
+
+  async function copy() {
+    const done = await copyCurve([...settings.curve], {
+      format: eqTextFormat,
+      write: (text) => navigator.clipboard.writeText(text),
+    });
+    toasts.push(done ? t.eq.copied : t.share.copyFailed, done ? "info" : "error");
+  }
+
+  const iconClass =
+    "grid size-8 shrink-0 place-items-center rounded-md text-ink-2 transition-colors hover:bg-fill-2 hover:text-ink disabled:pointer-events-none disabled:opacity-30";
+</script>
+
+<svelte:window bind:innerHeight />
+
+<div
+  bind:this={root}
+  role="dialog"
+  aria-labelledby={titleId}
+  tabindex="-1"
+  data-eq-panel
+  class="eq-panel fixed right-(--gap) z-[45] flex w-[640px] max-w-[calc(100vw-2*var(--gap))] flex-col rounded-xl bg-raised shadow-pop ring-1 ring-line outline-none
+    {embedded ? 'embedded' : ''}"
+  onkeydown={(e) => panelKey(e, store)}
+  transition:rise={{ y: 12 }}
+>
+  <header class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 px-4 {short ? 'pt-2 pb-2' : 'pt-3 pb-2.5'}">
+    <h2 id={titleId} class="text-[15px] font-semibold text-ink">{t.eq.title}</h2>
+    <Switch checked={settings.on} label={t.eq.turnOn} onchange={(on) => store.setOn(on)} />
+    <div class="ml-auto flex items-center gap-1">
+      {#if page === "main"}
+        <span class="mr-1.5 flex items-center gap-2 text-[12.5px] text-ink-2">
+          <span aria-hidden="true">{t.eq.expert}</span>
+          <Switch checked={settings.expert} label={t.eq.expert} onchange={(v) => store.setExpert(v)} />
+        </span>
+        <button type="button" aria-label={t.eq.undo} data-tip={t.eq.undo} data-eq-undo class={iconClass} disabled={!store.canUndo} onclick={() => store.undo()}>
+          <IconUndo class="size-[18px]" />
+        </button>
+        <button type="button" aria-label={t.eq.redo} data-tip={t.eq.redo} data-eq-redo class={iconClass} disabled={!store.canRedo} onclick={() => store.redo()}>
+          <IconRedo class="size-[18px]" />
+        </button>
+        <button
+          type="button"
+          aria-label={t.eq.spectrum}
+          aria-pressed={store.spectrumOn}
+          data-tip={t.eq.spectrum}
+          data-eq-spectrum-toggle
+          class="{iconClass} {store.spectrumOn ? 'bg-fill-2 text-ink' : 'text-ink-3'}"
+          onclick={() => store.setSpectrum(!store.spectrumOn)}
+        >
+          <IconSpectrum class="size-[18px]" />
+        </button>
+      {/if}
+      <button type="button" aria-label={t.eq.close} data-tip={t.eq.close} data-eq-close class={iconClass} onclick={() => (store.open = false)}>
+        <IconClose class="size-[19px]" />
+      </button>
+    </div>
+  </header>
+
+  <div class="min-h-0 overflow-y-auto px-4 pt-0.5 pb-3">
+    {#if store.loadFailed && !store.ready}
+      <div class="flex flex-col items-center gap-3 py-14" data-eq-load-failed>
+        <div class="text-[13px] text-ink-2">{t.eq.loadFailed}</div>
+        <button type="button" class="h-9 rounded-full bg-fill-2 px-4 text-[13px] font-medium text-ink hover:bg-fill-3" onclick={() => store.load()}>
+          {t.common.retry}
+        </button>
+      </div>
+    {:else if !store.ready}
+      <div class="flex flex-col gap-3" data-eq-loading aria-busy="true">
+        <div class="flex gap-1.5">
+          {#each [64, 96, 100, 110, 112, 64] as w, i (i)}
+            <div class="animate-pulse h-7 rounded-full bg-fill-1" style:width="{w}px"></div>
+          {/each}
+        </div>
+        <div class="animate-pulse rounded-lg bg-fill-1" style:height="{curveHeight(innerHeight)}px"></div>
+        <div class="animate-pulse h-9 rounded-lg bg-fill-1"></div>
+        <div class="animate-pulse h-[52px] rounded-lg bg-fill-1"></div>
+      </div>
+    {:else if page === "picker"}
+      <div style:height="{Math.max(360, mainHeight || 440)}px" class="max-h-[calc(100vh-var(--player-h)-160px)]">
+        <HeadphonePicker {store} />
+      </div>
+    {:else if page === "import"}
+      <div style:height="{Math.max(320, mainHeight || 440)}px" class="max-h-[calc(100vh-var(--player-h)-160px)]">
+        <EqImport {store} />
+      </div>
+    {:else}
+      <div class="flex flex-col {short ? 'gap-2' : 'gap-3'}" bind:clientHeight={mainHeight}>
+        <EqPresets {store} />
+        <EqCurve bind:this={curve} {store} {texts} height={curveHeight(innerHeight, settings.expert)} />
+        {#if settings.expert}
+          <EqBandFields {store} />
+        {/if}
+        <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <div
+            class="min-w-0 flex-1 basis-[220px] transition-opacity {settings.on ? '' : 'opacity-60'}"
+            data-tip={short ? t.eq.headroomHint : undefined}
+          >
+            <div class="tnum text-[13px] font-medium text-ink" data-eq-headroom>{t.eq.headroom(signedDb(store.headroom, locale.tag))}</div>
+            {#if !short}<div class="text-[11.5px] leading-snug text-ink-3">{t.eq.headroomHint}</div>{/if}
+          </div>
+          <div class="ml-auto flex items-center gap-1.5">
+            <button type="button" aria-label={t.eq.copy} data-tip={t.eq.copy} data-eq-copy class={iconClass} onclick={copy}>
+              <IconCopy class="size-[17px]" />
+            </button>
+            <button
+              type="button"
+              data-eq-reset
+              class="h-9 shrink-0 rounded-full px-3.5 text-[13px] font-medium text-ink-2 transition-colors hover:bg-fill-2 hover:text-ink disabled:pointer-events-none disabled:opacity-35"
+              disabled={settings.preset === "flat"}
+              onclick={() => store.reset()}
+            >
+              {t.eq.reset}
+            </button>
+            <EqCompare {store} />
+          </div>
+        </div>
+        <HeadphoneRow {store} />
+      </div>
+    {/if}
+  </div>
+</div>
+
+<style>
+  .eq-panel {
+    --eq-bottom: calc(var(--player-h) + 2 * var(--gap) + var(--bar-h, 0px));
+    bottom: var(--eq-bottom);
+    /* The window's caption buttons stay reachable above it. */
+    max-height: calc(100vh - var(--eq-bottom) - 40px);
+  }
+  .eq-panel.embedded {
+    --eq-bottom: calc(var(--player-h) + 14px + var(--gap) + var(--bar-h, 0px));
+    max-height: calc(100vh - var(--eq-bottom) - var(--gap));
+  }
+</style>
