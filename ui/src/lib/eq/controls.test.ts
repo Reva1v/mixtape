@@ -18,6 +18,8 @@ async function rig(extra: Partial<EqSettings> = {}) {
   const state: CurveState = { drag: null, hover: null, range: null };
   const host = {
     focused: [] as number[],
+    /** Focus taken by the mouse shows no keyboard ring. */
+    quiet: [] as boolean[],
     captured: [] as number[],
     menus: [] as MenuItem[][],
     toasts: [] as string[],
@@ -28,7 +30,10 @@ async function rig(extra: Partial<EqSettings> = {}) {
       texts: () => texts.en,
       plot: () => plot,
       point: (e) => ({ x: e.clientX, y: e.clientY }),
-      focusDot: (i) => host.focused.push(i),
+      focusDot: (i, pointer = false) => {
+        host.focused.push(i);
+        host.quiet.push(pointer);
+      },
       capture: (id) => host.captured.push(id),
       menu: (items) => host.menus.push(items),
       toast: (text) => host.toasts.push(text),
@@ -318,6 +323,23 @@ describe("the wheel", () => {
     vi.advanceTimersByTime(WHEEL_IDLE_MS);
     r.store.undo();
     expect([r.store.settings.curve[1].q, r.store.settings.curve[2].q]).toEqual([1.1, 1]);
+  });
+});
+
+describe("focus taken from the graph", () => {
+  it("shows the ring for the keyboard and not for the mouse", async () => {
+    const r = await rig({ expert: true });
+    r.controls.pointerDown(r.on(1));
+    r.controls.pointerUp();
+    r.controls.doubleClick(pointer(330, 72));
+    r.controls.keyDown(keyEvent("Delete"), 5);
+    expect(r.host.quiet).toEqual([true, true, false]);
+
+    r.controls.contextMenu(r.on(1, 0, 0, { button: 2 }), 1);
+    action(r.host.menus[0], "Reset").action();
+    r.controls.contextMenu({ ...pointer(0, 0), button: 0 }, 1);
+    action(r.host.menus[1], "Reset").action();
+    expect(r.host.quiet.slice(3)).toEqual([true, false]);
   });
 });
 

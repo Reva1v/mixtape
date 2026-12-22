@@ -134,15 +134,18 @@ export function yScale(height: number, range: number) {
   };
 }
 
-/** `count` + 1 log-spaced frequencies over the graph, both ends included. */
-function sweep(count: number): number[] {
-  return Array.from({ length: count + 1 }, (_, i) => HZ_LOW * (HZ_HIGH / HZ_LOW) ** (i / count));
+/** `count` + 1 log-spaced frequencies from 20 Hz to `top`, both ends included. */
+function sweep(count: number, top: number): number[] {
+  return Array.from({ length: count + 1 }, (_, i) => HZ_LOW * (top / HZ_LOW) ** (i / count));
 }
 
-/** Where a line is sampled: about once per pixel, plus every centre so no narrow peak is cut. */
-export function sampleHz(width: number, bands: readonly EqBand[]): number[] {
-  const points = sweep(Math.max(2, Math.round(width)));
-  for (const b of bands) if (b.hz > HZ_LOW && b.hz < HZ_HIGH) points.push(b.hz);
+/** Where a line is sampled: about once per pixel, plus every centre so no narrow peak is cut.
+ * It ends at half the rate: above that nothing plays, and the formulas only mirror themselves. */
+export function sampleHz(width: number, bands: readonly EqBand[], rate: number): number[] {
+  const top = Math.min(HZ_HIGH, rate / 2);
+  const pixels = xScale(Math.max(2, width)).toPx(top);
+  const points = sweep(Math.max(2, Math.round(pixels)), top);
+  for (const b of bands) if (b.hz > HZ_LOW && b.hz < top) points.push(b.hz);
   return points.sort((a, b) => a - b);
 }
 
@@ -156,7 +159,7 @@ export function scaleRange(
   if (curve.some((b) => past(b.gainDb))) return RANGE_LARGE;
   for (const bands of [curve, correction]) {
     const at = responder(bands, rate);
-    if (sampleHz(192, bands).some((hz) => past(at(hz)))) return RANGE_LARGE;
+    if (sampleHz(192, bands, rate).some((hz) => past(at(hz)))) return RANGE_LARGE;
   }
   return RANGE_SMALL;
 }
@@ -181,12 +184,14 @@ export function curvePaths(
   const at = responder(bands, rate);
   // Far outside the scale the line leaves the plot (it is clipped there); the bound only keeps
   // the numbers sane.
-  const points = sampleHz(width, bands).map(
+  const samples = sampleHz(width, bands, rate);
+  const points = samples.map(
     (hz) => [x.toPx(hz), y.toPx(Math.max(-2 * range, Math.min(2 * range, at(hz))))] as const,
   );
   const line = path(points);
   const zero = n(y.toPx(0));
-  return { line, area: `${line}L${n(width)} ${zero}L0 ${zero}Z` };
+  const end = n(x.toPx(samples[samples.length - 1]));
+  return { line, area: `${line}L${end} ${zero}L0 ${zero}Z` };
 }
 
 /** What the graph shows: the lines and their scale. */

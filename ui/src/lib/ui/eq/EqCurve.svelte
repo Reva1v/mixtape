@@ -112,10 +112,10 @@
 
   const dot = (i: number) => svg?.querySelector<SVGGElement>(`[data-eq-dot="${i}"]`);
 
-  /** Moves focus to dot `i` (the panel does so when it opens). */
-  export async function focus(i = 0) {
+  /** Moves focus to dot `i` (the panel does so when it opens); `pointer` hides the ring. */
+  export async function focus(i = 0, pointer = false) {
     if (!dot(i)) await tick();
-    dot(i)?.focus({ preventScroll: true });
+    dot(i)?.focus({ preventScroll: true, ...(pointer ? { focusVisible: false } : {}) });
   }
 
   const controls = createCurveControls(
@@ -124,7 +124,7 @@
       texts: () => texts,
       plot: () => plotRect(width, height, range),
       point: at,
-      focusDot: (i) => void focus(i),
+      focusDot: (i, pointer) => void focus(i, pointer),
       capture: (id) => svg?.setPointerCapture(id),
       menu: (items, x, y) => menu.show(items, x, y),
       toast: (text) => toasts.push(text),
@@ -151,6 +151,17 @@
 
   // The label at the pointer (or at the dot the keys are on).
   const labelled = $derived(gestures.drag ?? gestures.hover ?? keyed);
+  /** Where dots overlap, this one shows whole. */
+  const front = $derived(gestures.drag ?? gestures.hover ?? store.selected);
+  /** Bright for the dot the keys are on, also when the mouse took it first. */
+  const ring = (i: number) =>
+    keyed === i
+      ? "stroke-white stroke-2"
+      : store.selected === i
+        ? "stroke-white/40"
+        : gestures.hover === i
+          ? "stroke-white/20"
+          : "stroke-transparent";
   const label = $derived.by(() => {
     const b = labelled === null ? undefined : curve[labelled];
     if (!b || labelled === null) return null;
@@ -160,7 +171,7 @@
       : [dotName(b, labelled, texts), formatDb(b.gainDb, texts)];
     const above = p.y - 14 - labelHeight;
     return {
-      text: text.join("  ·  "),
+      text: text.join(" · "),
       note: note(b),
       left: Math.round(Math.max(0, Math.min(width - labelWidth, p.x - labelWidth / 2))),
       top: Math.round(above >= 0 ? above : p.y + 14),
@@ -321,20 +332,16 @@
           onkeyup={controls.keyUp}
         >
           <circle r="16" fill="transparent" />
-          <circle
-            r="11.5"
-            fill="none"
-            class="ring {store.selected === i ? 'stroke-white/40' : 'stroke-transparent'}"
-            stroke-width="1.5"
-          />
+          <circle r="11.5" fill="none" class="ring {ring(i)}" stroke-width="1.5" />
           {@render face(band)}
         </g>
       {/each}
-      <!-- The selected dot again on top, where dots overlap. -->
-      {#if store.selected !== null && curve[store.selected]}
-        {@const p = dotPoint(shown.curve[store.selected] ?? curve[store.selected], plot)}
+      <!-- That one again on top; it takes no events of its own. -->
+      {#if front !== null && curve[front]}
+        {@const p = dotPoint(shown.curve[front] ?? curve[front], plot)}
         <g aria-hidden="true" pointer-events="none" transform="translate({p.x} {p.y})">
-          {@render face(curve[store.selected])}
+          <circle r="11.5" fill="none" class={ring(front)} stroke-width="1.5" />
+          {@render face(curve[front])}
         </g>
       {/if}
     </g>

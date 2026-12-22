@@ -157,7 +157,7 @@ describe("the drawn line", () => {
 
   it("goes through every band's centre, so a narrow peak is whole", () => {
     const narrow = band(997.3, 12, 20);
-    expect(sampleHz(10, [narrow])).toContain(997.3);
+    expect(sampleHz(10, [narrow], 48000)).toContain(997.3);
     const y = (p: string) => Number(p.split(" ")[1]);
     const top = Math.min(
       ...curvePaths([narrow], 48000, 40, 100, 12).line.slice(1).split("L").map(y),
@@ -166,13 +166,24 @@ describe("the drawn line", () => {
   });
 
   it("is sampled in order, and not outside the graph", () => {
-    const hz = sampleHz(50, [band(8, 3), band(21000, 3), band(500, 3)]);
+    const hz = sampleHz(50, [band(8, 3), band(21000, 3), band(500, 3)], 48000);
     expect(hz[0]).toBe(20);
     expect(hz.at(-1)).toBeCloseTo(20000, 6);
     expect([...hz].sort((a, b) => a - b)).toEqual(hz);
     expect(hz).toContain(500);
     expect(hz).not.toContain(8);
     expect(hz).not.toContain(21000);
+  });
+
+  it("ends at half the rate, above which nothing plays", () => {
+    const bands = [band(1000, 6), band(10000, 6)];
+    const hz = sampleHz(600, bands, 16000);
+    expect(hz.at(-1)).toBeCloseTo(8000, 6);
+    expect(hz).not.toContain(10000);
+    const { line, area } = curvePaths(bands, 16000, 600, 100, 12);
+    const end = Math.round(xScale(600).toPx(8000) * 100) / 100;
+    expect(line.slice(line.lastIndexOf("L") + 1).split(" ")[0]).toBe(String(end));
+    expect(area.endsWith(`L${end} 50L0 50Z`)).toBe(true);
   });
 
   it("is written as an SVG path with short numbers", () => {

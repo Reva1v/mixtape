@@ -39,7 +39,8 @@ export interface CurveHost {
   plot: () => Plot;
   /** The pointer's position inside the graph. */
   point: (e: { clientX: number; clientY: number }) => Point;
-  focusDot: (i: number) => void;
+  /** `pointer`: taken by the mouse, so no keyboard focus ring. */
+  focusDot: (i: number, pointer?: boolean) => void;
   capture: (pointerId: number) => void;
   menu: (items: MenuItem[], x: number, y: number) => void;
   toast: (text: string) => void;
@@ -123,7 +124,7 @@ export function createCurveControls(host: CurveHost, state: CurveState) {
       e.preventDefault();
       store.commit();
       store.selected = i;
-      host.focusDot(i);
+      host.focusDot(i, true);
       if (expert() && e.altKey) {
         store.edit((s) => toggleBand(s, i));
         return;
@@ -167,12 +168,12 @@ export function createCurveControls(host: CurveHost, state: CurveState) {
       const hz = roundHz(xScale(plot.width).toHz(x));
       const db = clamp(roundDb(yScale(plot.height, plot.range).toDb(y)), -DRAG_DB, DRAG_DB);
       if (!store.addBand(hz, db)) return host.toast(host.texts().full);
-      if (store.selected !== null) host.focusDot(store.selected);
+      if (store.selected !== null) host.focusDot(store.selected, true);
     },
 
     /** Right click or the menu key on a dot; `dot` when the event came from a focused one. */
     contextMenu(
-      e: { clientX: number; clientY: number; preventDefault: () => void },
+      e: { button: number; clientX: number; clientY: number; preventDefault: () => void },
       dot: number | null,
     ) {
       e.preventDefault();
@@ -188,7 +189,7 @@ export function createCurveControls(host: CurveHost, state: CurveState) {
       const change = (fn: Parameters<EqStore["edit"]>[0]) => () => {
         store.commit();
         store.edit(fn);
-        host.focusDot(i);
+        host.focusDot(i, e.button === 2);
       };
       host.menu(
         [
