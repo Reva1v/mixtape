@@ -430,6 +430,15 @@ impl PlayTracker {
         out
     }
 
+    /// The current play turned out to be nothing Last.fm should hear about (a live broadcast):
+    /// it is still followed, so it is not looked up again, but never announced or scrobbled.
+    /// Another track's play is left alone.
+    pub fn drop_play(&mut self, id: &str) {
+        if let Some(p) = self.play.as_mut().filter(|p| p.id == id) {
+            p.meta = None;
+        }
+    }
+
     /// A player state sample: `playing` only while sound actually comes out.
     pub fn state(
         &mut self,

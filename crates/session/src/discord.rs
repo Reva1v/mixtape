@@ -389,7 +389,10 @@ fn desired(track: &Track, s: &PlaybackState, art: Option<&str>, now_ms: i64) -> 
     };
     let id = track.id.as_str();
     let start_ms = s.timestamp_ms as i64 - s.position_ms as i64;
-    let duration = if s.duration_ms > 0 {
+    // A broadcast has no end, whatever length the library kept from when it was a video.
+    let duration = if s.live {
+        0
+    } else if s.duration_ms > 0 {
         s.duration_ms
     } else {
         track.duration_ms
@@ -779,7 +782,7 @@ mod tests {
             artists: Vec::new(),
             album: None,
             track_no: None,
-            duration_ms: 0,
+            duration_ms: 225_000,
             cover_key: None,
             state: TrackState::Remote,
             liked: false,
@@ -792,6 +795,7 @@ mod tests {
             status: Status::Playing,
             position_ms: 90_000,
             duration_ms: 0,
+            live: true,
             timestamp_ms: 1_700_000_090_000,
             ..Default::default()
         };

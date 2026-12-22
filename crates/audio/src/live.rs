@@ -57,6 +57,7 @@ pub(crate) enum Join {
     /// At the newest segment (a decoder that ran dry).
     Edge,
     /// At the oldest byte still buffered (tests that decode a whole run).
+    #[cfg_attr(not(feature = "no-device"), allow(dead_code))]
     Oldest,
 }
 

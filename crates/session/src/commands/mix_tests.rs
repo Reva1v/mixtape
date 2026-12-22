@@ -188,6 +188,7 @@ impl FakePlayer {
             active: true,
             remaining: 0,
             last: queue.last().cloned(),
+            last_live: false,
         }
     }
 

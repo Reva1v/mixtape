@@ -160,6 +160,13 @@ fn follow(tracker: &mut PlayTracker, db: &Db, ev: &PlayerEvent, now: u64) -> Vec
                 out.extend(tracker.track_changed(t.id.as_str(), play_meta(db, &t), now));
             }
             let id = p.track_id.as_ref().map(|t| t.as_str());
+            // Found out to be a broadcast only when it opened (not marked yet): its play goes,
+            // unscrobbled. Nothing is left to drop after that.
+            if p.live
+                && let Some(id) = id
+            {
+                tracker.drop_play(id);
+            }
             out.extend(tracker.state(id, p.status == Status::Playing, p.duration_ms, now));
             out
         }
@@ -554,6 +561,39 @@ mod tests {
             got.as_slice(),
             [PlayAction::NowPlaying(_), PlayAction::Scrobble(_)]
         ));
+    }
+
+    #[test]
+    fn a_track_that_turns_out_live_loses_its_play_and_only_its_own() {
+        let on_air = |id: &str| {
+            PlayerEvent::State(PlaybackState {
+                track_id: Some(TrackId::from(id)),
+                status: Status::Playing,
+                live: true,
+                ..Default::default()
+            })
+        };
+        // Not marked in the library: announced once, then never scrobbled.
+        let (_dir, db) = library("radio000001", "song0000001");
+        let mut tracker = PlayTracker::default();
+        follow(&mut tracker, &db, &changed("song0000001"), 1_000_000);
+        let got: Vec<_> = (0..=60)
+            .flat_map(|i| follow(&mut tracker, &db, &on_air("song0000001"), 1_000_000 + i * 5_000))
+            .collect();
+        assert_eq!(got, []);
+        // The next, ordinary track counts again.
+        follow(&mut tracker, &db, &changed("song0000001"), 2_000_000);
+        let got: Vec<_> = (0..=60)
+            .flat_map(|i| follow(&mut tracker, &db, &playing("song0000001"), 2_000_000 + i * 5_000))
+            .collect();
+        assert!(matches!(got.last(), Some(PlayAction::Scrobble(_))), "{got:?}");
+        // A live sample of another track, seen before the switch is announced, costs the song
+        // nothing.
+        let mut tracker = PlayTracker::default();
+        follow(&mut tracker, &db, &changed("song0000001"), 1_000_000);
+        follow(&mut tracker, &db, &on_air("radio000001"), 1_000_000);
+        let got = listen(&mut tracker, &db, "song0000001");
+        assert!(matches!(got.last(), Some(PlayAction::Scrobble(_))), "{got:?}");
     }
 
     #[test]
