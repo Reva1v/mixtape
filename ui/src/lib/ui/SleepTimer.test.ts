@@ -1,10 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { render } from "svelte/server";
 import SleepTimer from "./SleepTimer.svelte";
 import MiniPlayer from "./MiniPlayer.svelte";
 import { player } from "$lib/stores/player.svelte";
 import { t } from "$lib/i18n";
 import { menu } from "$lib/stores/overlay.svelte";
+import { shortcuts } from "$lib/stores/hotkeys";
+import { layout } from "$lib/stores/layout.svelte";
+import { playerMoreMenu } from "./playerMore";
 import { openSleepMenu } from "./sleepActions";
 
 const html = () => render(SleepTimer, { props: {} }).body;
@@ -49,11 +52,58 @@ describe("the sleep timer button", () => {
     expect(html()).toContain("2:30");
   });
 
-  it("sits in the player bar", () => {
+  it("is in the player bar only while a timer runs; otherwise it is in «⋯»", () => {
+    const bar = () => render(MiniPlayer, { props: { compact: false } }).body;
+    player.state.sleep = { kind: "endOfTrack", fading: false };
+    expect(bar()).toContain("data-sleep-left");
     player.state.sleep = undefined;
-    expect(render(MiniPlayer, { props: { compact: false } }).body).toContain(
-      `aria-label="${t.sleep.title}"`,
-    );
+    expect(bar()).not.toContain(`aria-label="${t.sleep.title}"`);
+  });
+});
+
+describe("the «⋯» menu of the player bar", () => {
+  const items = (openSleep = () => {}) =>
+    playerMoreMenu(openSleep).filter((i) => i !== "separator");
+
+  it("holds the sleep timer, the full-screen player and the mini player", () => {
+    expect(items().map((i) => i.label)).toEqual([
+      t.sleep.title,
+      t.player.fullscreen,
+      t.tray.miniPlayer,
+    ]);
+  });
+
+  it("names the hotkeys the app really has", () => {
+    const known = shortcuts().flatMap((g) => g.items.map(([keys]) => keys));
+    for (const item of items()) expect(known).toContain(item.keys);
+  });
+
+  it("opens the timer's menu and the full-screen player", () => {
+    const openSleep = vi.fn();
+    items(openSleep)[0].action();
+    expect(openSleep).toHaveBeenCalledOnce();
+    items()[1].action();
+    expect(layout.fullscreen).toBe(true);
+    layout.fullscreen = false;
+  });
+
+  it("stands above the bar, and so does the timer's menu; at a point it does not", () => {
+    menu.dock(items());
+    expect(menu).toMatchObject({ open: true, docked: true });
+    menu.close();
+    openSleepMenu();
+    expect(menu).toMatchObject({ open: true, docked: true });
+    openSleepMenu(10, 20);
+    expect(menu).toMatchObject({ open: true, docked: false, x: 10, y: 20 });
+    menu.close();
+  });
+
+  it("greys the full-screen player with no track", () => {
+    player.track = null;
+    expect(items()[1].disabled).toBe(true);
+    player.track = { id: "aaaaaaaaaaa" } as never;
+    expect(items()[1].disabled).toBe(false);
+    player.track = null;
   });
 });
 

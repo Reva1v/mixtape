@@ -114,6 +114,17 @@ const COMMANDS: &[&str] = &[
     "discover_close",
     "discover_play_finds",
     "discover_mix_finds",
+    "eq_get",
+    "eq_apply",
+    "eq_save",
+    "eq_compare",
+    "eq_spectrum",
+    "eq_spectrum_stop",
+    "eq_text_parse",
+    "eq_text_format",
+    "eq_credit_open",
+    "headphones_search",
+    "headphones_profiles",
 ];
 
 fn main() {

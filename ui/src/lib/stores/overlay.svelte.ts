@@ -13,6 +13,8 @@ export type MenuItem =
       checked?: boolean;
       /** A second, quieter line: why a disabled item is disabled. */
       hint?: string;
+      /** Its hotkey, shown quietly at the right edge. */
+      keys?: string;
     }
   | "separator";
 
@@ -21,8 +23,18 @@ class MenuState {
   x = $state(0);
   y = $state(0);
   open = $state(false);
+  /** Stands above the player bar at the right edge, where the equalizer's panel does, instead of
+   * at a point. */
+  docked = $state(false);
+
+  /** A menu of the player bar. */
+  dock(items: MenuItem[]) {
+    this.show(items, 0, 0);
+    this.docked = true;
+  }
 
   show(items: MenuItem[], x: number, y: number) {
+    this.docked = false;
     this.items = items;
     this.x = x;
     this.y = y;

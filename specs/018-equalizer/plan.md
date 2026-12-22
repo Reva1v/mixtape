@@ -52,7 +52,9 @@ database migration** (settings are one JSON value).
 - **D7 — automatic headroom** = −max(0, peak of the summed response), over 512 log points 20 Hz–20 kHz plus every band's
   centre. (Checked on 1 500 OPRA profiles: misses at most 0.02 dB.) A preamp inside an imported profile is ignored.
 - **D8 — filters restart from zero when the ring is discarded and when it runs dry.** The second also covers a seek on an
-  empty ring, where no flush reaches the callback.
+  empty ring, where no flush reaches the callback. Known gap, accepted (review 2026-12-22): a seek that finds the ring empty
+  exactly at the end of a callback and refills it before the next one keeps the old state, about 1 seek in hundreds of a dry
+  ring; all it leaves is a short bass tail under the 10 ms fade-in.
 - **D9 — spectrum on the engine thread, not a new thread.** It already owns the output and wakes about ten times a
   second; a separate worker would need the tap handed over on every device change. Cost: a few 4096-point FFTs per wake.
 - **D10 — settings under their own key `eq`**, whole-document writes. Two commands: `eq_apply` (engine only, synchronous
@@ -322,7 +324,7 @@ Picking a preset copies its bands into the curve. The stored bands are what soun
 | nothing | No such headphones in the database | Таких навушників у базі немає | Таких наушников в базе нет |
 | profiles(n) | {n} profiles (plural) | {n} профіль/профілі/профілів | {n} профиль/профиля/профилей |
 | by(author) | by {author} | автор: {author} | автор: {author} |
-| variesHint | Measurements of one model differ: try several and lower the strength if it is too much | Вимірювання однієї моделі різняться: спробуйте кілька й зменште силу, якщо забагато | Измерения одной модели отличаются: попробуйте несколько и уменьшите силу, если слишком |
+| variesHint | Measurements of one model differ: try several and lower the strength if it is too much | Вимірювання однієї моделі різняться: спробуйте кілька й зменште силу, якщо звук змінився надто помітно | Измерения одной модели отличаются: попробуйте несколько и уменьшите силу, если звук изменился слишком заметно |
 | opra | Profiles from OPRA, an open database of headphone corrections (CC BY-SA 4.0) | Профілі з OPRA, відкритої бази корекцій навушників (CC BY-SA 4.0) | Профили из OPRA, открытой базы коррекций наушников (CC BY-SA 4.0) |
 | opraLink · licence | About OPRA · Licence | Про OPRA · Ліцензія | Об OPRA · Лицензия |
 | paste | Paste a profile | Вставити профіль | Вставить профиль |

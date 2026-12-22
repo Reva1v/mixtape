@@ -6,12 +6,18 @@
 // URL switches: `lang=en|uk|ru` (interface language), `mock=off` (no account),
 // `scene=home|album|library|stats|fullscreen|queue|autoplay|mini|discover` (open that screen with a track playing),
 // `live` (with a scene: what plays is a 24/7 broadcast, first in the queue),
+// `scene=eq` (the equalizer open over a playing track) or `eq=` with any scene (e.g. `scene=fullscreen&eq=simple`):
+// `eq=simple|expert|picker|profiles|empty|import|off|loading|nooutput|failed` (what the panel shows; `empty` is a search
+// that finds nothing; a K11 with a linked correction is the output, except with `nooutput`).
 // `peer=paired|firewall` (Settings → «Phone» paired, or not paired with the firewall rule missing).
 // `discover=offline|empty|short|guest` (the discovery game: no network, nothing new, a short round, a guest account).
 // `mix=offline|noRadio|local|failed` (the mix from selected tracks plays only the seeds: no network, no radio, local files
 // only; or one seed of the blend got no radio). Without it a mix of more than 5 tracks is spread to 5, as the core does.
 
 import { mockIPC } from "@tauri-apps/api/mocks";
+import { createEqMock, eqSceneQuery, type EqScene } from "./mockEq";
+import { eq } from "$lib/stores/eq.svelte";
+import { eqUi } from "$lib/ui/eq/panel.svelte";
 import { APP_COMMANDS, bare } from "./route";
 import { emit } from "@tauri-apps/api/event";
 import type { Channel } from "@tauri-apps/api/core";
@@ -44,6 +50,8 @@ import { added, removed, type RecentItem } from "$lib/stores/recentList";
 const params = new URLSearchParams(location.search);
 const lang = (["en", "uk", "ru"].includes(params.get("lang") ?? "") ? params.get("lang") : "en") as Lang;
 const scene = params.get("scene");
+const eqScene = (params.get("eq") ?? (scene === "eq" ? "simple" : null)) as EqScene | null;
+const eqMock = createEqMock(eqScene ?? "simple");
 
 // ---- Covers: abstract art drawn from each album's palette ----
 
@@ -681,6 +689,8 @@ function view(kind: ViewKind): unknown[] {
 mockIPC(
   (cmd, args) => {
     const a = (args ?? {}) as Record<string, unknown>;
+    const answered = eqMock(bare(cmd), a);
+    if (answered) return answered.value;
     switch (bare(cmd)) {
       case "host_caps":
         return [...APP_COMMANDS];
@@ -999,4 +1009,12 @@ switch (scene) {
     layout.fullscreen = true;
     layout.lyrics = true;
     break;
+}
+
+// The equalizer's panel, on whatever screen is open. `import` turns to that page.
+if (eqScene) {
+  eqUi.query = eqSceneQuery[eqScene] ?? "";
+  if (eqScene === "picker" || eqScene === "profiles" || eqScene === "empty") eqUi.page = "picker";
+  if (eqScene === "import") eqUi.page = "import";
+  eq.open = true;
 }

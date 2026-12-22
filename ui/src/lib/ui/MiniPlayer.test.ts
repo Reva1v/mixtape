@@ -15,7 +15,8 @@ describe("the bottom player bar", () => {
     expect(out).toContain("data-bar");
     expect(out).toContain("data-compact");
     expect(out).toContain(label(t.player.queue));
-    expect(out).not.toContain(label(t.tray.miniPlayer));
+    expect(out).not.toContain("data-player-more");
+    expect(out).toContain(label(t.sleep.title));
     expect(out).not.toContain(label(t.player.fullscreen));
     // Shuffle and repeat go on the narrowest frames, by container width.
     expect(out).toContain("@max-[460px]:hidden");
@@ -36,8 +37,12 @@ describe("the bottom player bar", () => {
     const out = html(false);
     expect(out).toContain("data-bar");
     expect(out).not.toContain("data-compact");
-    expect(out).toContain(label(t.tray.miniPlayer));
-    expect(out).toContain(label(t.player.fullscreen));
+    expect(out).toContain("data-player-more");
+    // «⋯» is the last button, where people look for it.
+    expect(out.lastIndexOf("<button")).toBe(out.lastIndexOf("<button", out.indexOf("data-player-more")));
+    // What the «⋯» menu holds has no button of its own.
+    for (const name of [t.sleep.title, t.player.fullscreen, t.tray.miniPlayer])
+      expect(out).not.toContain(label(name));
     expect(out).not.toContain("@max-[460px]:hidden");
     expect(out).not.toContain("compact-grid");
   });

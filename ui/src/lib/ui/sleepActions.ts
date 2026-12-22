@@ -27,11 +27,13 @@ export async function stopSleep() {
   }
 }
 
-/** Opens the timer's menu (15 / 30 / 45 / 60 min, custom, end of track, off) at a point: under
- * the bar's moon, or where the full-screen player's cover was right-clicked. */
-export function openSleepMenu(x: number, y: number) {
+/** Opens the timer's menu (15 / 30 / 45 / 60 min, custom, end of track, off) at the point
+ * where the full-screen player's cover was right-clicked, or, without one, above the player bar. */
+export function openSleepMenu(x?: number, y?: number) {
   const actions = { set: startSleep, custom: () => (layout.sleepCustom = true), off: stopSleep };
-  menu.show(sleepMenuItems(player.sleep, !!player.track, actions, player.state.live), x, y);
+  const items = sleepMenuItems(player.sleep, !!player.track, actions, player.state.live);
+  if (x === undefined || y === undefined) menu.dock(items);
+  else menu.show(items, x, y);
 }
 
 /** «Sleep timer», with the time left while one runs: the label of a menu item that opens it. */

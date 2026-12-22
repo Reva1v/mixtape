@@ -17,6 +17,7 @@ import { streamLinks } from "./streamLinks";
 import { carry } from "./carry";
 import { discover } from "./discover";
 import { selection } from "./selection";
+import { eq } from "./eq";
 
 export const uk = {
   ...base,
@@ -36,6 +37,7 @@ export const uk = {
   ...carry,
   ...discover,
   ...selection,
+  ...eq,
   updates,
   iconStyle,
 };

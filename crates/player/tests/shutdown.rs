@@ -20,6 +20,7 @@ fn start(db: &Db, root: &std::path::Path, events: Arc<Mutex<Vec<String>>>) -> Ar
             PlayerEvent::AutoplayDue(_) => "autoplay-due",
             PlayerEvent::Unplayable { .. } => "unplayable",
             PlayerEvent::Skipped { .. } => "skipped",
+            PlayerEvent::Output { .. } => "output",
         };
         events.lock().unwrap().push(name.into());
     });

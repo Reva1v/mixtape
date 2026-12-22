@@ -43,6 +43,8 @@ pub struct Session {
     /// [`Session::park`].
     engine: Mutex<Option<Arc<Engine>>>,
     starting: Mutex<()>,
+    /// The output the engine opened last, for the equalizer (spec 018).
+    pub eq_output: Mutex<Option<crate::commands::eq::EqOutput>>,
     /// Where `PlaybackState` updates go; set by `player_subscribe`.
     pub player_channel: Mutex<Option<Channel<PlaybackState>>>,
     pub media: Media,
@@ -174,6 +176,7 @@ impl Session {
             views: ViewCache::default(),
             engine: Mutex::new(None),
             starting: Mutex::new(()),
+            eq_output: Mutex::new(None),
             player_channel: Mutex::new(None),
             media: Media::default(),
             started,
@@ -211,6 +214,7 @@ impl Session {
         let engine = Arc::new(self.start_engine()?);
         *self.engine.lock().expect("engine slot poisoned") = Some(engine.clone());
         crate::commands::settings::Prefs::load(self).apply_engine(&engine);
+        crate::commands::eq::apply_stored(&self.db, &*engine.player);
         Ok(engine)
     }
 
@@ -250,7 +254,10 @@ impl Session {
     /// when `play`.
     pub fn handoff_in(&self, handoff: Handoff, play: bool) -> Result<(), AppError> {
         let (snapshot, _) = handoff.into_snapshot();
-        self.player()?.restore_snapshot(snapshot, play);
+        let player = self.player()?;
+        // The other app may have saved the equalizer since this engine started.
+        crate::commands::eq::apply_stored(&self.db, &*player);
+        player.restore_snapshot(snapshot, play);
         Ok(())
     }
 
@@ -311,6 +318,20 @@ pub(crate) fn hand_out(player: &Player) -> Handoff {
 mod tests {
     use super::*;
     use mixtape_player::SleepRequest;
+
+    /// A `Session` cannot be built in a test, so the two places are checked in the source.
+    #[test]
+    fn the_stored_equalizer_is_applied_on_start_and_before_a_hand_off_plays() {
+        let src = include_str!("state.rs").replace('\r', "");
+        let body = |head: &str| {
+            let from = &src[src.find(head).expect(head)..];
+            from[..from.find("\n    }\n").expect("closing brace")].to_owned()
+        };
+        let apply = "eq::apply_stored(&self.db";
+        assert!(body("pub fn engine(&self)").contains(apply));
+        let hand_in = body("pub fn handoff_in(");
+        assert!(hand_in.find(apply).expect("applied") < hand_in.find("restore_snapshot").unwrap());
+    }
 
     #[test]
     fn handing_out_cancels_the_sleep_timer() {

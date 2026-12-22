@@ -30,3 +30,6 @@ cat init.m4s seg-1.m4s seg-2.m4s seg-3.m4s seg-4.m4s seg-5.m4s > sine_hls_aac.m4
 samples, 44.1 kHz stereo), what a live broadcast's segments carry after demuxing. The decoder
 tests of live sources cut it into segments and `mixtape-sync` uses it for its fill tests.
 `UPDATE_FIXTURES=1 cargo test -p mixtape-audio live_sine_fixture` regenerates it.
+
+`eq_golden.json` is the equalizer's reference response (spec 018), read by the Rust and the
+TypeScript tests: `python specs/018-equalizer/golden.py` writes it.

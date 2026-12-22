@@ -28,6 +28,8 @@
   import { navIcons } from "$lib/ui/navIcons";
   import { updates } from "$lib/stores/updates.svelte";
   import Switch from "$lib/ui/Switch.svelte";
+  import { eq } from "$lib/stores/eq.svelte";
+  import IconEq from "~icons/solar/tuning-linear";
   import Slider from "$lib/ui/Slider.svelte";
   import IntegrationsSettings from "$lib/ui/IntegrationsSettings.svelte";
   import PhoneSettings from "$lib/ui/PhoneSettings.svelte";
@@ -275,6 +277,19 @@
         <Switch checked={p.normalizeVolume} label={t.normalize.title} onchange={(v) => prefs.update({ normalizeVolume: v })} />
       {/snippet}
       {@render row(t.normalize.title, t.normalize.hint, normalizeSwitch, IconNormalize)}
+      {#snippet eqControls()}
+        <div class="flex items-center gap-3" data-eq-settings>
+          <button
+            type="button"
+            class="h-9 shrink-0 rounded-full bg-fill-2 px-4 text-[13px] font-medium text-ink transition-colors hover:bg-fill-3"
+            onclick={() => (eq.open = true)}
+          >
+            {t.eq.open}
+          </button>
+          <Switch checked={eq.settings.on} label={t.eq.turnOn} onchange={(v) => eq.setOn(v)} />
+        </div>
+      {/snippet}
+      {@render row(t.eq.title, t.eq.hint, eqControls, IconEq)}
       {#snippet streamLinksSelect()}
         <Select
           value={p.streamLinks}

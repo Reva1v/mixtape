@@ -18,6 +18,11 @@
 //! is not downloaded yet waits in `waiting`, a successor in `next_src`. While the head starves
 //! and the ring is nearly empty, Buffering(true) is reported.
 //!
+//! The equalizer runs in the device callback ([`crate::eq_stage`]); this thread keeps its
+//! settings, turns them into the chain of the open output and hands it over once per turn (see
+//! [`State::sync_eq`]). The spectrum is computed here from the callback's tap, only while someone
+//! listens and something plays.
+//!
 //! Power: the thread sleeps as long as it can. While playing it refills the ring in bursts once
 //! a third of it is free and sleeps until that is true again (≤ 10 wakeups/s); a starved stream
 //! is polled every 50 ms. The device is opened on the first Play, not on a paused load; once
@@ -34,10 +39,12 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 
 use crate::analysis::TrackAnalysis;
 use crate::crossfade::Mixer;
+use crate::eq::{EqConfig, EqState};
 use crate::gain::volume_curve;
-use crate::output::{Output, RING_MS};
+use crate::output::{Output, RING_MS, push_frames};
 use crate::pipeline::Pipeline;
 use crate::smart::{self, Fx, SmartPlan, Varispeed};
+use crate::spectrum::{SPECTRUM_EVERY, SpectrumAnalyser, SpectrumSink};
 use crate::timeline::{Handover, Timeline, Transition};
 use crate::{Error, Result, Source};
 
@@ -102,6 +109,20 @@ pub enum EngineEvent {
         id: String,
         message: String,
     },
+    /// An output opened: its name (`""` when unreadable) and rate (spec 018).
+    Output {
+        device: String,
+        rate: u32,
+    },
+}
+
+/// Name and rate of the default output, without opening a stream; `None` without a device,
+/// and always in tests.
+pub fn default_output() -> Option<(String, u32)> {
+    if cfg!(any(test, feature = "no-device")) {
+        return None;
+    }
+    crate::output::default_output()
 }
 
 enum Command {
@@ -135,6 +156,9 @@ enum Command {
         db: f32,
     },
     Normalize(bool),
+    Eq(EqConfig),
+    EqCompare(bool),
+    Spectrum(Option<SpectrumSink>),
     Stop,
 }
 
@@ -260,6 +284,21 @@ impl Engine {
         self.send(Command::Stop);
     }
 
+    /// The equalizer's settings for all outputs; each output takes its own correction.
+    pub fn set_eq(&self, config: EqConfig) {
+        self.send(Command::Eq(config));
+    }
+
+    /// «Compare»: the flat sound at the loudness of the curve.
+    pub fn set_eq_compare(&self, on: bool) {
+        self.send(Command::EqCompare(on));
+    }
+
+    /// Sends the spectrum of what plays to `sink`, replacing an earlier one; `None` stops it.
+    pub fn set_spectrum(&self, sink: Option<SpectrumSink>) {
+        self.send(Command::Spectrum(sink));
+    }
+
     /// Stops playback, closes the output device and joins the engine thread; later commands
     /// are ignored. Must not be called from an engine event handler (it waits for the thread).
     pub fn shutdown(&self) {
@@ -307,8 +346,61 @@ struct AutoFade {
     b_start_ms: u64,
 }
 
-/// Opens the output device: `(volume, paused)`. Tests swap in a fake.
-type Opener = Box<dyn FnMut(f32, bool) -> Result<Output> + Send>;
+/// Opens the output device: `(volume, paused, equalizer)`. Tests swap in a fake.
+type Opener = Box<dyn FnMut(f32, bool, &EqState) -> Result<Output> + Send>;
+
+/// Who listens to the spectrum, and the analyser of the open output.
+#[derive(Default)]
+struct Spectrum {
+    sink: Option<SpectrumSink>,
+    analyser: Option<SpectrumAnalyser>,
+    /// When the next message may go out.
+    due: Option<Instant>,
+}
+
+impl Spectrum {
+    /// One turn: switches the callback's tap, takes what it copied and sends the frames that
+    /// are due, at most one message per [`SPECTRUM_EVERY`]. Not listening, not playing or
+    /// without a running output: the tap is off and there is no analyser.
+    fn turn(&mut self, out: Option<&mut Output>, playing: bool, now: Instant) {
+        let listening = playing && self.sink.is_some();
+        let Some(out) = out else {
+            return self.rest();
+        };
+        let on = listening && out.suspended_for().is_none();
+        out.shared.tap.store(on, Ordering::Relaxed);
+        if !on {
+            return self.rest();
+        }
+        let analyser = self.analyser.get_or_insert_with(|| {
+            // What is left in the tap from before is old sound.
+            let stale = out.tap.slots();
+            if let Ok(chunk) = out.tap.read_chunk(stale) {
+                chunk.commit_all();
+            }
+            SpectrumAnalyser::new(out.rate)
+        });
+        if let Ok(chunk) = out.tap.read_chunk(out.tap.slots()) {
+            let (first, second) = chunk.as_slices();
+            analyser.push(first);
+            analyser.push(second);
+            chunk.commit_all();
+        }
+        let due = *self.due.get_or_insert(now + SPECTRUM_EVERY);
+        if now >= due {
+            self.due = Some(now + SPECTRUM_EVERY);
+            if let (Some(frames), Some(sink)) = (analyser.take(now), &self.sink) {
+                sink(frames);
+            }
+        }
+    }
+
+    /// Forgets the analyser: nothing is analysed, or the output is another one.
+    fn rest(&mut self) {
+        self.analyser = None;
+        self.due = None;
+    }
+}
 
 struct State {
     events: Sender<EngineEvent>,
@@ -361,6 +453,11 @@ struct State {
     /// Where the user last sought to: `(seq, out_pos)` of that head. A seek into the tail
     /// that would already be in the automatic transition plays the track to its end instead.
     seek_mark: Option<(u64, u64)>,
+    /// The equalizer's settings, for every output this engine opens.
+    eq: EqState,
+    /// The settings changed and the open output's callback has not got them yet.
+    eq_dirty: bool,
+    spectrum: Spectrum,
 }
 
 impl State {
@@ -368,7 +465,7 @@ impl State {
         let now = Instant::now();
         let open_output: Opener = if cfg!(any(test, feature = "no-device")) {
             // Unit tests never touch the real device.
-            Box::new(|_, _| Err(Error::Output("no device in tests".into())))
+            Box::new(|_, _, _| Err(Error::Output("no device in tests".into())))
         } else {
             Box::new(Output::open)
         };
@@ -406,6 +503,9 @@ impl State {
             starved: false,
             transitions: Vec::new(),
             seek_mark: None,
+            eq: EqState::default(),
+            eq_dirty: false,
+            spectrum: Spectrum::default(),
         }
     }
 
@@ -433,6 +533,7 @@ impl State {
     fn turn(&mut self) {
         self.open_waiting();
         self.check_output();
+        self.sync_eq();
         self.busy = false;
         let mut steps = 0;
         while self.pump() {
@@ -444,10 +545,27 @@ impl State {
         }
         self.tick();
         self.idle_output();
+        self.spectrum.turn(self.out.as_mut(), self.playing, Instant::now());
     }
 
     /// How long the thread may sleep before the next turn; `None` until a command arrives.
     fn next_wait(&self) -> Option<Duration> {
+        let mut wait = self.playback_wait()?;
+        if self.playing && self.out.is_some() {
+            // The callback's queue was full: try again soon.
+            if self.eq_dirty {
+                wait = wait.min(MIN_WAIT);
+            }
+            if let Some(due) = self.spectrum.due {
+                let left = due.saturating_duration_since(Instant::now());
+                wait = wait.min(left.max(MIN_WAIT));
+            }
+        }
+        Some(wait)
+    }
+
+    /// [`State::next_wait`] as far as playback and the device are concerned.
+    fn playback_wait(&self) -> Option<Duration> {
         if self.busy {
             return Some(Duration::ZERO);
         }
@@ -565,7 +683,39 @@ impl State {
                 self.pipelines_mut()
                     .for_each(|p| p.set_normalize(on, true));
             }
+            Command::Eq(config) => {
+                self.eq.config = config;
+                self.eq_dirty = true;
+            }
+            Command::EqCompare(on) => {
+                self.eq.compare = on;
+                self.eq_dirty = true;
+            }
+            Command::Spectrum(sink) => self.spectrum.sink = sink,
             Command::Stop => self.stop(),
+        }
+    }
+
+    /// Hands the changed equalizer settings to the running callback; once per turn, so that
+    /// many commands become one chain. A suspended stream has no callback to take them: they
+    /// stay here until it runs again.
+    fn sync_eq(&mut self) {
+        if self.out.as_ref().is_some_and(|o| o.suspended_for().is_none()) {
+            self.push_eq();
+        }
+    }
+
+    /// Queues the chain of the open output, if it changed; stays dirty while the queue is full.
+    fn push_eq(&mut self) {
+        if !self.eq_dirty {
+            return;
+        }
+        let Some(out) = &mut self.out else {
+            return;
+        };
+        let spec = self.eq.spec(&out.device, out.rate);
+        if out.eq.push(spec).is_ok() {
+            self.eq_dirty = false;
         }
     }
 
@@ -827,6 +977,11 @@ impl State {
 
     fn set_playing(&mut self, playing: bool) {
         let playing = playing && (!self.slots.is_empty() || self.waiting.is_some());
+        // Before the stream resumes: the callback is silent then and takes them without a fade,
+        // so they are in force from the first frame.
+        if playing && !self.playing {
+            self.push_eq();
+        }
         if let Some(o) = &mut self.out {
             o.shared.paused.store(!playing, Ordering::Relaxed);
             if playing && let Err(e) = o.resume() {
@@ -1002,8 +1157,16 @@ impl State {
         if self.out.is_some() || Instant::now() < self.reopen_at {
             return;
         }
-        match (self.open_output)(self.volume, !self.playing) {
+        match (self.open_output)(self.volume, !self.playing, &self.eq) {
             Ok(out) => {
+                // It was opened with the settings as they are now.
+                self.eq_dirty = false;
+                // Another output: the spectrum starts anew.
+                self.spectrum.rest();
+                self.emit(EngineEvent::Output {
+                    device: out.device.clone(),
+                    rate: out.rate,
+                });
                 self.dev_rate = out.rate;
                 if self.fader != 1.0 {
                     // A new device starts at full level: bring it to where the old one was.
@@ -1112,12 +1275,9 @@ impl State {
             return false;
         }
         if self.pending_at < self.pending.len() {
-            let (pushed, rest) = out
-                .ring
-                .push_partial_slice(&self.pending[self.pending_at..]);
-            let n = pushed.len();
-            let done = rest.is_empty();
+            let n = push_frames(&mut out.ring, &self.pending[self.pending_at..]);
             self.pending_at += n;
+            let done = self.pending_at == self.pending.len();
             self.written += (n / 2) as u64;
             if done {
                 self.pending.clear();
@@ -1554,7 +1714,7 @@ pub mod bench {
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut st = State::new(tx);
         // Never a device: everything decoded counts as played at once.
-        st.open_output = Box::new(|_, _| Err(Error::Output("offline bench".into())));
+        st.open_output = Box::new(|_, _, _| Err(Error::Output("offline bench".into())));
         st.smart = smart;
         st.crossfade_ms = crossfade_ms;
         (st, rx)
@@ -2267,6 +2427,8 @@ mod tests {
     // ---------- a fake device: the test plays the callback's part ----------
 
     use crate::output::{Renderer, STALL_AFTER, STALL_STARTUP};
+    use crate::eq::{BandKind, ChainSpec, Correction, EqBand};
+    use crate::eq_stage::EqStage;
     use std::sync::atomic::{AtomicBool, AtomicUsize};
     use std::sync::{Arc, Mutex};
 
@@ -2275,6 +2437,8 @@ mod tests {
     struct Device {
         slot: Slot,
         opened: Arc<AtomicUsize>,
+        /// Name and rate of the output opened next.
+        next: Arc<Mutex<(String, u32)>>,
     }
 
     impl Device {
@@ -2282,14 +2446,16 @@ mod tests {
         fn install(st: &mut State) -> Self {
             let slot: Slot = Arc::default();
             let opened = Arc::new(AtomicUsize::new(0));
-            let (s, o) = (slot.clone(), opened.clone());
-            st.open_output = Box::new(move |volume, paused| {
-                let (out, renderer, running) = Output::fake(RATE as u32, volume, paused);
+            let next = Arc::new(Mutex::new((SPEAKERS.to_owned(), RATE as u32)));
+            let (s, o, n) = (slot.clone(), opened.clone(), next.clone());
+            st.open_output = Box::new(move |volume, paused, eq: &EqState| {
+                let (name, rate) = n.lock().unwrap().clone();
+                let (out, renderer, running) = Output::fake(rate, volume, paused, &name, eq);
                 *s.lock().unwrap() = Some((renderer, running));
                 o.fetch_add(1, Ordering::Relaxed);
                 Ok(out)
             });
-            Self { slot, opened }
+            Self { slot, opened, next }
         }
 
         fn opened(&self) -> usize {
@@ -2323,6 +2489,7 @@ mod tests {
             let dev = Device {
                 slot: self.slot.clone(),
                 opened: Arc::default(),
+                next: self.next.clone(),
             };
             let s = stop.clone();
             let thread = std::thread::spawn(move || {
@@ -2862,5 +3029,547 @@ mod tests {
         backdate(&mut st, STALL_STARTUP * 2);
         st.turn();
         assert_eq!(dev.opened(), 1);
+    }
+
+    // ---------- the equalizer ----------
+
+    const SPEAKERS: &str = "Speakers (DAC A)";
+
+    fn shelf(hz: f32, gain_db: f32) -> EqBand {
+        EqBand { kind: BandKind::LowShelf, hz, gain_db, q: 0.71, on: true }
+    }
+
+    /// Bass down by `db`, switched on: heard on both test tones.
+    fn bass_cut(db: f32) -> EqConfig {
+        EqConfig { on: true, curve: vec![shelf(800.0, -db)], corrections: Vec::new() }
+    }
+
+    /// The chain the engine should have made of `config` for this output.
+    fn spec_of(config: &EqConfig, device: &str, rate: u32) -> ChainSpec {
+        EqState { config: config.clone(), compare: false }.spec(device, rate)
+    }
+
+    /// The renderer's gain over the first frames after it was silent: the 10 ms start ramp.
+    fn start_ramp(rate: u32) -> impl FnMut() -> f32 {
+        let step = 1.0 / (rate * crate::pipeline::FADE_MS / 1000) as f32;
+        let mut level = 0.0f32;
+        move || {
+            level = (level + step).min(1.0);
+            level
+        }
+    }
+
+    /// `x` through a chain that starts from zero state, each frame at the gain `g` gives.
+    fn through(spec: ChainSpec, rate: u32, x: &[f32], mut g: impl FnMut() -> f32) -> Vec<f32> {
+        let mut stage = EqStage::new(rtrb::RingBuffer::new(1).1, spec, rate);
+        x.chunks(2)
+            .flat_map(|f| {
+                let (l, r) = stage.frame(f[0], f[1], g());
+                [l, r]
+            })
+            .collect()
+    }
+
+    /// What a head pipeline gives for `name`: from the start, faded in as the engine does, or
+    /// re-primed at `start_ms` for a new output (which the engine does twice: when the old one
+    /// is closed and when the new one is there).
+    fn decoded(name: &str, rate: u32, start_ms: Option<u64>) -> Vec<f32> {
+        let mut p = Pipeline::open(src(name, true), 48_000).unwrap();
+        p.set_out_rate(rate).unwrap();
+        match start_ms {
+            Some(ms) => (0..2).for_each(|_| p.seek(ms).unwrap()),
+            None => p.fade_in(),
+        }
+        let mut x = Vec::new();
+        while p.fill(&mut x).unwrap() {}
+        x
+    }
+
+    /// Runs a command that flushes the ring (it waits for the callbacks), then a turn.
+    fn flushing(st: &mut State, dev: &Device, command: impl FnOnce(&mut State)) {
+        let callbacks = dev.spawn();
+        command(st);
+        st.turn();
+        callbacks.finish();
+    }
+
+    /// Turns until decoding has nothing left to do at once.
+    fn primed(st: &mut State) {
+        st.turn();
+        while st.busy {
+            st.turn();
+        }
+    }
+
+    fn outputs(rx: &Receiver<EngineEvent>) -> Vec<(String, u32)> {
+        rx.try_iter()
+            .filter_map(|e| match e {
+                EngineEvent::Output { device, rate } => Some((device, rate)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn queued(st: &State) -> usize {
+        let eq = &st.out.as_ref().unwrap().eq;
+        eq.buffer().capacity() - eq.slots()
+    }
+
+    fn in_force(dev: &Device) -> (ChainSpec, bool) {
+        let slot = dev.slot.lock().unwrap();
+        let stage = slot.as_ref().unwrap().0.stage();
+        (stage.in_force(), stage.fading())
+    }
+
+    #[test]
+    fn each_output_has_its_own_correction_from_its_first_frame() {
+        let mut config = bass_cut(3.0);
+        for (device, gain) in [(SPEAKERS, -9.0), ("Speakers (DAC B)", -15.0)] {
+            config.corrections.push(Correction {
+                device: device.into(),
+                strength: 1.0,
+                bands: vec![shelf(2_000.0, gain)],
+            });
+        }
+        let (mut st, rx, dev) = engine();
+        st.handle(Command::Eq(config.clone()));
+        load(&mut st, A, 0, true);
+        st.turn();
+        let mut pcm = Vec::new();
+        for _ in 0..30 {
+            step(&mut st, &dev, Duration::from_millis(10), &mut pcm);
+        }
+        let x = decoded(A, 48_000, None);
+        let spec = spec_of(&config, SPEAKERS, 48_000);
+        assert_ne!(spec, spec_of(&config, "", 48_000));
+        let want = through(spec, 48_000, &x[..pcm.len()], start_ramp(48_000));
+        assert!(pcm == want, "the first output");
+
+        // The default device changes: another name (with Windows' number) and another rate.
+        let (_, at) = position(&st).unwrap();
+        *dev.next.lock().unwrap() = ("Speakers (2- DAC B)".into(), 44_100);
+        st.out.as_ref().unwrap().shared.failed.store(true, Ordering::Release);
+        st.turn();
+        assert_eq!(dev.opened(), 2);
+        let mut pcm = Vec::new();
+        for _ in 0..20 {
+            dev.render(441, &mut pcm);
+            st.turn();
+        }
+        let x = decoded(A, 44_100, Some(at));
+        let spec = spec_of(&config, "Speakers (DAC B)", 44_100);
+        assert_ne!(spec, spec_of(&config, SPEAKERS, 44_100));
+        let want = through(spec, 44_100, &x[..pcm.len()], || 1.0);
+        assert!(pcm == want, "the second output");
+        assert_eq!(
+            outputs(&rx),
+            [(SPEAKERS.to_string(), 48_000), ("Speakers (2- DAC B)".to_string(), 44_100)]
+        );
+    }
+
+    #[test]
+    fn a_change_while_nothing_plays_is_in_force_from_the_first_resumed_frame() {
+        for case in ["paused", "suspended", "closed"] {
+            let (mut st, _rx, dev) = engine();
+            load(&mut st, A, 0, true);
+            st.turn();
+            let mut pcm = Vec::new();
+            for _ in 0..20 {
+                step(&mut st, &dev, Duration::from_millis(10), &mut pcm);
+            }
+            st.handle(Command::Pause);
+            st.turn();
+            step(&mut st, &dev, Duration::from_millis(30), &mut pcm);
+            if case != "paused" {
+                quiet_for_a_while(&mut st);
+                st.turn();
+                assert!(!dev.running());
+            }
+            if case == "closed" {
+                st.out.as_mut().unwrap().backdate_suspend(CLOSE_AFTER);
+                st.turn();
+                assert!(st.out.is_none());
+            }
+            let config = bass_cut(12.0);
+            st.handle(Command::Eq(config.clone()));
+            st.turn();
+            if case == "suspended" {
+                // No callbacks to take it: it waits here, not in the queue.
+                assert!(st.eq_dirty);
+                assert_eq!(queued(&st), 0);
+                assert!(st.next_wait().is_some_and(|w| w > Duration::from_secs(1)));
+            }
+            let from = st.out.as_ref().map(|o| o.shared.consumed.load(Ordering::Relaxed));
+            let (_, at) = position(&st).unwrap();
+            st.handle(Command::Play);
+            st.turn();
+            let mut pcm = Vec::new();
+            for _ in 0..10 {
+                dev.render(480, &mut pcm);
+                st.turn();
+            }
+            let spec = spec_of(&config, SPEAKERS, 48_000);
+            let want = match from {
+                // The same output goes on where it stopped, ramping up from silence.
+                Some(n) => {
+                    let x = decoded(A, 48_000, None);
+                    let x = &x[2 * n as usize..][..pcm.len()];
+                    through(spec, 48_000, x, start_ramp(48_000))
+                }
+                // A new one, opened playing.
+                None => {
+                    let x = decoded(A, 48_000, Some(at));
+                    through(spec, 48_000, &x[..pcm.len()], || 1.0)
+                }
+            };
+            assert!(pcm == want, "{case}");
+            assert!(!st.eq_dirty, "{case}");
+        }
+    }
+
+    #[test]
+    fn a_play_and_a_change_together_start_with_the_change() {
+        let (mut st, _rx, dev) = engine();
+        load(&mut st, A, 0, true);
+        st.turn();
+        st.handle(Command::Pause);
+        st.turn();
+        step(&mut st, &dev, Duration::from_millis(30), &mut Vec::new());
+        quiet_for_a_while(&mut st);
+        st.turn();
+        // Changed while suspended, then played: in the queue before the callbacks start.
+        st.handle(Command::Eq(bass_cut(6.0)));
+        st.handle(Command::Play);
+        assert_eq!(queued(&st), 1);
+        assert!(dev.running());
+    }
+
+    #[test]
+    fn many_changes_between_two_turns_become_one_chain() {
+        let (mut st, _rx, dev) = engine();
+        load(&mut st, A, 0, true);
+        st.turn();
+        step(&mut st, &dev, Duration::from_millis(20), &mut Vec::new());
+        for db in [1.0, 2.0, 3.0, 4.0, 5.0] {
+            st.handle(Command::Eq(bass_cut(db)));
+        }
+        st.handle(Command::EqCompare(true));
+        st.handle(Command::EqCompare(false));
+        assert_eq!(queued(&st), 0, "nothing is sent between two commands");
+        st.turn();
+        assert_eq!(queued(&st), 1);
+        step(&mut st, &dev, Duration::from_millis(40), &mut Vec::new());
+        assert_eq!(in_force(&dev), (spec_of(&bass_cut(5.0), SPEAKERS, 48_000), false));
+        st.turn();
+        assert_eq!(queued(&st), 0, "sent once");
+
+        // Compare sends the flat sound at the curve's loudness.
+        st.handle(Command::EqCompare(true));
+        st.turn();
+        step(&mut st, &dev, Duration::from_millis(40), &mut Vec::new());
+        let compare = EqState { config: bass_cut(5.0), compare: true }.spec(SPEAKERS, 48_000);
+        assert_ne!(compare, ChainSpec::FLAT);
+        assert_eq!(in_force(&dev), (compare, false));
+    }
+
+    #[test]
+    fn a_change_that_does_not_fit_the_queue_is_tried_again() {
+        let (mut st, _rx, dev) = engine();
+        load(&mut st, A, 0, true);
+        st.turn();
+        // A device that takes nothing for a while.
+        for db in 1..=8 {
+            st.handle(Command::Eq(bass_cut(db as f32)));
+            st.turn();
+        }
+        assert_eq!(queued(&st), 8);
+        assert!(!st.eq_dirty);
+        assert!(st.next_wait().is_some_and(|w| w > MIN_WAIT), "a full ring: a long sleep");
+        st.handle(Command::Eq(bass_cut(9.0)));
+        st.turn();
+        assert!(st.eq_dirty);
+        assert!(st.next_wait().is_some_and(|w| w <= MIN_WAIT), "it comes back soon");
+        step(&mut st, &dev, Duration::from_millis(10), &mut Vec::new());
+        assert!(!st.eq_dirty);
+        assert_eq!(queued(&st), 1);
+        for _ in 0..10 {
+            step(&mut st, &dev, Duration::from_millis(10), &mut Vec::new());
+        }
+        assert_eq!(in_force(&dev), (spec_of(&bass_cut(9.0), SPEAKERS, 48_000), false));
+    }
+
+    #[test]
+    fn an_output_is_reported_once_per_open() {
+        let (mut st, rx, dev) = engine();
+        load(&mut st, A, 0, false);
+        st.turn();
+        assert_eq!(outputs(&rx), []);
+        st.handle(Command::Play);
+        st.turn();
+        assert_eq!(outputs(&rx), [(SPEAKERS.to_string(), 48_000)]);
+        st.handle(Command::Pause);
+        st.turn();
+        st.handle(Command::Play);
+        st.handle(Command::Eq(bass_cut(3.0)));
+        st.turn();
+        flushing(&mut st, &dev, |st| load(st, B, 0, true));
+        assert_eq!(outputs(&rx), []);
+        assert_eq!(dev.opened(), 1);
+    }
+
+    #[test]
+    fn the_engine_handle_passes_the_equalizer_on() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let engine = Engine { tx: Mutex::new(Some(tx)), thread: Mutex::new(None) };
+        engine.set_eq(bass_cut(2.0));
+        engine.set_eq_compare(true);
+        engine.set_spectrum(Some(Box::new(|_| {})));
+        engine.set_spectrum(None);
+        assert!(matches!(rx.try_recv(), Ok(Command::Eq(c)) if c == bass_cut(2.0)));
+        assert!(matches!(rx.try_recv(), Ok(Command::EqCompare(true))));
+        assert!(matches!(rx.try_recv(), Ok(Command::Spectrum(Some(_)))));
+        assert!(matches!(rx.try_recv(), Ok(Command::Spectrum(None))));
+        assert_eq!(default_output(), None, "tests never ask a device");
+    }
+
+    // ---------- the equalizer over what the engine mixes ----------
+
+    /// Everything the device took of these commands, to the end, through the engine thread's
+    /// own schedule.
+    fn play_to_the_end(commands: Vec<Command>) -> (Vec<f32>, Receiver<EngineEvent>) {
+        let (mut st, rx, dev) = engine();
+        for c in commands {
+            st.handle(c);
+        }
+        st.turn();
+        let mut pcm = Vec::new();
+        let mut sim = Duration::ZERO;
+        let mut consumed = 0;
+        while st.playing {
+            let wait = st.next_wait().expect("never blocks while playing");
+            sim += wait;
+            step(&mut st, &dev, wait, &mut pcm);
+            consumed = st.out.as_ref().unwrap().shared.consumed.load(Ordering::Relaxed);
+            assert!(sim < Duration::from_secs(10), "never ended");
+        }
+        pcm.truncate(2 * consumed as usize);
+        (pcm, rx)
+    }
+
+    /// Plays the commands with and without the equalizer: with it, the device gets exactly the
+    /// flat stream run through one chain from end to end.
+    fn equalized_like_one_stream(name: &str, commands: impl Fn() -> Vec<Command>) -> Vec<f32> {
+        let config = bass_cut(9.0);
+        let (flat, _) = play_to_the_end(commands());
+        let mut with = vec![Command::Eq(config.clone())];
+        with.extend(commands());
+        let (got, _) = play_to_the_end(with);
+        assert_eq!(got.len(), flat.len(), "{name}");
+        // Undo the start ramp to get what the filters were fed.
+        let mut ramp = start_ramp(48_000);
+        let raw: Vec<f32> = flat
+            .chunks(2)
+            .flat_map(|f| {
+                let g = ramp();
+                [f[0] / g, f[1] / g]
+            })
+            .collect();
+        let want = through(spec_of(&config, SPEAKERS, 48_000), 48_000, &raw, start_ramp(48_000));
+        let worst = got.iter().zip(&want).fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+        assert!(worst < 1e-5, "{name}: off by {worst}");
+        assert!(got != flat, "{name}: the equalizer is heard");
+        flat
+    }
+
+    fn start_with(a: Source, b: Source) -> Vec<Command> {
+        vec![
+            Command::Load { src: a, start_ms: 0, play: true },
+            Command::SetNext(Some(b)),
+        ]
+    }
+
+    #[test]
+    fn the_equalizer_runs_over_gapless_and_crossfade_as_over_one_stream() {
+        let gapless = equalized_like_one_stream("gapless", || start_with(src(A, true), src(B, true)));
+        assert!((gapless.len() as u64 / 2).abs_diff(3 * RATE) <= FRAME, "{}", gapless.len() / 2);
+        let crossfaded = equalized_like_one_stream("crossfade", || {
+            let mut c = vec![Command::Crossfade(300)];
+            c.extend(start_with(src(A, true), src(B, true)));
+            c
+        });
+        assert!(crossfaded.len() < gapless.len() - RATE as usize / 2, "they overlapped");
+        let smart = equalized_like_one_stream("smart", || {
+            let mut c = vec![Command::Smart(true)];
+            c.extend(start_with(
+                analysed(A, grid(480.0, 0.0, 2000, 2000), true),
+                analysed(B, b_grid(), true),
+            ));
+            c
+        });
+        assert!(smart.len() < gapless.len() - RATE as usize / 2, "they overlapped");
+    }
+
+    #[test]
+    fn the_equalizer_runs_over_a_live_broadcast() {
+        let live = || {
+            let buffer = crate::LiveBuffer::new();
+            buffer.push_segment(&std::fs::read(fixture("live_sine.aac")).unwrap());
+            buffer.finish();
+            vec![Command::Load {
+                src: Source::live("live", buffer, 0.0),
+                start_ms: 0,
+                play: true,
+            }]
+        };
+        let flat = equalized_like_one_stream("live", live);
+        assert!(flat.len() as u64 > RATE, "{} samples", flat.len());
+    }
+
+    // ---------- the spectrum ----------
+
+    /// A sink that counts its messages.
+    fn counting() -> (SpectrumSink, Arc<AtomicUsize>) {
+        let n = Arc::new(AtomicUsize::new(0));
+        let m = n.clone();
+        let sink = move |_| {
+            m.fetch_add(1, Ordering::Relaxed);
+        };
+        (Box::new(sink), n)
+    }
+
+    fn tap_on(st: &State) -> bool {
+        st.out.as_ref().unwrap().shared.tap.load(Ordering::Relaxed)
+    }
+
+    #[test]
+    fn the_tap_is_on_only_while_someone_listens_and_something_plays() {
+        let (mut st, _rx, dev) = engine();
+        load(&mut st, A, 0, true);
+        st.turn();
+        assert!(!tap_on(&st) && st.spectrum.analyser.is_none());
+        st.handle(Command::Spectrum(Some(counting().0)));
+        st.turn();
+        assert!(tap_on(&st) && st.spectrum.analyser.is_some());
+
+        st.handle(Command::Pause);
+        st.turn();
+        assert!(!tap_on(&st) && st.spectrum.analyser.is_none() && st.spectrum.due.is_none());
+        quiet_for_a_while(&mut st);
+        st.turn();
+        assert!(!tap_on(&st));
+        assert!(st.next_wait().is_some_and(|w| w > Duration::from_secs(1)), "no wakeups for it");
+        st.handle(Command::Play);
+        st.turn();
+        assert!(tap_on(&st) && st.spectrum.analyser.is_some(), "it comes back by itself");
+
+        st.handle(Command::Spectrum(None));
+        st.turn();
+        assert!(!tap_on(&st) && st.spectrum.analyser.is_none());
+        st.handle(Command::Spectrum(Some(counting().0)));
+        st.turn();
+        assert!(tap_on(&st));
+        flushing(&mut st, &dev, |st| st.handle(Command::Stop));
+        assert!(!tap_on(&st) && st.spectrum.analyser.is_none());
+
+        // Closed: no output, no analyser.
+        step(&mut st, &dev, Duration::from_millis(30), &mut Vec::new());
+        quiet_for_a_while(&mut st);
+        st.turn();
+        st.out.as_mut().unwrap().backdate_suspend(CLOSE_AFTER);
+        st.turn();
+        assert!(st.out.is_none() && st.spectrum.analyser.is_none());
+        assert_eq!(st.next_wait(), None);
+    }
+
+    #[test]
+    fn the_tap_is_drained_every_turn_and_old_sound_is_thrown_away() {
+        let (mut st, _rx, dev) = engine();
+        load(&mut st, A, 0, true);
+        st.handle(Command::Spectrum(Some(counting().0)));
+        st.turn();
+        let filled = |st: &State| st.out.as_ref().unwrap().tap.slots();
+        dev.render(4_800, &mut Vec::new());
+        assert_eq!(filled(&st), 4_800);
+        st.turn();
+        assert_eq!(filled(&st), 0);
+        // Unsubscribed with sound left in the tap: the next listener does not get it.
+        dev.render(4_800, &mut Vec::new());
+        st.handle(Command::Spectrum(None));
+        st.turn();
+        assert_eq!(filled(&st), 4_800);
+        st.handle(Command::Spectrum(Some(counting().0)));
+        st.turn();
+        assert_eq!(filled(&st), 0);
+    }
+
+    #[test]
+    fn another_output_starts_the_spectrum_anew() {
+        let (mut st, _rx, dev) = engine();
+        load(&mut st, A, 0, true);
+        st.handle(Command::Spectrum(Some(counting().0)));
+        st.turn();
+        // Stands for what the old analyser has gathered: its pacing.
+        let old = Instant::now() + Duration::from_secs(60);
+        st.spectrum.due = Some(old);
+        *dev.next.lock().unwrap() = (SPEAKERS.into(), 96_000);
+        st.out.as_ref().unwrap().shared.failed.store(true, Ordering::Release);
+        st.turn();
+        assert_eq!(dev.opened(), 2);
+        assert!(tap_on(&st) && st.spectrum.analyser.is_some());
+        assert!(st.spectrum.due.is_some_and(|due| due < old), "a new analyser for the new rate");
+    }
+
+    #[test]
+    fn the_spectrum_is_due_at_most_ten_times_a_second() {
+        let (mut st, _rx, dev) = engine();
+        load(&mut st, A, 0, true);
+        primed(&mut st);
+        let without = st.next_wait().unwrap();
+        let (sink, sent) = counting();
+        st.handle(Command::Spectrum(Some(sink)));
+        st.turn();
+        let wait = st.next_wait().unwrap();
+        assert!(wait >= MIN_WAIT && wait <= without.min(SPECTRUM_EVERY), "{wait:?}");
+        // A turn that is nearly due wakes for it, not after it.
+        st.spectrum.due = Some(Instant::now() + Duration::from_millis(30));
+        assert!(st.next_wait().is_some_and(|w| w <= Duration::from_millis(30)));
+
+        // Ten seconds of turns every 10 ms.
+        st.spectrum.rest();
+        let t0 = Instant::now();
+        let (mut dues, mut last) = (0, None);
+        for i in 0..1_000u64 {
+            dev.render(480, &mut Vec::new());
+            let out = st.out.as_mut();
+            st.spectrum.turn(out, true, t0 + Duration::from_millis(10 * i));
+            if st.spectrum.due != last {
+                if let (Some(was), Some(is)) = (last, st.spectrum.due) {
+                    assert!(is - was >= SPECTRUM_EVERY, "{:?}", is - was);
+                }
+                last = st.spectrum.due;
+                dues += 1;
+            }
+        }
+        assert!((90..=100).contains(&dues), "{dues}");
+        assert!(sent.load(Ordering::Relaxed) <= 100);
+    }
+
+    #[test]
+    fn the_spectrum_reaches_the_sink_while_playing() {
+        let (mut st, _rx, dev) = engine();
+        load(&mut st, A, 0, true);
+        st.turn();
+        let (sink, sent) = counting();
+        st.handle(Command::Spectrum(Some(sink)));
+        let t0 = Instant::now();
+        // A second of turns every 10 ms; the ring is refilled, the device plays it.
+        for i in 0..100u64 {
+            while st.pump() {}
+            dev.render(480, &mut Vec::new());
+            let out = st.out.as_mut();
+            st.spectrum.turn(out, true, t0 + Duration::from_millis(10 * i));
+        }
+        let n = sent.load(Ordering::Relaxed);
+        assert!((7..=10).contains(&n), "{n} messages in a second");
     }
 }

@@ -22,7 +22,6 @@
     class?: string;
   } = $props();
 
-  let button = $state<HTMLButtonElement>();
   const sleep = $derived(player.sleep);
 
   let now = $state(Date.now());
@@ -34,11 +33,7 @@
   });
   const left = $derived(sleep ? formatCountdown(player.sleepRemaining(now) ?? 0) : "");
 
-  function openMenu() {
-    if (!button) return;
-    const r = button.getBoundingClientRect();
-    openSleepMenu(r.left, r.bottom + 4);
-  }
+  const openMenu = () => openSleepMenu();
 
   // «Z»: only the button the user can see reacts.
   let seen = layout.sleepMenu;
@@ -51,7 +46,6 @@
 </script>
 
 <button
-  bind:this={button}
   type="button"
   aria-label={t.sleep.title}
   aria-haspopup="menu"
