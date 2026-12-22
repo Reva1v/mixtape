@@ -50,3 +50,5 @@ parallel island build; they pass alone and on a rerun.
 and release; the anonymous fallback then stops kicking in by itself.
 
 Live check: PC Mixtape 0.4.4+ plays with the account (owner, 2026-11-24); island fixed from 1.22.2.
+
+**Pin bumped 2026-12-22:** yt-dlp 2026.12.12 (first stable releases after the #18123 fix); ships with the live streams release.

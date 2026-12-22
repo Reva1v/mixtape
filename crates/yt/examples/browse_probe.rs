@@ -18,6 +18,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     for s in &page.shelves {
         let kinds: Vec<&str> = s.items.iter().map(|i| match i {
             HomeItem::Track(_) => "track",
+            HomeItem::Live(_) => "live",
             HomeItem::Album(_) => "album",
             HomeItem::Playlist(_) => "playlist",
             HomeItem::Artist(_) => "artist",

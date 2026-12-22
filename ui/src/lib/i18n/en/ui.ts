@@ -162,5 +162,6 @@ export const ui = {
     mixOffline: "Can't reach YouTube Music. The mix won't continue",
     continueLocal: "Continue from library",
     mixFailed: "Couldn't start the mix",
+    liveEnded: "The broadcast has ended",
   },
 };

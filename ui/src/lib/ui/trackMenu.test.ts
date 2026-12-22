@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Track } from "$lib/ipc/bindings/Track";
 import { invoke } from "$lib/ipc";
 import { t } from "$lib/i18n";
+import { player } from "$lib/stores/player.svelte";
 import { audioVersions } from "$lib/stores/audioVersions.svelte";
 import { toasts, type MenuItem } from "$lib/stores/overlay.svelte";
 import { unplayable } from "$lib/stores/unplayable.svelte";
@@ -318,5 +319,32 @@ describe("the menu of a selection", () => {
     const menu = selectionMenu(["a", "b"]);
     expect(item(menu, t.selection.mix)!.disabled).toBe(true);
     expect(item(menu, t.selection.play)!.disabled).toBeFalsy();
+  });
+});
+
+describe("a live broadcast's menu", () => {
+  const labels = (menu: MenuItem[]) => menu.map((i) => (i === "separator" ? "-" : i.label));
+  afterEach(() => Object.assign(player.state, { live: false, trackId: undefined }));
+
+  it("has no «Download» and no separator left hanging; the rest is unchanged", () => {
+    const live = labels(trackMenu(track(), { live: true }));
+    const file = labels(trackMenu(track()));
+    expect(file.slice(-2)).toEqual(["-", t.track.download]);
+    expect(live).toEqual(file.slice(0, -2));
+  });
+
+  it("is told by the player for the playing track, whatever opened the menu", () => {
+    Object.assign(player.state, { live: true, trackId: track().id });
+    expect(item(trackMenu(track()), t.track.download)).toBeUndefined();
+    expect(item(trackMenu(track({ id: "bbbbbbbbbbb" })), t.track.download)).toBeDefined();
+  });
+
+  it("offers «Download» again when the playing track turned out to be a normal video", () => {
+    Object.assign(player.state, { live: false, trackId: track().id });
+    expect(item(trackMenu(track(), { live: true }), t.track.download)).toBeDefined();
+  });
+
+  it("keeps «Remove» for a track that has a file", () => {
+    expect(item(trackMenu(track({ state: "downloaded" }), { live: true }), t.track.remove)).toBeDefined();
   });
 });

@@ -58,6 +58,11 @@ pub trait StreamProvider: Send + Sync {
     /// Starts streaming `id` and calls `done` once its source can be opened. Asking twice
     /// for the same track shares one download. A track other than the current one may wait
     /// until the current track's download has ended.
+    ///
+    /// A provider may refuse (an ordinary error) to open a live broadcast that is not the
+    /// current track: a successor is never a live stream. The player ignores the errors of a
+    /// successor, drops a live source handed to it as one, and opens the broadcast again once
+    /// it is current.
     fn open(&self, id: &TrackId, done: Opened);
     /// The remote tracks after the current one, nearest first (at most [`RESOLVE_AHEAD`]):
     /// resolve their URLs, cache the first [`CACHE_AHEAD`] after the current track's

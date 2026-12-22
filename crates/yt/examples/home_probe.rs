@@ -318,6 +318,7 @@ fn kind(item: &HomeItem) -> &'static str {
     match item {
         HomeItem::Track(t) if t.kind == mixtape_yt::api::VideoKind::Audio => "track",
         HomeItem::Track(_) => "video",
+        HomeItem::Live(_) => "live",
         HomeItem::Album(_) => "album",
         HomeItem::Playlist(_) => "playlist",
         HomeItem::Artist(_) => "artist",
@@ -435,6 +436,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         for i in s.items.iter().take(2) {
             match i {
                 HomeItem::Track(t) => println!("    track {} {} {:?}", t.id, t.title, t.kind),
+                HomeItem::Live(t) => println!("    live {} {}", t.id, t.title),
                 HomeItem::Album(a) => println!("    album {} {}", a.id, a.title),
                 HomeItem::Playlist(p) => println!("    playlist {} {}", p.id, p.title),
                 HomeItem::Artist(a) => println!("    artist {} {}", a.id, a.name),

@@ -799,7 +799,8 @@ fn web_carousel(c: &mut Collector, carousel: &Value) {
             .iter()
             .any(|t| t.as_str() == Some("MUSIC_EXPLICIT_BADGE"));
         match home::item(entry) {
-            Some(HomeItem::Track(track)) => tracks.push(RelatedTrack {
+            // A broadcast is listed like a track; opening it finds out that it is live.
+            Some(HomeItem::Track(track) | HomeItem::Live(track)) => tracks.push(RelatedTrack {
                 track,
                 subtitle,
                 badge: None,

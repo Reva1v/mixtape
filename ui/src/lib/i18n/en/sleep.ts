@@ -9,6 +9,7 @@ export const sleep = {
     minutes: (n: number) => `${n} min`,
     custom: "Custom…",
     endOfTrack: "Until end of track",
+    liveNoEnd: "A live broadcast has no end",
     endOfTrackShort: "End of track",
     off: "Turn off timer",
     customTitle: "Sleep timer",

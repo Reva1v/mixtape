@@ -188,6 +188,7 @@ impl FakePlayer {
             active: true,
             remaining: 0,
             last: queue.last().cloned(),
+            last_live: false,
         }
     }
 
@@ -826,4 +827,39 @@ fn a_failure_for_a_replaced_queue_changes_nothing() {
     lab.autoplay(&Fake::default().plan(3, Plan::Net), true, HOUR, req);
     assert_eq!(lab.player.autoplay_phase(), Phase::Idle, "the new queue is not marked failed");
     assert!(lab.player.autoplay_retry().is_none());
+}
+
+#[test]
+fn a_marked_live_track_is_not_queued_for_download_and_others_are() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(&dir.path().join("t.db")).unwrap();
+    let (radio, song) = (yt(1), yt(2));
+    let (marked, plain) = (radio.clone(), song.clone());
+    db.write(move |t| {
+        for id in [&marked, &plain] {
+            repo::upsert_track(
+                t,
+                &TrackMeta {
+                    id: id.clone(),
+                    title: "Song".into(),
+                    artists: Vec::new(),
+                    album: None,
+                    track_no: None,
+                    duration_ms: 0,
+                    cover_key: None,
+                },
+            )?;
+        }
+        live::set_live(t, &marked, true, 1)
+    })
+    .unwrap();
+    let jobs_queued = || db.read(jobs::summary).unwrap().queued;
+
+    let err = queue_download(&db, dir.path(), radio.clone()).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Invalid);
+    assert_eq!(err.message, mixtape_sync::downloader::live_refusal());
+    assert_eq!(jobs_queued(), 0, "nothing was queued");
+
+    assert!(!queue_download(&db, dir.path(), song).unwrap(), "queued, nothing moved in");
+    assert_eq!(jobs_queued(), 1);
 }

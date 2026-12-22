@@ -5,7 +5,7 @@ use crate::state::Session;
 use mixtape_core::Track;
 use mixtape_player::{PlaybackState, Status};
 use mixtape_win::{MediaCommand, Smtc, ThumbBar};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
@@ -22,6 +22,17 @@ pub struct Media {
     /// 0 = unknown, 1 = paused, 2 = playing.
     playing: AtomicU8,
     last_timeline: Mutex<Option<Instant>>,
+    /// The empty timeline of a broadcast was sent.
+    live_sent: AtomicBool,
+}
+
+/// What the system overlay should be told about the position now, if anything. A broadcast has
+/// no length and no place in it: one empty timeline clears the previous track's.
+fn timeline(s: &PlaybackState, due: bool, live_sent: bool) -> Option<(u64, u64)> {
+    if s.live {
+        return (!live_sent).then_some((0, 0));
+    }
+    (due && s.duration_ms > 0).then_some((s.position_ms, s.duration_ms))
 }
 
 pub fn dispatch(app: &AppHandle, cmd: MediaCommand) {
@@ -81,9 +92,11 @@ impl Media {
         }
         let mut last = self.last_timeline.lock().expect("timeline lock poisoned");
         let due = last.is_none_or(|t| t.elapsed() >= TIMELINE_EVERY);
-        if (changed || due) && s.duration_ms > 0 {
+        let next = timeline(s, changed || due, self.live_sent.load(Ordering::Relaxed));
+        self.live_sent.store(s.live, Ordering::Relaxed);
+        if let Some((position_ms, duration_ms)) = next {
             if let Some(smtc) = self.smtc.get() {
-                let _ = smtc.set_timeline(s.position_ms, s.duration_ms);
+                let _ = smtc.set_timeline(position_ms, duration_ms);
             }
             *last = Some(Instant::now());
         }
@@ -92,6 +105,7 @@ impl Media {
     /// Forces a timeline refresh after seeks.
     pub fn timeline_dirty(&self) {
         *self.last_timeline.lock().expect("timeline lock poisoned") = None;
+        self.live_sent.store(false, Ordering::Relaxed);
     }
 
     /// Whether SMTC is hooked up ([`Media::install`] ran with a window).
@@ -120,5 +134,41 @@ impl Media {
         let album = track.album.as_ref().map(|a| a.title.as_str()).unwrap_or("");
         let _ = smtc.set_metadata(&track.title, &track.artist_names(), album, cover.as_deref());
         self.timeline_dirty();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(live: bool, position_ms: u64, duration_ms: u64) -> PlaybackState {
+        PlaybackState { live, position_ms, duration_ms, ..Default::default() }
+    }
+
+    #[test]
+    fn a_broadcast_clears_the_timeline_once() {
+        assert_eq!(timeline(&state(true, 5_000, 0), false, false), Some((0, 0)), "even when not due");
+        assert_eq!(timeline(&state(true, 9_000, 0), true, true), None, "and never again");
+    }
+
+    #[test]
+    fn an_ordinary_track_is_reported_when_due() {
+        assert_eq!(timeline(&state(false, 5_000, 200_000), true, false), Some((5_000, 200_000)));
+        assert_eq!(timeline(&state(false, 5_000, 200_000), true, true), Some((5_000, 200_000)));
+        assert_eq!(timeline(&state(false, 5_000, 200_000), false, false), None);
+        assert_eq!(timeline(&state(false, 0, 0), true, false), None, "still loading");
+    }
+
+    #[test]
+    fn every_new_broadcast_clears_it_again() {
+        let m = Media::default();
+        m.on_state(&state(true, 0, 0));
+        assert!(m.live_sent.load(Ordering::Relaxed));
+        m.on_state(&state(false, 0, 200_000));
+        assert!(!m.live_sent.load(Ordering::Relaxed));
+        // The window hooked up or cleared in between: sent again.
+        m.on_state(&state(true, 0, 0));
+        m.timeline_dirty();
+        assert!(!m.live_sent.load(Ordering::Relaxed));
     }
 }

@@ -5,10 +5,10 @@
 use crate::audio_source::InlineCheck;
 use crate::disk;
 use crate::fetch::{self, Cancel, FetchError};
-use mixtape_core::{TrackId, Unplayable, trf};
+use mixtape_core::{TrackId, Unplayable, tr, trf};
 use mixtape_library::cache_lru::Promote;
 use mixtape_library::repo::{self, FileLocation, MediaFile};
-use mixtape_library::{Db, audio_source, jobs, removal, unplayable};
+use mixtape_library::{Db, audio_source, jobs, live, removal, unplayable};
 use mixtape_yt::YtError;
 use mixtape_yt::limits::{Outcome, Pacer};
 use mixtape_yt::resolver::{BATCH_SIZE, Resolve, ResolvedStream};
@@ -449,6 +449,11 @@ async fn download(inner: &Arc<Inner>, job: i64, id: TrackId) -> Outcome {
         }
     };
 
+    mark_live(inner, &id, stream.is_live()).await;
+    if stream.is_live() {
+        return refused_live(inner, job).await;
+    }
+
     // The file is named after the video it comes from (the audio version of a clip, or the track).
     let rel = library_name(&id, &source, stream.container.as_str());
     let path = inner.root.join(&rel);
@@ -466,6 +471,12 @@ async fn download(inner: &Arc<Inner>, job: i64, id: TrackId) -> Outcome {
                 refreshed = true;
                 inner.resolver.invalidate(&id);
                 match inner.resolver.resolve_one(&id).await {
+                    // Gone on air in the meantime: what is on disk so far will never be finished.
+                    Ok(s) if s.is_live() => {
+                        mark_live(inner, &id, true).await;
+                        let _ = std::fs::remove_file(&part);
+                        return refused_live(inner, job).await;
+                    }
                     Ok(s) => stream = s,
                     Err(YtError::Unplayable(u)) => return refused(inner, job, &id, u).await,
                     Err(e) => {
@@ -563,6 +574,28 @@ async fn refused(inner: &Arc<Inner>, job: i64, id: &TrackId, u: Unplayable) -> O
     let label = u.kind.label();
     let _ = inner.db_write(move |t| jobs::mark_failed(t, job, label)).await;
     Outcome::Ok
+}
+
+/// Why a broadcast is not downloaded: it has no end.
+pub fn live_refusal() -> &'static str {
+    tr(
+        "Live broadcasts can't be downloaded",
+        "Прямі ефіри не можна завантажити",
+        "Прямые эфиры нельзя скачать",
+    )
+}
+
+/// Records what the resolver answered for the track: a broadcast or a file.
+async fn mark_live(inner: &Arc<Inner>, id: &TrackId, on: bool) {
+    let id = id.clone();
+    let _ = inner.db_write(move |t| live::set_live(t, &id, on, repo::now_ms())).await;
+}
+
+/// A broadcast has no end to download: the job fails with the reason (the track is not marked
+/// unplayable, it plays).
+async fn refused_live(inner: &Arc<Inner>, job: i64) -> Outcome {
+    let _ = inner.db_write(move |t| jobs::mark_failed(t, job, live_refusal())).await;
+    Outcome::OtherError
 }
 
 /// How the commit of a finished download ended.

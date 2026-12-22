@@ -9,7 +9,7 @@
 use crate::commands::{CmdResult, blocking};
 use crate::state::Session as AppState;
 use mixtape_core::{AppError, ErrorKind, Track, tr, trf};
-use mixtape_library::{likes, scrobbles};
+use mixtape_library::{Db, likes, live, scrobbles};
 use mixtape_player::{PlayerEvent, Status};
 use mixtape_sync::lastfm::{LastFm, LastFmError, PlayAction, PlayMeta, PlayTracker, Session};
 use serde::Serialize;
@@ -134,6 +134,46 @@ fn meta(t: &Track) -> Option<PlayMeta> {
     })
 }
 
+/// [`meta`] for a track Last.fm may hear about: a live broadcast is not one track, so it gets no
+/// «now playing» and nothing of it is scrobbled.
+fn play_meta(db: &Db, t: &Track) -> Option<PlayMeta> {
+    if db.read(|c| live::is_live(c, &t.id)).unwrap_or(false) {
+        return None;
+    }
+    meta(t)
+}
+
+/// What a player event asks of Last.fm.
+fn follow(tracker: &mut PlayTracker, db: &Db, ev: &PlayerEvent, now: u64) -> Vec<PlayAction> {
+    match ev {
+        PlayerEvent::TrackChanged { track, .. } => {
+            tracker.track_changed(track.id.as_str(), play_meta(db, track), now)
+        }
+        PlayerEvent::State(p) => {
+            let mut out = Vec::new();
+            // Restored at start before this was installed: read the track from the library.
+            // Never from the player: this runs inside its event callback, under its lock.
+            if !tracker.has_play()
+                && let Some(id) = p.track_id.as_ref()
+                && let Some(t) = db.read(|c| mixtape_library::repo::track(c, id)).ok().flatten()
+            {
+                out.extend(tracker.track_changed(t.id.as_str(), play_meta(db, &t), now));
+            }
+            let id = p.track_id.as_ref().map(|t| t.as_str());
+            // Found out to be a broadcast only when it opened (not marked yet): its play goes,
+            // unscrobbled. Nothing is left to drop after that.
+            if p.live
+                && let Some(id) = id
+            {
+                tracker.drop_play(id);
+            }
+            out.extend(tracker.state(id, p.status == Status::Playing, p.duration_ms, now));
+            out
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// Follows the player. Called on the player's event thread; network and disk work goes
 /// to the runtime.
 pub fn on_player_event(st: &Arc<AppState>, ev: &PlayerEvent) {
@@ -144,30 +184,7 @@ pub fn on_player_event(st: &Arc<AppState>, ev: &PlayerEvent) {
     if s.session.lock().expect("lastfm session poisoned").is_none() {
         return;
     }
-    let now = now_ms();
-    let actions = match ev {
-        PlayerEvent::TrackChanged { track, .. } => s
-            .tracker
-            .lock()
-            .expect("tracker poisoned")
-            .track_changed(track.id.as_str(), meta(track), now),
-        PlayerEvent::State(p) => {
-            let mut tracker = s.tracker.lock().expect("tracker poisoned");
-            let mut out = Vec::new();
-            // Restored at start before this was installed: read the track from the library.
-            // Never from the player: this runs inside its event callback, under its lock.
-            if !tracker.has_play()
-                && let Some(id) = p.track_id.as_ref()
-                && let Some(t) = st.db.read(|c| mixtape_library::repo::track(c, id)).ok().flatten()
-            {
-                out.extend(tracker.track_changed(t.id.as_str(), meta(&t), now));
-            }
-            let id = p.track_id.as_ref().map(|t| t.as_str());
-            out.extend(tracker.state(id, p.status == Status::Playing, p.duration_ms, now));
-            out
-        }
-        _ => return,
-    };
+    let actions = follow(&mut s.tracker.lock().expect("tracker poisoned"), &st.db, ev, now_ms());
     for a in actions {
         run(st, a);
     }
@@ -454,4 +471,136 @@ pub async fn lastfm_disconnect(state: State<'_, Arc<AppState>>) -> CmdResult<Int
         Ok(status(&st))
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mixtape_core::{ArtistRef, TrackId, TrackState};
+    use mixtape_player::PlaybackState;
+
+    fn track(id: &str) -> Track {
+        Track {
+            id: TrackId::from(id),
+            title: "Take On Me".into(),
+            artists: vec![ArtistRef {
+                id: None,
+                name: "a-ha".into(),
+            }],
+            album: None,
+            track_no: None,
+            duration_ms: 200_000,
+            cover_key: None,
+            state: TrackState::Remote,
+            liked: false,
+            yt_plays: None,
+            my_plays: 0,
+            unplayable: None,
+        }
+    }
+
+    fn library(on_air: &'static str, plain: &'static str) -> (tempfile::TempDir, Db) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        db.write(move |t| {
+            for id in [on_air, plain] {
+                let row = track(id);
+                mixtape_library::repo::upsert_track(
+                    t,
+                    &mixtape_library::repo::TrackMeta {
+                        id: row.id,
+                        title: row.title,
+                        artists: row.artists,
+                        album: None,
+                        track_no: None,
+                        duration_ms: row.duration_ms,
+                        cover_key: None,
+                    },
+                )?;
+            }
+            live::set_live(t, &TrackId::from(on_air), true, 1)
+        })
+        .unwrap();
+        (dir, db)
+    }
+
+    fn playing(id: &str) -> PlayerEvent {
+        PlayerEvent::State(PlaybackState {
+            track_id: Some(TrackId::from(id)),
+            status: Status::Playing,
+            ..Default::default()
+        })
+    }
+
+    /// Plays on for five minutes, a state every five seconds.
+    fn listen(tracker: &mut PlayTracker, db: &Db, id: &str) -> Vec<PlayAction> {
+        (0..=60)
+            .flat_map(|i| follow(tracker, db, &playing(id), 1_000_000 + i * 5_000))
+            .collect()
+    }
+
+    fn changed(id: &str) -> PlayerEvent {
+        PlayerEvent::TrackChanged {
+            track: track(id),
+            palette: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_marked_live_track_gets_no_now_playing_and_is_never_scrobbled() {
+        let (_dir, db) = library("radio000001", "song0000001");
+        let mut tracker = PlayTracker::default();
+        assert!(follow(&mut tracker, &db, &changed("radio000001"), 1_000_000).is_empty());
+        assert_eq!(listen(&mut tracker, &db, "radio000001"), []);
+
+        // The same listening to an ordinary track is both announced and counted.
+        let mut tracker = PlayTracker::default();
+        follow(&mut tracker, &db, &changed("song0000001"), 1_000_000);
+        let got = listen(&mut tracker, &db, "song0000001");
+        assert!(matches!(
+            got.as_slice(),
+            [PlayAction::NowPlaying(_), PlayAction::Scrobble(_)]
+        ));
+    }
+
+    #[test]
+    fn a_track_that_turns_out_live_loses_its_play_and_only_its_own() {
+        let on_air = |id: &str| {
+            PlayerEvent::State(PlaybackState {
+                track_id: Some(TrackId::from(id)),
+                status: Status::Playing,
+                live: true,
+                ..Default::default()
+            })
+        };
+        // Not marked in the library: announced once, then never scrobbled.
+        let (_dir, db) = library("radio000001", "song0000001");
+        let mut tracker = PlayTracker::default();
+        follow(&mut tracker, &db, &changed("song0000001"), 1_000_000);
+        let got: Vec<_> = (0..=60)
+            .flat_map(|i| follow(&mut tracker, &db, &on_air("song0000001"), 1_000_000 + i * 5_000))
+            .collect();
+        assert_eq!(got, []);
+        // The next, ordinary track counts again.
+        follow(&mut tracker, &db, &changed("song0000001"), 2_000_000);
+        let got: Vec<_> = (0..=60)
+            .flat_map(|i| follow(&mut tracker, &db, &playing("song0000001"), 2_000_000 + i * 5_000))
+            .collect();
+        assert!(matches!(got.last(), Some(PlayAction::Scrobble(_))), "{got:?}");
+        // A live sample of another track, seen before the switch is announced, costs the song
+        // nothing.
+        let mut tracker = PlayTracker::default();
+        follow(&mut tracker, &db, &changed("song0000001"), 1_000_000);
+        follow(&mut tracker, &db, &on_air("radio000001"), 1_000_000);
+        let got = listen(&mut tracker, &db, "song0000001");
+        assert!(matches!(got.last(), Some(PlayAction::Scrobble(_))), "{got:?}");
+    }
+
+    #[test]
+    fn a_live_track_restored_at_start_is_not_announced_either() {
+        let (_dir, db) = library("radio000001", "song0000001");
+        assert_eq!(listen(&mut PlayTracker::default(), &db, "radio000001"), []);
+        let got = listen(&mut PlayTracker::default(), &db, "song0000001");
+        assert!(matches!(got.first(), Some(PlayAction::NowPlaying(_))));
+    }
 }

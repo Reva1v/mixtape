@@ -40,6 +40,7 @@ export const base = {
     fullscreen: "Full-screen player",
     position: "Playback position",
     nothing: "Nothing is playing",
+    live: "LIVE",
   },
   queue: {
     title: "Queue",

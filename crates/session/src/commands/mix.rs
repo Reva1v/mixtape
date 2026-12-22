@@ -8,11 +8,12 @@ use crate::state::Session;
 use mixtape_core::{AppError, ErrorKind, TrackId, TrackState, tr};
 use mixtape_library::views::ViewKind;
 use mixtape_library::cache_lru::Promote;
-use mixtape_library::{cache_lru, jobs, likes, repo};
+use mixtape_library::{Db, cache_lru, jobs, likes, live, repo};
 use mixtape_player::{AUTOPLAY_TIMEOUT, AutoplayRequest, MixPage, MorePage, MoreRequest, Player};
 use mixtape_sync::radio_mix::{self, Attempt, BlendError, BlendErrorKind, MixStartReport, RadioSource, SeedsOnlyReason, SourceOf};
 use mixtape_yt::YtError;
 use mixtape_yt::radio::RadioChip;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -577,20 +578,7 @@ pub async fn track_download(state: St<'_>, id: TrackId) -> CmdResult<()> {
     let st = state.inner().clone();
     let st2 = st.clone();
     let moved_id = id.clone();
-    let promoted = blocking(move || {
-        let root = st2.paths.root.clone();
-        Ok(st2.db.write(move |t| {
-            if cache_lru::promote_for(t, &root, &id, Promote::Manual)? {
-                return Ok(true);
-            }
-            let state = repo::track(t, &id)?.map(|t| t.state);
-            if !matches!(state, Some(TrackState::Downloaded)) {
-                jobs::enqueue(t, &id, "manual")?;
-            }
-            Ok(false)
-        })?)
-    })
-    .await?;
+    let promoted = blocking(move || queue_download(&st2.db, &st2.paths.root, id)).await?;
     if promoted {
         if let Some(p) = st.running_player() {
             p.media_moved(&moved_id);
@@ -603,6 +591,25 @@ pub async fn track_download(state: St<'_>, id: TrackId) -> CmdResult<()> {
         st.downloads.wake();
     }
     Ok(())
+}
+
+/// What «Скачать» does in the library: `true` when a cached copy moved in, `false` when a job
+/// was queued (or there is nothing to do). A broadcast has no end, so it is refused.
+fn queue_download(db: &Db, root: &Path, id: TrackId) -> CmdResult<bool> {
+    if db.read(|c| live::is_live(c, &id))? {
+        return Err(AppError::new(ErrorKind::Invalid, mixtape_sync::downloader::live_refusal()));
+    }
+    let root = root.to_path_buf();
+    Ok(db.write(move |t| {
+        if cache_lru::promote_for(t, &root, &id, Promote::Manual)? {
+            return Ok(true);
+        }
+        let state = repo::track(t, &id)?.map(|t| t.state);
+        if !matches!(state, Some(TrackState::Downloaded)) {
+            jobs::enqueue(t, &id, "manual")?;
+        }
+        Ok(false)
+    })?)
 }
 
 /// Autosave (T076): a cached track played in full often enough moves into the library.

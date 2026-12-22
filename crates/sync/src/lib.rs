@@ -10,8 +10,10 @@ pub mod disk;
 pub mod downloader;
 pub mod external;
 pub mod fetch;
+pub mod hls;
 pub mod lastfm;
 pub mod likes;
+pub mod live;
 pub mod lyrics;
 pub mod mixtape_link;
 pub mod peer;
@@ -20,6 +22,7 @@ pub mod search;
 pub mod sources;
 pub mod spotify;
 pub mod stream;
+pub mod ts;
 pub mod url_import;
 
 pub use reqwest;

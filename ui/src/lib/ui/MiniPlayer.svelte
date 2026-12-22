@@ -4,6 +4,7 @@
   // everything else in one capsule on the right. `compact` (Droplet Island) is the narrow variant.
   import type { Component } from "svelte";
   import { followProgress, formatTime, player } from "$lib/stores/player.svelte";
+  import LiveBadge from "./LiveBadge.svelte";
   import { layout } from "$lib/stores/layout.svelte";
   import { visible } from "$lib/stores/visible.svelte";
   import { router } from "$lib/stores/router.svelte";
@@ -59,8 +60,10 @@
   // and dragging scrubs: the fill and a time bubble follow the pointer, and nothing
   // happens to playback until the release, so holding at the end never ends the track.
   let bar = $state<HTMLElement>();
+  /** A live broadcast: the bar is no timeline, so no fill, no scrubbing, not a slider. */
+  const live = $derived(!!player.state.live);
   function scrubTo(e: PointerEvent) {
-    if (!bar || !player.state.durationMs) return;
+    if (!bar || live || !player.state.durationMs) return;
     const r = bar.getBoundingClientRect();
     const f = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
     pct = f * 100;
@@ -121,14 +124,14 @@
   data-bar
   bind:this={bar}
   bind:clientWidth={barWidth}
-  role="slider"
+  role={live ? "group" : "slider"}
   tabindex="-1"
-  aria-label={t.miniPlayer.position}
-  aria-valuemin={0}
-  aria-valuemax={Math.round(player.state.durationMs / 1000)}
-  aria-valuenow={Math.round(player.state.positionMs / 1000)}
+  aria-label={live ? undefined : t.miniPlayer.position}
+  aria-valuemin={live ? undefined : 0}
+  aria-valuemax={live ? undefined : Math.round(player.state.durationMs / 1000)}
+  aria-valuenow={live ? undefined : Math.round(player.state.positionMs / 1000)}
   data-compact={compact || undefined}
-  class="@container relative h-(--player-h) shrink-0 cursor-pointer items-center overflow-hidden rounded-xl bg-panel pr-2.5 select-none
+  class="@container relative h-(--player-h) shrink-0 {live ? '' : 'cursor-pointer'} items-center overflow-hidden rounded-xl bg-panel pr-2.5 select-none
     {compact ? 'compact-grid grid rounded-b-[22px] pl-2.5' : 'flex'}
     {scrub ? 'cursor-grabbing' : ''}"
   onpointerdown={(e) => {
@@ -175,7 +178,7 @@
     if (track) menu.show(trackMenu(track), e.clientX, e.clientY);
   }}
 >
-  {#if track}
+  {#if track && !live}
     <!-- Full width, slid left by what is still to play: moving it needs no layout. -->
     <div
       class="glow-fill pointer-events-none absolute inset-0"
@@ -183,7 +186,7 @@
       style:background="color-mix(in srgb, var(--glow-fill) 70%, rgb(255 255 255 / 0.08))"
     ></div>
   {/if}
-  {#if scrub}
+  {#if scrub && !live}
     <!-- Where the scrub lands: a hairline and the time. -->
     <div class="pointer-events-none absolute inset-y-0 z-10 w-px bg-white/70" style:left="{scrub.x}px"></div>
     <div
@@ -214,9 +217,16 @@
         >
           {track.title}
         </button>
-        <div class="mt-0.5 truncate text-[13px] text-ink-3">
-          <ArtistLinks artists={track.artists} />
-        </div>
+        {#if live}
+          <div class="mt-0.5 flex items-center gap-2 text-[13px] text-ink-3">
+            <LiveBadge paused={layout.fullscreen} />
+            <span class="min-w-0 truncate"><ArtistLinks artists={track.artists} /></span>
+          </div>
+        {:else}
+          <div class="mt-0.5 truncate text-[13px] text-ink-3">
+            <ArtistLinks artists={track.artists} />
+          </div>
+        {/if}
         {#if grey}<div class="truncate text-[12px] text-ink-3" data-unplayable={grey.kind} title={grey.reason || undefined}>{t.unplayable[grey.kind]}</div>{/if}
       </div>
       <button

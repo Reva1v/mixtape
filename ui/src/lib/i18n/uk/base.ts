@@ -40,6 +40,7 @@ export const base: typeof en = {
     fullscreen: "Повноекранний плеєр",
     position: "Позиція відтворення",
     nothing: "Нічого не грає",
+    live: "НАЖИВО",
   },
   queue: {
     title: "Черга",

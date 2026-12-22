@@ -5,10 +5,12 @@
 use super::mix::yt_error;
 use super::{CmdResult, blocking};
 use crate::state::Session;
+use mixtape_artwork::CoverStore;
 use mixtape_core::{
     Album, AlbumId, AppError, ArtistId, ArtistRef, ErrorKind, PlaylistId, Track, TrackId, tr,
 };
-use mixtape_library::repo;
+use mixtape_library::{Db, live, repo};
+use mixtape_sync::reqwest;
 use mixtape_sync::sources;
 use mixtape_yt::api::YtTrack;
 use mixtape_yt::home::HomeItem;
@@ -86,6 +88,10 @@ pub struct HomeShelf {
 pub enum ShelfItem {
     Track {
         track: Track,
+        /// A broadcast, as YouTube last showed it: the card gets the LIVE badge.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        live: bool,
     },
     Album {
         id: AlbumId,
@@ -221,14 +227,6 @@ pub async fn mix_start_playlist(state: St<'_>, playlist_id: String) -> CmdResult
 /// Reads the feed, stores its tracks and downloads card thumbnails.
 async fn fetch(st: &Session) -> CmdResult<Vec<CachedShelf>> {
     let feed = st.yt.home(MAX_SHELVES).await.map_err(|e| yt_error(st, e))?;
-    let tracks: Vec<YtTrack> = feed
-        .iter()
-        .flat_map(|s| &s.items)
-        .filter_map(|i| match i {
-            HomeItem::Track(t) => Some(t.clone()),
-            _ => None,
-        })
-        .collect();
     let mut seen = HashSet::new();
     let thumbs: Vec<(String, String)> = feed
         .iter()
@@ -237,7 +235,7 @@ async fn fetch(st: &Session) -> CmdResult<Vec<CachedShelf>> {
         .filter(|(key, _)| seen.insert(key.clone()) && !st.covers.exists(key))
         .collect();
     let (stored, ()) = tokio::join!(
-        sources::store_tracks(st.yt.http(), &st.db, &st.covers, tracks),
+        store_feed_tracks(st.yt.http(), &st.db, &st.covers, &feed),
         download_thumbs(st, thumbs)
     );
     stored?;
@@ -261,10 +259,38 @@ async fn fetch(st: &Session) -> CmdResult<Vec<CachedShelf>> {
         .collect())
 }
 
+/// Stores the feed's songs as rows, broadcasts included, and marks those as live. A card
+/// without the live badge clears no mark: only what a stream answers does.
+async fn store_feed_tracks(
+    http: &reqwest::Client,
+    db: &Db,
+    covers: &CoverStore,
+    feed: &[mixtape_yt::home::HomeShelf],
+) -> mixtape_library::Result<()> {
+    let mut tracks: Vec<YtTrack> = Vec::new();
+    let mut on_air: Vec<TrackId> = Vec::new();
+    for item in feed.iter().flat_map(|s| &s.items) {
+        match item {
+            HomeItem::Track(t) => tracks.push(t.clone()),
+            HomeItem::Live(t) => {
+                on_air.push(t.id.clone());
+                tracks.push(t.clone());
+            }
+            _ => {}
+        }
+    }
+    sources::store_tracks(http, db, covers, tracks).await?;
+    if on_air.is_empty() {
+        return Ok(());
+    }
+    let now = repo::now_ms();
+    db.write(move |t| on_air.iter().try_for_each(|id| live::set_live(t, id, true, now)))
+}
+
 /// The cover-store key and thumbnail URL of a card; tracks get theirs from `store_tracks`.
 fn card_thumb(item: &HomeItem) -> Option<(String, String)> {
     let (key, url) = match item {
-        HomeItem::Track(_) => return None,
+        HomeItem::Track(_) | HomeItem::Live(_) => return None,
         HomeItem::Album(a) => (a.id.to_string(), a.thumbnail.as_ref()),
         HomeItem::Playlist(p) => (p.id.to_string(), p.thumbnail.as_ref()),
         HomeItem::Artist(a) => (a.id.to_string(), a.thumbnail.as_ref()),
@@ -297,7 +323,7 @@ async fn download_thumbs(st: &Session, jobs: Vec<(String, String)>) {
 
 fn cached(item: HomeItem, cover: &impl Fn(&str) -> Option<String>) -> CachedItem {
     CachedItem::Card(match item {
-        HomeItem::Track(t) => return CachedItem::Track(t.id),
+        HomeItem::Track(t) | HomeItem::Live(t) => return CachedItem::Track(t.id),
         HomeItem::Album(a) => ShelfItem::Album {
             cover_key: cover(a.id.as_str()),
             id: a.id,
@@ -334,7 +360,7 @@ fn cached(item: HomeItem, cover: &impl Fn(&str) -> Option<String>) -> CachedItem
 fn item_key(item: &CachedItem) -> String {
     match item {
         CachedItem::Track(id) => format!("t:{id}"),
-        CachedItem::Card(ShelfItem::Track { track }) => format!("t:{}", track.id),
+        CachedItem::Card(ShelfItem::Track { track, .. }) => format!("t:{}", track.id),
         CachedItem::Card(ShelfItem::Album { id, .. }) => format!("a:{id}"),
         CachedItem::Card(ShelfItem::Playlist { id, .. }) => format!("p:{id}"),
         CachedItem::Card(ShelfItem::Artist { id, .. }) => format!("r:{id}"),
@@ -348,29 +374,32 @@ async fn hydrate(st: Arc<Session>, shelves: Vec<CachedShelf>) -> CmdResult<Vec<H
     if shelves.is_empty() {
         return Ok(Vec::new());
     }
-    blocking(move || {
-        let ids: Vec<TrackId> = shelves
-            .iter()
-            .flat_map(|s| &s.items)
-            .filter_map(|i| match i {
-                CachedItem::Track(id) => Some(id.clone()),
-                CachedItem::Card(_) => None,
-            })
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .collect();
-        let rows: HashMap<TrackId, Track> = st
-            .db
-            .read(|c| repo::tracks_by_ids(c, &ids))?
-            .into_iter()
-            .map(|t| (t.id.clone(), t))
-            .collect();
-        Ok(resolve(shelves, &rows))
-    })
-    .await
+    blocking(move || read_shelves(&st.db, shelves)).await
 }
 
-fn resolve(shelves: Vec<CachedShelf>, rows: &HashMap<TrackId, Track>) -> Vec<HomeShelf> {
+/// The rows and live marks of the cached tracks, read now.
+fn read_shelves(db: &Db, shelves: Vec<CachedShelf>) -> CmdResult<Vec<HomeShelf>> {
+    let ids: Vec<TrackId> = shelves
+        .iter()
+        .flat_map(|s| &s.items)
+        .filter_map(|i| match i {
+            CachedItem::Track(id) => Some(id.clone()),
+            CachedItem::Card(_) => None,
+        })
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    let (tracks, on_air) =
+        db.read(|c| Ok((repo::tracks_by_ids(c, &ids)?, live::live_among(c, &ids)?)))?;
+    let rows: HashMap<TrackId, Track> = tracks.into_iter().map(|t| (t.id.clone(), t)).collect();
+    Ok(resolve(shelves, &rows, &on_air))
+}
+
+fn resolve(
+    shelves: Vec<CachedShelf>,
+    rows: &HashMap<TrackId, Track>,
+    on_air: &HashSet<TrackId>,
+) -> Vec<HomeShelf> {
     shelves
         .into_iter()
         .map(|s| HomeShelf {
@@ -379,10 +408,10 @@ fn resolve(shelves: Vec<CachedShelf>, rows: &HashMap<TrackId, Track>) -> Vec<Hom
                 .items
                 .into_iter()
                 .filter_map(|i| match i {
-                    CachedItem::Track(id) => rows
-                        .get(&id)
-                        .cloned()
-                        .map(|track| ShelfItem::Track { track }),
+                    CachedItem::Track(id) => rows.get(&id).cloned().map(|track| ShelfItem::Track {
+                        live: on_air.contains(&id),
+                        track,
+                    }),
                     CachedItem::Card(card) => Some(card),
                 })
                 .collect(),
@@ -465,12 +494,93 @@ mod tests {
         let mut liked = track("t1");
         liked.liked = true;
         let rows = HashMap::from([(TrackId::new("t1"), liked)]);
-        let out = resolve(shelves, &rows);
+        let out = resolve(shelves, &rows, &HashSet::new());
         assert_eq!(out.len(), 1, "a shelf left empty is dropped");
         assert_eq!(out[0].items.len(), 1);
-        let ShelfItem::Track { track } = &out[0].items[0] else {
+        let ShelfItem::Track { track, .. } = &out[0].items[0] else {
             panic!("not a track")
         };
         assert!(track.liked, "track rows come from the database");
+    }
+
+    fn yt(id: &str) -> YtTrack {
+        YtTrack {
+            id: TrackId::new(id),
+            title: id.to_owned(),
+            artists: Vec::new(),
+            album: None,
+            duration_ms: 0,
+            thumbnail: None,
+            kind: mixtape_yt::api::VideoKind::Unknown,
+            track_no: None,
+            plays: None,
+        }
+    }
+
+    /// Stores a feed as a fetch does and reads its shelves as a screen does.
+    async fn shown(db: &Db, covers: &CoverStore, items: Vec<HomeItem>) -> Vec<(String, bool)> {
+        let feed = vec![mixtape_yt::home::HomeShelf {
+            title: "Listen together".into(),
+            items,
+        }];
+        store_feed_tracks(&reqwest::Client::new(), db, covers, &feed)
+            .await
+            .unwrap();
+        let cached = feed
+            .into_iter()
+            .map(|s| CachedShelf {
+                title: s.title,
+                items: s.items.into_iter().map(|i| cached(i, &|_| None)).collect(),
+            })
+            .collect();
+        read_shelves(db, cached)
+            .unwrap()
+            .into_iter()
+            .flat_map(|s| s.items)
+            .map(|i| match i {
+                ShelfItem::Track { track, live } => (track.id.to_string(), live),
+                _ => panic!("not a track card"),
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_live_card_is_stored_marked_and_badged_and_a_plain_one_clears_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        let covers = CoverStore::new(dir.path().join("covers"));
+        let marked = |id: &str| db.read(|c| live::is_live(c, &TrackId::new(id))).unwrap();
+
+        let first = vec![HomeItem::Live(yt("radio000001")), HomeItem::Track(yt("song0000001"))];
+        let got = shown(&db, &covers, first).await;
+        assert_eq!(got, [("radio000001".into(), true), ("song0000001".into(), false)]);
+        assert!(marked("radio000001") && !marked("song0000001"));
+
+        // Without the badge this time: the card is still shown live, only a stream may say no.
+        let again = vec![HomeItem::Track(yt("radio000001"))];
+        assert_eq!(shown(&db, &covers, again).await, [("radio000001".into(), true)]);
+        assert!(marked("radio000001"));
+
+        // A stream that answered a file cleared the mark: the badge goes at the next read.
+        db.write(|t| live::set_live(t, &TrackId::new("radio000001"), false, 2))
+            .unwrap();
+        let plain = vec![HomeItem::Track(yt("radio000001"))];
+        assert_eq!(shown(&db, &covers, plain).await, [("radio000001".into(), false)]);
+    }
+
+    #[test]
+    fn a_live_card_needs_no_thumbnail_of_its_own() {
+        let mut t = yt("radio000001");
+        t.thumbnail = Some("https://example.invalid/a.jpg".into());
+        assert_eq!(card_thumb(&HomeItem::Live(t)), None, "stored with the songs");
+    }
+
+    #[test]
+    fn a_shelf_card_says_live_only_when_it_is() {
+        let item = |live| {
+            serde_json::to_value(ShelfItem::Track { track: track("t1"), live }).unwrap()
+        };
+        assert_eq!(item(true)["live"], true);
+        assert!(item(false).get("live").is_none());
     }
 }

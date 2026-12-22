@@ -25,6 +25,7 @@ use mixtape_library::discover::{
 };
 use mixtape_library::discover_store;
 use mixtape_library::likes::is_youtube_track;
+use mixtape_library::live;
 use mixtape_yt::YtError;
 use mixtape_yt::api::{VideoKind, YtTrack};
 use mixtape_yt::home::{CategoryGroup, HomeItem, HomeShelf};
@@ -395,9 +396,9 @@ pub struct Pool {
 /// and ranks (`seed` makes it reproducible). An error only when every source call failed; a
 /// pool of nothing but filtered-out songs is an `Ok` with an empty `ranked` and the report.
 pub async fn build_pool<S: DiscoverSource>(src: &S, db: &Db, now: i64, seed: u64, n: usize) -> Result<Pool, AppError> {
-    let db = db.clone();
+    let reader = db.clone();
     let (taste, seeds) = tokio::task::spawn_blocking(move || {
-        db.read(|c| {
+        reader.read(|c| {
             let taste = discover_store::taste(c, now)?;
             let seeds = Seeds::from_library(c, now, &taste)?;
             Ok((taste, seeds))
@@ -405,7 +406,15 @@ pub async fn build_pool<S: DiscoverSource>(src: &S, db: &Db, now: i64, seed: u64
     })
     .await
     .map_err(|e| AppError::from(mixtape_library::Error::Other(e.to_string())))??;
-    build_pool_from(src, &taste, &seeds, now, seed, n).await
+    let mut pool = build_pool_from(src, &taste, &seeds, now, seed, n).await?;
+    // A broadcast has no fragment to judge: what is known to be on air stays out of the game.
+    let ids: Vec<TrackId> = pool.ranked.iter().map(|r| r.candidate.id.clone()).collect();
+    let reader = db.clone();
+    let on_air = tokio::task::spawn_blocking(move || reader.read(|c| live::live_among(c, &ids)))
+        .await
+        .map_err(|e| AppError::from(mixtape_library::Error::Other(e.to_string())))??;
+    pool.ranked.retain(|r| !on_air.contains(&r.candidate.id));
+    Ok(pool)
 }
 
 /// [`build_pool`] with the taste and seeds already read.

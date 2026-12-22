@@ -26,10 +26,11 @@ use mixtape_library::discover::{
     self as lib, MIN_ROUND, PREVIEW_MS, RESERVE, Ranked, ROUND_SIZES, preview_window,
 };
 use mixtape_library::discover_store::{self as store, Verdict};
-use mixtape_library::{Db, repo, settings};
+use mixtape_library::{Db, live, repo, settings};
 use mixtape_player::{EndPreview, PlaybackState, Player, PlayerEvent, QueueContext, Status};
 use mixtape_sync::discover::{Pool, finds_title};
 use mixtape_yt::api::{VideoKind, YtTrack};
+use mixtape_yt::resolver::ResolvedStream;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
@@ -484,11 +485,8 @@ impl Env for Session {
         Ok(())
     }
     async fn resolve(&self, id: &TrackId) -> Result<u64, String> {
-        self.mapped
-            .resolve_one(id)
-            .await
-            .map(|s| s.duration_ms)
-            .map_err(|e| AppError::from(e).message)
+        let stream = self.mapped.resolve_one(id).await.map_err(|e| AppError::from(e).message)?;
+        card_length(&self.db, id, &stream)
     }
     async fn mix(&self, seeds: Vec<TrackId>) -> CmdResult<()> {
         use tauri::Manager;
@@ -511,6 +509,24 @@ impl Env for Session {
 }
 
 // ---- Cards ----
+
+/// The length of a card's stream. A broadcast has no fragment to cut and no place in the game:
+/// it is marked live and refused, so the card is replaced like one that cannot play.
+fn card_length(db: &Db, id: &TrackId, stream: &ResolvedStream) -> Result<u64, String> {
+    let (on, id2) = (stream.is_live(), id.clone());
+    if let Err(e) = db.write(move |t| live::set_live(t, &id2, on, repo::now_ms())) {
+        tracing::warn!(%id, error = %e, "the live mark was not stored");
+    }
+    if on {
+        return Err(tr(
+            "A live broadcast can't be in the game",
+            "Прямий ефір не бере участі у грі",
+            "Прямой эфир не участвует в игре",
+        )
+        .to_owned());
+    }
+    Ok(stream.duration_ms)
+}
 
 fn now_ms() -> i64 {
     repo::now_ms()

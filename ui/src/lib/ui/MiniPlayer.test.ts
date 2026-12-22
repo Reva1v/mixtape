@@ -73,3 +73,30 @@ describe("the bar's label for a track YouTube will not play (spec 017)", () => {
     player.track = null;
   });
 });
+
+describe("the bar while a live broadcast plays", () => {
+  const cur = { id: "live0000001", title: "Radio", artists: [], durationMs: 0, state: "remote", liked: false, myPlays: 0 } as unknown as Track;
+
+  it("shows the badge instead of the progress, and is not a seek slider", () => {
+    player.track = cur;
+    for (const compact of [false, true]) {
+      player.state.live = true;
+      const live = html(compact);
+      expect(live).toContain("data-live");
+      expect(live).not.toContain("glow-fill");
+      expect(live).not.toContain(label(t.miniPlayer.position));
+      // The bar's own tag (the volume slider inside keeps its values).
+      const tag = live.slice(live.indexOf("<div data-bar"), live.indexOf(">", live.indexOf("<div data-bar")));
+      expect(tag).not.toContain("aria-value");
+      expect(tag).not.toContain('role="slider"');
+      expect(tag).not.toContain("cursor-pointer");
+      player.state.live = false;
+      const file = html(compact);
+      expect(file).not.toContain("data-live");
+      expect(file).toContain("glow-fill");
+      expect(file).toContain(label(t.miniPlayer.position));
+      expect(file).toContain("shrink-0 cursor-pointer items-center");
+    }
+    player.track = null;
+  });
+});
