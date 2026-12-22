@@ -34,7 +34,7 @@
 
   const empty = $derived(!value.trim());
   const action =
-    "h-9 shrink-0 rounded-full px-4 text-[13px] font-medium transition-colors disabled:opacity-40";
+    "h-9 shrink-0 rounded-full px-4 text-[13px] font-medium transition duration-200 disabled:opacity-40";
 </script>
 
 <div data-eq-import class="flex h-full min-h-0 flex-col gap-2.5">

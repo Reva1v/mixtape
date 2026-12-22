@@ -2,9 +2,11 @@
   // The equalizer (spec 018): a floating, non-modal panel above the player bar, also over the
   // full-screen player. Clicks outside leave it open, so tracks can be changed while tuning.
   import { onMount, tick } from "svelte";
+  import { Tween } from "svelte/motion";
+  import { slide } from "svelte/transition";
   import { t } from "$lib/i18n";
   import { locale } from "$lib/i18n/locale.svelte";
-  import { rise } from "$lib/motion";
+  import { fadeSpring, rise, springCurve, springs } from "$lib/motion";
   import { escapeLayer } from "$lib/stores/escape";
   import { layout } from "$lib/stores/layout.svelte";
   import { embedded } from "$lib/ipc/embed";
@@ -38,6 +40,15 @@
   let curve = $state<ReturnType<typeof EqCurve>>();
   let innerHeight = $state<number>();
   const short = $derived(isShort(innerHeight));
+  // Nothing in the panel changes size with a jump; «reduce motion» does without the movement.
+  const smooth = springCurve(springs.smooth);
+  const ms = () => (store.reducedMotion ? 0 : smooth.duration);
+  const graphHeight = Tween.of(() => curveHeight(innerHeight, settings.expert), {
+    easing: smooth.easing,
+    get duration() {
+      return ms();
+    },
+  });
   /** The main page's height, which the other pages keep so the panel does not jump. */
   let mainHeight = $state(0);
   let focused = false;
@@ -83,7 +94,7 @@
   }
 
   const iconClass =
-    "grid size-8 shrink-0 place-items-center rounded-md text-ink-2 transition-colors hover:bg-fill-2 hover:text-ink disabled:pointer-events-none disabled:opacity-30";
+    "grid size-8 shrink-0 place-items-center rounded-md text-ink-2 transition duration-200 hover:bg-fill-2 hover:text-ink disabled:pointer-events-none disabled:opacity-30";
 </script>
 
 <svelte:window bind:innerHeight />
@@ -132,16 +143,17 @@
     </div>
   </header>
 
-  <div class="min-h-0 overflow-y-auto px-4 pt-0.5 pb-3">
+  <!-- One cell for every page, so one fades into the next in the same place. -->
+  <div class="grid min-h-0 grid-cols-[minmax(0,1fr)] overflow-y-auto px-4 pt-0.5 pb-3 *:col-start-1 *:row-start-1">
     {#if store.loadFailed && !store.ready}
-      <div class="flex flex-col items-center gap-3 py-14" data-eq-load-failed>
+      <div transition:fadeSpring class="flex flex-col items-center gap-3 py-14" data-eq-load-failed>
         <div class="text-[13px] text-ink-2">{t.eq.loadFailed}</div>
         <button type="button" class="h-9 rounded-full bg-fill-2 px-4 text-[13px] font-medium text-ink hover:bg-fill-3" onclick={() => store.load()}>
           {t.common.retry}
         </button>
       </div>
     {:else if !store.ready}
-      <div class="flex flex-col gap-3" data-eq-loading aria-busy="true">
+      <div transition:fadeSpring class="flex flex-col gap-3" data-eq-loading aria-busy="true">
         <div class="flex gap-1.5">
           {#each [64, 96, 100, 110, 112, 64] as w, i (i)}
             <div class="animate-pulse h-7 rounded-full bg-fill-1" style:width="{w}px"></div>
@@ -152,20 +164,25 @@
         <div class="animate-pulse h-[52px] rounded-lg bg-fill-1"></div>
       </div>
     {:else if page === "picker"}
-      <div style:height="{Math.max(360, mainHeight || 440)}px" class="max-h-[calc(100vh-var(--player-h)-160px)]">
+      <div transition:fadeSpring style:height="{Math.max(360, mainHeight || 440)}px" class="max-h-[calc(100vh-var(--player-h)-160px)]">
         <HeadphonePicker {store} />
       </div>
     {:else if page === "import"}
-      <div style:height="{Math.max(320, mainHeight || 440)}px" class="max-h-[calc(100vh-var(--player-h)-160px)]">
+      <div transition:fadeSpring style:height="{Math.max(320, mainHeight || 440)}px" class="max-h-[calc(100vh-var(--player-h)-160px)]">
         <EqImport {store} />
       </div>
     {:else}
-      <div class="flex flex-col {short ? 'gap-2' : 'gap-3'}" bind:clientHeight={mainHeight}>
+      <div transition:fadeSpring class="flex flex-col self-start {short ? 'gap-2' : 'gap-3'}" bind:clientHeight={mainHeight}>
         <EqPresets {store} />
-        <EqCurve bind:this={curve} {store} {texts} height={curveHeight(innerHeight, settings.expert)} />
-        {#if settings.expert}
-          <EqBandFields {store} />
-        {/if}
+        <div>
+          <EqCurve bind:this={curve} {store} {texts} height={Math.round(graphHeight.current)} />
+          {#if settings.expert}
+            <!-- The gap is inside, so it opens together with the fields. -->
+            <div transition:slide={{ duration: ms(), easing: smooth.easing }} class={short ? "pt-2" : "pt-3"}>
+              <EqBandFields {store} />
+            </div>
+          {/if}
+        </div>
         <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
           <div
             class="min-w-0 flex-1 basis-[220px] transition-opacity {settings.on ? '' : 'opacity-60'}"
@@ -181,7 +198,7 @@
             <button
               type="button"
               data-eq-reset
-              class="h-9 shrink-0 rounded-full px-3.5 text-[13px] font-medium text-ink-2 transition-colors hover:bg-fill-2 hover:text-ink disabled:pointer-events-none disabled:opacity-35"
+              class="h-9 shrink-0 rounded-full px-3.5 text-[13px] font-medium text-ink-2 transition duration-200 hover:bg-fill-2 hover:text-ink disabled:pointer-events-none disabled:opacity-35"
               disabled={settings.preset === "flat"}
               onclick={() => store.reset()}
             >

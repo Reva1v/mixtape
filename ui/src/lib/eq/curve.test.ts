@@ -198,14 +198,21 @@ describe("the drawn line", () => {
 });
 
 describe("blending one graph into the next", () => {
-  const from = { curve: [band(100, 0, 1)], correction: [], range: 12 };
-  const to = { curve: [band(400, 8, 4)], correction: [], range: 24 };
+  const frame = (curve: EqBand[], correction: EqBand[] = [], range = 12) => ({
+    dots: curve,
+    curve,
+    correction,
+    range,
+  });
+  const from = frame([band(100, 0, 1)]);
+  const to = frame([band(400, 8, 4)], [], 24);
 
   it("moves gain evenly and frequency and width on the log scale", () => {
     const half = blend(from, to, 0.5);
     expect(half.curve[0].gainDb).toBe(4);
     expect(half.curve[0].hz).toBeCloseTo(200, 9);
     expect(half.curve[0].q).toBeCloseTo(2, 9);
+    expect(half.dots).toEqual(half.curve);
     expect(half.range).toBe(18);
   });
 
@@ -214,10 +221,39 @@ describe("blending one graph into the next", () => {
     expect(blend(from, to, 1.2)).toBe(to);
   });
 
-  it("jumps where there is nothing to move from", () => {
-    const more = { ...to, curve: [...to.curve, band(1000, 2)] };
-    expect(blend(from, more, 0.5).curve).toBe(more.curve);
-    const shelf = { ...to, curve: [band(400, 8, 4, { kind: "lowShelf" })] };
-    expect(blend(from, shelf, 0.5).curve).toEqual(shelf.curve);
+  it("never lets the line jump: new, gone, switched and retyped bands grow and shrink", () => {
+    const two = [band(100, 6), band(1000, -8, 2)];
+    const cases: [EqBand[], EqBand[]][] = [
+      [two, [...two, band(5000, 9)]],
+      [two, [two[1]]],
+      [two, []],
+      [[], two],
+      [two, [two[0], { ...two[1], on: false }]],
+      [two, [two[0], { ...two[1], kind: "highShelf" }]],
+    ];
+    for (const [a, b] of cases) {
+      for (const [x, y] of [
+        [frame(a), frame(b)],
+        [frame([], a), frame([], b)],
+      ]) {
+        const pick = x.curve.length || y.curve.length ? "curve" : "correction";
+        const at = (k: number, hz: number) => response(blend(x, y, k)[pick], 48000, hz);
+        for (const hz of [60, 100, 1000, 5000, 12000]) {
+          expect(at(0, hz)).toBeCloseTo(response(a, 48000, hz), 9);
+          expect(at(0.999999, hz)).toBeCloseTo(response(b, 48000, hz), 3);
+          for (let k = 0; k < 1; k += 0.05)
+            expect(Math.abs(at(k + 0.05, hz) - at(k, hz))).toBeLessThan(2);
+        }
+      }
+    }
+  });
+
+  it("keeps one dot per band, a new one in its own place", () => {
+    const more = frame([band(400, 8, 4, { kind: "lowShelf" }), band(1000, 2)]);
+    const half = blend(from, more, 0.5);
+    expect(half.dots).toHaveLength(2);
+    expect(half.dots[0]).toMatchObject({ kind: "lowShelf", gainDb: 4 });
+    expect(half.dots[1]).toEqual(more.dots[1]);
+    expect(blend(more, from, 0.5).dots).toHaveLength(1);
   });
 });

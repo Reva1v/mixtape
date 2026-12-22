@@ -69,6 +69,9 @@
             {item.label}
             {#if item.hint}<span class="block text-[11.5px] text-ink-3">{item.hint}</span>{/if}
           </span>
+          {#if item.keys}
+            <kbd class="shrink-0 pl-4 font-sans text-[11.5px] text-ink-3">{item.keys}</kbd>
+          {/if}
           {#if item.checked}
             <IconCheck class="size-4 shrink-0 text-ink" />
           {/if}

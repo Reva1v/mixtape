@@ -2,6 +2,7 @@
   // Ready and own presets as chips (spec 018, US2). Own ones are renamed and deleted from
   // their context menu (right click or the menu key).
   import { t } from "$lib/i18n";
+  import { fadeSpring } from "$lib/motion";
   import { menu, prompt, toasts } from "$lib/stores/overlay.svelte";
   import { eq, type EqStore } from "$lib/stores/eq.svelte";
   import type { EqPreset } from "$lib/ipc/bindings/EqPreset";
@@ -24,7 +25,7 @@
     type="button"
     aria-pressed={on}
     data-preset={preset.id}
-    class="h-7 max-w-full shrink-0 truncate rounded-full px-3 text-[12.5px] font-medium transition-colors
+    class="h-7 max-w-full shrink-0 truncate rounded-full px-3 text-[12.5px] font-medium transition-colors duration-200
       {on ? 'bg-ink text-black' : 'bg-fill-1 text-ink-2 hover:bg-fill-3 hover:text-ink'}"
     onclick={() => store.pickPreset(preset.id)}
     oncontextmenu={(e) => {
@@ -51,10 +52,11 @@
     {@render chip(p, p.name)}
   {/each}
   {#if settings.preset === null}
-    <span data-eq-custom class="flex h-7 shrink-0 items-center rounded-full bg-ink px-3 text-[12.5px] font-medium text-black">
+    <span transition:fadeSpring data-eq-custom class="flex h-7 shrink-0 items-center rounded-full bg-ink px-3 text-[12.5px] font-medium text-black">
       {t.eq.custom}
     </span>
     <button
+      transition:fadeSpring
       type="button"
       data-eq-save
       class="flex h-7 shrink-0 items-center gap-1.5 rounded-full pr-3 pl-2.5 text-[12.5px] font-medium text-ink-2 ring-1 ring-line transition-colors ring-inset hover:bg-fill-2 hover:text-ink"

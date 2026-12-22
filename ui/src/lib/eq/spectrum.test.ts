@@ -6,7 +6,10 @@ import {
   FRAME_MS,
   FramePlayer,
   RELEASE_MS,
+  Reveal,
+  RISE_MS,
   shouldSubscribe,
+  SINK_MS,
   SPECTRUM_BANDS,
   subscribeSpectrum,
   type SpectrumWanted,
@@ -126,6 +129,54 @@ describe("the frame player", () => {
     const p = new FramePlayer();
     for (let i = 0; i < 200; i++) p.push([flat(255), flat(255), flat(255)], 1000 + i * 100);
     expect(first(p, 1000 + 199 * 100 + DELAY_MS)).toBe(1);
+  });
+});
+
+describe("the waves switched on and off", () => {
+  it("rise from the floor to full height, counted from the first look", () => {
+    const r = new Reveal();
+    r.turn(true);
+    expect(r.at(5000)).toBe(0);
+    const way = [100, 300, 500].map((ms) => r.at(5000 + ms));
+    expect(way[0]).toBeGreaterThan(0);
+    expect(way[1]).toBeGreaterThan(way[0]);
+    expect(way[2]).toBeGreaterThan(way[1]);
+    expect(way[2]).toBeLessThan(1);
+    expect(r.settled).toBe(false);
+    expect(r.at(5000 + RISE_MS)).toBe(1);
+    expect(r.settled).toBe(true);
+    expect(r.at(99_999)).toBe(1);
+  });
+
+  it("sink all the way and stay down", () => {
+    const r = new Reveal();
+    r.turn(true, true);
+    r.turn(false);
+    expect(r.at(0)).toBe(1);
+    expect(r.at(SINK_MS / 2)).toBeCloseTo(0.5);
+    expect(r.at(SINK_MS)).toBe(0);
+    expect(r.settled).toBe(true);
+  });
+
+  it("turn back from where they are, without a jump and in less time", () => {
+    const r = new Reveal();
+    r.turn(true, true);
+    r.turn(false);
+    r.at(0);
+    const half = r.at(SINK_MS / 2);
+    r.turn(true);
+    expect(r.at(1000)).toBeCloseTo(half);
+    expect(r.at(1000 + RISE_MS / 2 - 1)).toBeLessThan(1);
+    expect(r.at(1000 + RISE_MS / 2 + 1)).toBe(1);
+  });
+
+  it("change at once with reduced motion", () => {
+    const r = new Reveal();
+    r.turn(true, true);
+    expect(r.at(0)).toBe(1);
+    r.turn(false, true);
+    expect(r.settled).toBe(true);
+    expect(r.at(1)).toBe(0);
   });
 });
 

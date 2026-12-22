@@ -8,6 +8,7 @@
     afterEq,
     bandHz,
     FramePlayer,
+    Reveal,
     shouldSubscribe,
     SPECTRUM_BANDS,
     subscribeSpectrum,
@@ -43,11 +44,32 @@
 
   let canvas = $state<HTMLCanvasElement>();
   const frames = new FramePlayer();
+  const reveal = new Reveal();
+  /** Switched off, but the waves are still on their way down. */
+  let sinking = $state(false);
   const shown = new Float32Array(SPECTRUM_BANDS);
   const response = $derived.by(() => {
     const at = responder(bands, rate);
     return Float32Array.from({ length: SPECTRUM_BANDS }, (_, i) => at(bandHz(i)));
   });
+
+  /** The response in the picture; it follows `response` softly, also when the equalizer is
+   * switched off or compared. */
+  const eased = new Float32Array(SPECTRUM_BANDS);
+  let easedAt = 0;
+  const FOLLOW_MS = 90;
+  /** Whether it has arrived. */
+  function follow(now: number, atOnce: boolean): boolean {
+    const k = atOnce ? 1 : 1 - Math.exp(-Math.max(0, now - easedAt) / FOLLOW_MS);
+    easedAt = now;
+    let far = 0;
+    for (let i = 0; i < eased.length; i++) {
+      eased[i] += (response[i] - eased[i]) * k;
+      far = Math.max(far, Math.abs(response[i] - eased[i]));
+    }
+    if (far < 0.02) eased.set(response);
+    return far < 0.02;
+  }
 
   let raf = 0;
   /** The track's tint, read again with each message (it follows the artwork). */
@@ -66,7 +88,8 @@
     ctx.lineTo(width, y(last));
   }
 
-  function draw(levels: Float32Array) {
+  /** `part` is how far the waves are out of the floor, 0…1. */
+  function draw(levels: Float32Array, part: number) {
     const ctx = canvas?.getContext("2d");
     if (!canvas || !ctx) return;
     const dpr = window.devicePixelRatio || 1;
@@ -78,8 +101,11 @@
     }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
-    afterEq(levels, response, shown);
-    if (shown.every((v) => v === 0)) return;
+    afterEq(levels, eased, shown);
+    if (part === 0 || shown.every((v) => v === 0)) return;
+    for (let i = 0; i < shown.length; i++) shown[i] *= part;
+    // The lower half of the way they also fade, so no flat line is left on the floor.
+    const alpha = Math.min(1, part * 2);
     colour ??= getComputedStyle(canvas).color;
 
     ctx.beginPath();
@@ -87,8 +113,10 @@
     ctx.lineTo(width, height);
     ctx.lineTo(0, height);
     ctx.closePath();
+    ctx.globalAlpha = alpha;
     ctx.fillStyle = colour;
     ctx.fill();
+    ctx.globalAlpha = 1;
     // Fades towards the floor, whatever the tint.
     const fade = ctx.createLinearGradient(0, 0, 0, height);
     fade.addColorStop(0, "rgb(0 0 0 / 0.34)");
@@ -100,7 +128,7 @@
 
     ctx.beginPath();
     trace(ctx, shown);
-    ctx.globalAlpha = 0.45;
+    ctx.globalAlpha = 0.45 * alpha;
     ctx.strokeStyle = colour;
     ctx.lineWidth = 1;
     ctx.stroke();
@@ -110,12 +138,22 @@
   function tick() {
     raf = 0;
     const now = performance.now();
-    draw(frames.at(now));
-    if (!frames.idle(now)) wake();
+    const levels = frames.at(now);
+    const silent = levels.every((v) => v === 0);
+    const arrived = follow(now, silent || store.reducedMotion);
+    // A rise waits for the first sound: before it there is nothing to see growing.
+    const part = reveal.target && !reveal.settled && silent ? 0 : reveal.at(now);
+    draw(levels, part);
+    if (!reveal.target && reveal.settled) {
+      frames.reset();
+      sinking = false;
+    } else if (!reveal.target || !arrived || !frames.idle(now)) wake();
   }
 
   function wake() {
-    if (!raf && canvas && visible.page) raf = requestAnimationFrame(tick);
+    if (raf || !canvas || !visible.page) return;
+    easedAt = performance.now();
+    raf = requestAnimationFrame(tick);
   }
 
   const wanted = $derived(
@@ -123,7 +161,8 @@
       open: store.open,
       playing: player.playing,
       visible: visible.page,
-      setting: store.settings.spectrum,
+      // While they sink the waves keep moving with the music.
+      setting: store.spectrumOn || sinking,
       reducedMotion: store.reducedMotion,
     }),
   );
@@ -139,11 +178,15 @@
     );
   });
 
-  // Switched off: gone at once, not falling.
+  // His switch: the waves grow out of the floor, or sink into it.
   $effect(() => {
-    if (store.spectrumOn) return;
-    frames.reset();
-    untrack(wake);
+    const on = store.spectrumOn;
+    untrack(() => {
+      const instant = store.reducedMotion;
+      sinking = !on && !instant && reveal.at(performance.now()) > 0;
+      reveal.turn(on, instant);
+      wake();
+    });
   });
 
   // A new size, curve or a page shown again redraws what there is.

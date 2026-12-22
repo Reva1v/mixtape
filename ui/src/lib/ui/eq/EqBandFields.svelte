@@ -101,7 +101,7 @@
       aria-label={t.eq.add}
       data-eq-add
       disabled={full}
-      class="grid size-8 place-items-center rounded-full bg-fill-2 text-ink transition-colors hover:bg-fill-3 disabled:opacity-35 disabled:hover:bg-fill-2"
+      class="grid size-8 place-items-center rounded-full bg-fill-2 text-ink transition duration-200 hover:bg-fill-3 disabled:opacity-35 disabled:hover:bg-fill-2"
       onclick={() => store.addBand()}
     >
       <IconAdd class="size-[18px]" />

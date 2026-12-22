@@ -98,6 +98,47 @@ export class FramePlayer {
   }
 }
 
+/** How long the waves take to rise from the floor and to sink back when he switches them. */
+export const RISE_MS = 650;
+export const SINK_MS = 480;
+
+/** How much of the waves shows, 0…1: they grow out of the floor when switched on and sink into
+ * it when switched off, turning back from wherever they are. The clock starts with the first
+ * `at` after a change, so a rise waits for the first sound. */
+export class Reveal {
+  #value = 0;
+  #from = 0;
+  #to = 0;
+  #start: number | null = null;
+
+  get target() {
+    return this.#to;
+  }
+  get settled() {
+    return this.#value === this.#to;
+  }
+
+  /** `instant` for «reduce motion». */
+  turn(on: boolean, instant = false) {
+    this.#to = on ? 1 : 0;
+    this.#from = instant ? this.#to : this.#value;
+    this.#value = this.#from;
+    this.#start = null;
+  }
+
+  at(now: number): number {
+    if (this.settled) return this.#value;
+    this.#start ??= now;
+    // Turned back halfway, it takes half the time.
+    const ms = (this.#to ? RISE_MS : SINK_MS) * Math.abs(this.#to - this.#from);
+    const t = Math.min(1, Math.max(0, now - this.#start) / ms);
+    // Up it slows down on arrival; down it starts and lands softly.
+    const eased = this.#to ? 1 - (1 - t) ** 3 : t * t * (3 - 2 * t);
+    this.#value = t === 1 ? this.#to : this.#from + (this.#to - this.#from) * eased;
+    return this.#value;
+  }
+}
+
 /** «After» the equalizer: the levels with the response added. A band with (almost) no sound
  * gets (almost) none of it, so a boost does not lift silence off the floor. */
 export function afterEq(levels: Float32Array, responseDb: ArrayLike<number>, out: Float32Array) {

@@ -4,6 +4,7 @@
   import { onDestroy, onMount, untrack } from "svelte";
   import { t } from "$lib/i18n";
   import { toasts } from "$lib/stores/overlay.svelte";
+  import { fadeSpring } from "$lib/motion";
   import { eq, type EqStore } from "$lib/stores/eq.svelte";
   import { eqCreditOpen } from "$lib/ipc/eq";
   import opra from "../../../assets/opra.png";
@@ -48,7 +49,7 @@
 
 <div data-eq-picker class="flex h-full min-h-0 flex-col gap-2.5">
   {#if picker.model}
-    <div class="flex items-center gap-2">
+    <div in:fadeSpring class="flex items-center gap-2">
       <button
         type="button"
         aria-label={t.nav.back}
@@ -62,9 +63,9 @@
       </button>
       <div class="min-w-0 flex-1 truncate text-[14px] font-semibold text-ink">{modelTitle(picker.model)}</div>
     </div>
-    <p class="text-[12px] leading-snug text-ink-3">{t.eq.variesHint}</p>
+    <p in:fadeSpring class="text-[12px] leading-snug text-ink-3">{t.eq.variesHint}</p>
   {:else}
-    <div class="flex items-center gap-2">
+    <div in:fadeSpring class="flex items-center gap-2">
       <button
         type="button"
         aria-label={t.nav.back}
@@ -112,11 +113,11 @@
           <div class="animate-pulse mb-1.5 h-12 rounded-md bg-fill-1" data-eq-loading></div>
         {/each}
       {:else if picker.profilesFailed}
-        <div class="py-6 text-center text-[13px] text-ink-2" data-eq-failed>{t.eq.searchFailed}</div>
+        <div in:fadeSpring class="py-6 text-center text-[13px] text-ink-2" data-eq-failed>{t.eq.searchFailed}</div>
       {:else}
         {#each picker.profiles as p, i (p.id)}
           {@const host = linkHost(p.link)}
-          <div class="group flex items-center gap-1">
+          <div in:fadeSpring class="group flex items-center gap-1">
             <button type="button" data-eq-profile class="{rowClass} min-w-0 flex-1" onclick={() => take(i)}>
               <span class="min-w-0 flex-1">
                 <span class="block truncate text-[14.5px] leading-tight font-semibold text-ink">{p.author}</span>
@@ -145,13 +146,13 @@
         {/each}
       {/if}
     {:else if picker.phase === "idle"}
-      <div class="grid h-full place-items-center px-6 text-center text-[13px] text-ink-3" data-eq-hint>{t.eq.search}</div>
+      <div in:fadeSpring class="grid h-full place-items-center px-6 text-center text-[13px] text-ink-3" data-eq-hint>{t.eq.search}</div>
     {:else if picker.phase === "loading" && !picker.models.length}
       {#each [0, 1, 2, 3] as i (i)}
         <div class="animate-pulse mb-1.5 h-11 rounded-md bg-fill-1" data-eq-loading></div>
       {/each}
     {:else if picker.phase === "none" || picker.phase === "error"}
-      <div class="flex h-full flex-col items-center justify-center gap-3 px-6 text-center" data-eq-nothing>
+      <div in:fadeSpring class="flex h-full flex-col items-center justify-center gap-3 px-6 text-center" data-eq-nothing>
         <div class="text-[13px] text-ink-2">{picker.phase === "none" ? t.eq.nothing : t.eq.searchFailed}</div>
         <button
           type="button"
@@ -163,7 +164,7 @@
       </div>
     {:else}
       {#each picker.models as m (m.id)}
-        <button type="button" data-eq-model class={rowClass} onclick={() => picker.open(m)}>
+        <button in:fadeSpring type="button" data-eq-model class={rowClass} onclick={() => picker.open(m)}>
           <span class="min-w-0 flex-1 truncate text-[13.5px] font-medium text-ink">{modelTitle(m)}</span>
           <span class="shrink-0 text-[12px] text-ink-3">{t.eq.profiles(m.profiles)}</span>
           <IconNext class="size-4 shrink-0 text-ink-3" />

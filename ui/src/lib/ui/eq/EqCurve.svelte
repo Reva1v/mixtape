@@ -24,7 +24,7 @@
   } from "$lib/eq/edit";
   import { cursorFor, dotPoint, plotRect } from "$lib/eq/gestures";
   import type { EqBand } from "$lib/ipc/bindings/EqBand";
-  import { onWheel, springCurve, springs } from "$lib/motion";
+  import { fadeSpring, onWheel, springCurve, springs } from "$lib/motion";
   import { eq, type EqStore } from "$lib/stores/eq.svelte";
   import { menu, toasts } from "$lib/stores/overlay.svelte";
   import { visible } from "$lib/stores/visible.svelte";
@@ -58,7 +58,7 @@
 
   // Preset, undo, keys and the scale move there; a drag and «reduce motion» jump.
   const motion = springCurve(springs.smooth);
-  const target = $derived<Frame>({ curve, correction, range });
+  const target = $derived<Frame>({ dots: curve, curve, correction, range });
   let moving = $state.raw<Frame | null>(null);
   let last: Frame | null = null;
   let raf = 0;
@@ -165,7 +165,7 @@
   const label = $derived.by(() => {
     const b = labelled === null ? undefined : curve[labelled];
     if (!b || labelled === null) return null;
-    const p = dotPoint(shown.curve[labelled] ?? b, plot);
+    const p = dotPoint(shown.dots[labelled] ?? b, plot);
     const text = expert
       ? [formatHz(b.hz, texts), formatDb(b.gainDb, texts), formatQ(b.q, texts)]
       : [dotName(b, labelled, texts), formatDb(b.gainDb, texts)];
@@ -185,7 +185,7 @@
   {:else}
     <circle
       r="8"
-      class="stroke-raised {b.on ? 'fill-ink' : 'fill-[#6a6a6c]'}"
+      class="stroke-raised transition-[fill] duration-200 {b.on ? 'fill-ink' : 'fill-[#6a6a6c]'}"
       stroke-width="2"
       data-eq-off={b.on ? undefined : true}
     />
@@ -246,6 +246,7 @@
       {/each}
       {#each dbLines as db (db)}
         <line
+          transition:fadeSpring
           class={db === 0 ? "stroke-white/[0.16]" : "stroke-white/[0.055]"}
           x1={plot.x}
           x2={plot.x + plot.width}
@@ -265,7 +266,7 @@
         </text>
       {/each}
       {#each dbLines as db (db)}
-        <text x={plot.x - 8} y={gridY(db) + 3.5} text-anchor="end">{dbLabel(db)}</text>
+        <text transition:fadeSpring x={plot.x - 8} y={gridY(db) + 3.5} text-anchor="end">{dbLabel(db)}</text>
       {/each}
     </g>
 
@@ -284,15 +285,17 @@
         stroke="none"
       />
       {#if corrected}
-        <path
-          d={corrected}
-          class="stroke-white transition-opacity duration-200 {active
-            ? 'opacity-45'
-            : 'opacity-25'}"
-          stroke-width="1.25"
-          stroke-dasharray="4 4"
-          data-eq-correction
-        />
+        <g transition:fadeSpring>
+          <path
+            d={corrected}
+            class="stroke-white transition-opacity duration-200 {active
+              ? 'opacity-45'
+              : 'opacity-25'}"
+            stroke-width="1.25"
+            stroke-dasharray="4 4"
+            data-eq-correction
+          />
+        </g>
       {/if}
       <path
         d={line.line}
@@ -304,8 +307,9 @@
 
     <g class="transition-opacity duration-200 {active ? '' : 'opacity-70'}">
       {#each curve as band, i (i)}
-        {@const p = dotPoint(shown.curve[i] ?? band, plot)}
+        {@const p = dotPoint(shown.dots[i] ?? band, plot)}
         <g
+          transition:fadeSpring
           data-eq-dot={i}
           role="slider"
           tabindex="0"
@@ -332,13 +336,13 @@
           onkeyup={controls.keyUp}
         >
           <circle r="16" fill="transparent" />
-          <circle r="11.5" fill="none" class="ring {ring(i)}" stroke-width="1.5" />
+          <circle r="11.5" fill="none" class="ring transition-[stroke] duration-150 {ring(i)}" stroke-width="1.5" />
           {@render face(band)}
         </g>
       {/each}
       <!-- That one again on top; it takes no events of its own. -->
       {#if front !== null && curve[front]}
-        {@const p = dotPoint(shown.curve[front] ?? curve[front], plot)}
+        {@const p = dotPoint(shown.dots[front] ?? curve[front], plot)}
         <g aria-hidden="true" pointer-events="none" transform="translate({p.x} {p.y})">
           <circle r="11.5" fill="none" class={ring(front)} stroke-width="1.5" />
           {@render face(curve[front])}
@@ -350,7 +354,9 @@
   {#if label}
     <div
       aria-hidden="true"
-      class="tnum pointer-events-none absolute rounded-md bg-[#242427] px-2 py-1 text-[11.5px] leading-4 whitespace-nowrap text-ink shadow-pop"
+      transition:fadeSpring
+      class="tnum pointer-events-none absolute rounded-md bg-[#242427] px-2 py-1 text-[11.5px] leading-4 whitespace-nowrap text-ink shadow-pop
+        {gestures.drag === null && !moving ? 'transition-[left,top] duration-150' : ''}"
       style:left="{label.left}px"
       style:top="{label.top}px"
       bind:offsetWidth={labelWidth}

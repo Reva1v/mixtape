@@ -196,6 +196,9 @@ export function curvePaths(
 
 /** What the graph shows: the lines and their scale. */
 export interface Frame {
+  /** Where the dots stand, one per band. */
+  dots: EqBand[];
+  /** What the line is drawn from; on the way it may hold bands that are coming or going. */
   curve: EqBand[];
   correction: EqBand[];
   range: number;
@@ -205,25 +208,32 @@ const mix = (a: number, b: number, k: number) => a + (b - a) * k;
 /** Frequencies and widths move evenly on the log scale they are heard on. */
 const mixLog = (a: number, b: number, k: number) => a * (b / a) ** k;
 
-/** A list of bands partway to another; a list of another length is simply replaced. */
+const mixBand = (a: EqBand, b: EqBand, k: number): EqBand => ({
+  ...b,
+  hz: mixLog(a.hz, b.hz, k),
+  gainDb: mix(a.gainDb, b.gainDb, k),
+  q: mixLog(a.q, b.q, k),
+});
+
+/** The bands of a line partway to another. A band that is new, gone, switched or of another
+ * type grows from nothing or shrinks to it, so the line never jumps. */
 function blendBands(from: EqBand[], to: EqBand[], k: number): EqBand[] {
-  if (from.length !== to.length) return to;
-  return to.map((b, i) => {
+  const going: EqBand[] = [];
+  const out = to.map((b, i) => {
     const a = from[i];
-    if (a.kind !== b.kind) return b;
-    return {
-      ...b,
-      hz: mixLog(a.hz, b.hz, k),
-      gainDb: mix(a.gainDb, b.gainDb, k),
-      q: mixLog(a.q, b.q, k),
-    };
+    if (a && a.kind === b.kind && a.on === b.on) return mixBand(a, b, k);
+    if (a) going.push(a);
+    return { ...b, gainDb: b.gainDb * k };
   });
+  going.push(...from.slice(to.length));
+  return [...out, ...going.map((a) => ({ ...a, gainDb: a.gainDb * (1 - k) }))];
 }
 
 /** The graph partway from one state to the next (preset, undo, keys); `k` from 0 to 1. */
 export function blend(from: Frame, to: Frame, k: number): Frame {
   if (k >= 1) return to;
   return {
+    dots: to.dots.map((b, i) => (from.dots[i] ? mixBand(from.dots[i], b, k) : b)),
     curve: blendBands(from.curve, to.curve, k),
     correction: blendBands(from.correction, to.correction, k),
     range: mix(from.range, to.range, k),

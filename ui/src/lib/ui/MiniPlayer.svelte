@@ -19,6 +19,7 @@
   import Transport from "./Transport.svelte";
   import Volume from "./Volume.svelte";
   import SleepTimer from "./SleepTimer.svelte";
+  import PlayerMore from "./PlayerMore.svelte";
   import ContinueButton from "./ContinueButton.svelte";
   import IconHeart from "~icons/solar/heart-bold";
   import IconHeartLine from "~icons/solar/heart-linear";
@@ -27,10 +28,7 @@
   import IconRepeatOne from "~icons/solar/repeat-one-linear";
   import IconQueue from "~icons/solar/panel-right-linear";
   import IconLyrics from "~icons/solar/microphone-2-linear";
-  import IconExpand from "~icons/solar/maximize-square-3-linear";
-  import IconMini from "~icons/solar/to-pip-linear";
   import IconEq from "~icons/solar/tuning-linear";
-  import { mini } from "$lib/stores/mini";
   import { embedded } from "$lib/ipc/embed";
 
   // Inside Droplet Island the frame is narrow: the transport sits in the flow instead of the exact
@@ -266,15 +264,13 @@
       compact ? "@max-[460px]:hidden" : "",
     )}
     <Volume compact />
-    <SleepTimer class={compact ? "@max-[460px]:hidden" : ""} />
+    <!-- The island has no use for the rest of «⋯», so there the timer stays a button. -->
+    {#if compact}<SleepTimer class="@max-[460px]:hidden" />{/if}
     {@render capsuleButton(t.eq.title, IconEq, eq.settings.on, () => (eq.open = !eq.open), false, compact ? "@max-[460px]:hidden" : "")}
     {@render capsuleButton(t.player.lyrics, IconLyrics, false, () => layout.toggleLyrics(), !track)}
-    {#if !compact}
-      {@render capsuleButton(t.player.fullscreen, IconExpand, false, () => (layout.fullscreen = true), !track)}
-      {@render capsuleButton(t.tray.miniPlayer, IconMini, false, () => mini.set(true))}
-    {/if}
     <ContinueButton class={compact ? "@max-[460px]:hidden" : ""} />
     {@render capsuleButton(t.player.queue, IconQueue, layout.drawer === "queue", () => layout.toggleDrawer("queue"))}
+    {#if !compact}<PlayerMore />{/if}
   </div>
 </div>
 

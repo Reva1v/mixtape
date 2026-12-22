@@ -13,6 +13,8 @@ export type MenuItem =
       checked?: boolean;
       /** A second, quieter line: why a disabled item is disabled. */
       hint?: string;
+      /** Its hotkey, shown quietly at the right edge. */
+      keys?: string;
     }
   | "separator";
 
