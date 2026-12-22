@@ -16,4 +16,10 @@ timestampMs: number,
  * The sleep timer, while one runs. Changes only when it is armed, cancelled, starts
  * fading or ends; the interface counts the time left itself.
  */
-sleep?: SleepView, };
+sleep?: SleepView, 
+/**
+ * The current item is a live broadcast (spec 014): no duration, no seek, and
+ * `position_ms` is the time listened since joining. From the library's mark while the
+ * source opens, then from what the source turns out to be.
+ */
+live?: boolean, };
