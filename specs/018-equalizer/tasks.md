@@ -132,20 +132,20 @@ F is merged before wave 1; A, B, U before wave 2. Files are disjoint inside a wa
 
 ## Phase 6: Agent S — session (US1, US2, US6), wave 2
 
-- [ ] T032 [US1] `crates/player/src/player.rs`: real pass-throughs, `PlayerEvent::Output` (also in preview). Test: `EngineEvent::Output` →
+- [X] T032 [US1] `crates/player/src/player.rs`: real pass-throughs, `PlayerEvent::Output` (also in preview). Test: `EngineEvent::Output` →
   one player event, state untouched
-- [ ] T033 [US1][US2] `crates/session/src/commands/eq.rs`: `EqSettings` load and sanitise (plan). Tests: table of bad inputs (too many
+- [X] T033 [US1][US2] `crates/session/src/commands/eq.rs`: `EqSettings` load and sanitise (plan). Tests: table of bad inputs (too many
   bands, NaN, names, 51 presets, 33 outputs, duplicate outputs, unknown preset); damaged and newer-version JSON → defaults, stored value not
   overwritten; round-trip
-- [ ] T034 [US1] `eq_get`, `eq_apply`, `eq_save`, `eq_compare`. Tests: apply writes nothing to the database, save does not
+- [X] T034 [US1] `eq_get`, `eq_apply`, `eq_save`, `eq_compare`. Tests: apply writes nothing to the database, save does not
   touch the engine, get without an output → `None`, mapping to `EqConfig` (correction off, strength)
-- [ ] T035 [US1][US6] `crates/session/src/state.rs`: settings applied in `engine()` and `handoff_in()`; `events.rs`: `eq:output`. Tests: event JSON; a
+- [X] T035 [US1][US6] `crates/session/src/state.rs`: settings applied in `engine()` and `handoff_in()`; `events.rs`: `eq:output`. Tests: event JSON; a
   value saved by «the other app» is used at the next hand-off (temp db)
-- [ ] T036 [US4] `eq_spectrum`, `eq_spectrum_stop`. Tests: a second channel replaces the first; stop twice; no engine running → no error, and the
+- [X] T036 [US4] `eq_spectrum`, `eq_spectrum_stop`. Tests: a second channel replaces the first; stop twice; no engine running → no error, and the
   engine is not started
-- [ ] T037 [US6] `crates/session/src/commands/headphones.rs`: search, profiles, `eq_credit_open` (two fixed URLs, `explorer.exe` by
+- [X] T037 [US6] `crates/session/src/commands/headphones.rs`: search, profiles, `eq_credit_open` (two fixed URLs, `explorer.exe` by
   full path like `open_in_explorer`). Tests: mapping to `EqBand`, limit 50, the URL table; nothing is launched in tests
-- [ ] T038 [US7] `eq_text_parse`, `eq_text_format`. Gates: `cargo test -p mixtape-player -p mixtape-session`, clippy for both, bindings
+- [X] T038 [US7] `eq_text_parse`, `eq_text_format`. Gates: `cargo test -p mixtape-player -p mixtape-session`, clippy for both, bindings
   unchanged against T006
 
 ## Phase 7: Agent V — panel (US1–US3, US5–US7), wave 2, parallel with S

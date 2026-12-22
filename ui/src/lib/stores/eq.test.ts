@@ -108,6 +108,18 @@ describe("saving", () => {
     expect(core.saved).toEqual([]);
   });
 
+  it("does not let a late answer undo what he did meanwhile", async () => {
+    const { store, core } = await loadedStore();
+    core.hold = true;
+    store.edit(gain(3));
+    store.edit(gain(6), drag);
+    core.hold = false;
+    core.release();
+    await store.idle();
+    expect(first(core.stored.settings)).toBe(3);
+    expect(first(store.settings)).toBe(6);
+  });
+
   it("tells him once a save fails, and keeps the sound", async () => {
     const { store, core } = await loadedStore();
     core.broken = true;
@@ -207,6 +219,16 @@ describe("undo and redo", () => {
     await store.idle();
     expect(first(core.stored.settings)).toBe(-4);
     expect(first(core.applied.at(-1)!)).toBe(-4);
+  });
+
+  it("lets the engine hear every step at once", async () => {
+    const { store, core } = await loadedStore();
+    store.edit(gain(3));
+    core.applied.length = 0;
+    store.undo();
+    expect(core.applied.map(first)).toEqual([0]);
+    store.redo();
+    expect(core.applied.map(first)).toEqual([0, 3]);
   });
 
   it("finishes a gesture still going before it undoes", async () => {
@@ -475,6 +497,34 @@ describe("opening and reading", () => {
     await loading;
     expect(first(store.settings)).toBe(5);
     expect(core.stored.settings.curve[0].gainDb).toBe(5);
+  });
+
+  it("shows the answer of the last of two readings, whichever comes first", async () => {
+    const { core, deps } = fakeCore();
+    const answers: (() => void)[] = [];
+    deps.get = () => {
+      const v = structuredClone(core.stored);
+      return new Promise((r) => answers.push(() => r(v)));
+    };
+    const store = createEqStore(deps);
+    const old = store.load();
+    await vi.advanceTimersByTimeAsync(0);
+    core.stored = view({ on: true, curve: [band(100, 7)] });
+    const latest = store.load();
+    await vi.advanceTimersByTimeAsync(0);
+    answers[1]();
+    await latest;
+    answers[0]();
+    await old;
+    expect(first(store.settings)).toBe(7);
+  });
+
+  it("takes a device without a readable name for no output, but keeps its rate", async () => {
+    const { store, core } = await loadedStore();
+    core.emit({ key: "", name: "", rate: 96000 });
+    expect(store.output).toBeNull();
+    expect(store.correction).toBeNull();
+    expect(store.rate).toBe(96000);
   });
 
   it("keeps an output announced while it was reading", async () => {

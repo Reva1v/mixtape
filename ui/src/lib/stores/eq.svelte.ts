@@ -157,14 +157,15 @@ export class EqStore {
   get settings(): EqSettings {
     return this.view?.settings ?? EMPTY;
   }
+  /** `null` also for a device whose name cannot be read: nothing can be linked to it. */
   get output(): EqOutput | null {
-    return this.view?.output ?? null;
+    return this.view?.output?.key ? this.view.output : null;
   }
   get builtin(): EqPreset[] {
     return this.view?.builtin ?? [];
   }
   get rate(): number {
-    return this.output?.rate || DEFAULT_RATE;
+    return this.view?.output?.rate || DEFAULT_RATE;
   }
   get spectrumOn(): boolean {
     return this.settings.spectrum ?? !this.reducedMotion;

@@ -22,7 +22,7 @@ const SHELF_Q: f32 = 0.71;
 #[ts(export)]
 pub struct Parsed {
     pub bands: Vec<EqBand>,
-    /// Numbers of the lines that were not understood, from 1.
+    /// Numbers of the lines that were not taken, from 1: not understood, or past the limit.
     pub skipped: Vec<u32>,
 }
 
@@ -41,8 +41,7 @@ pub fn parse(text: &str) -> Parsed {
         }
         match filter(&line) {
             Some(band) if out.bands.len() < MAX_CORRECTION_BANDS => out.bands.push(band),
-            Some(_) => {}
-            None => out.skipped.push(number),
+            _ => out.skipped.push(number),
         }
     }
     out
@@ -289,7 +288,7 @@ mod tests {
         let p = parse(&text);
         assert_eq!(p.bands.len(), 20);
         assert_eq!(p.bands[19].hz, 2000.0);
-        assert!(p.skipped.is_empty(), "{:?}", p.skipped);
+        assert_eq!(p.skipped, (21..=200).collect::<Vec<u32>>(), "the rest is reported");
     }
 
     #[test]
