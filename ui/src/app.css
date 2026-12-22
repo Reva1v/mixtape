@@ -48,6 +48,18 @@
 /* --glow itself changes at once; only the few elements that paint it fade to the new
    colour. Transitioning an inherited property on :root would restyle the whole
    document on every frame of the fade. */
+/* What opens from the player bar (the equalizer, its menus): one place, just above the bar. */
+.above-bar {
+  --above-bar: calc(var(--player-h) + 2 * var(--gap) + var(--bar-h, 0px));
+  bottom: var(--above-bar);
+  /* The window's caption buttons stay reachable above it. */
+  max-height: calc(100vh - var(--above-bar) - 40px);
+}
+.above-bar.embedded {
+  --above-bar: calc(var(--player-h) + 14px + var(--gap) + var(--bar-h, 0px));
+  max-height: calc(100vh - var(--above-bar) - var(--gap));
+}
+
 [data-page-glow] {
   transition: --page-glow 1.1s cubic-bezier(0.4, 0, 0.2, 1);
 }

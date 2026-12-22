@@ -13,16 +13,9 @@
   import SleepTimer from "./SleepTimer.svelte";
   import IconMore from "~icons/solar/menu-dots-bold";
 
-  let button = $state<HTMLButtonElement>();
   const smooth = springCurve(springs.smooth);
 
-  /** Above the button: the bar is at the bottom of the window. */
-  function at(open: (x: number, y: number) => void) {
-    if (!button) return;
-    const r = button.getBoundingClientRect();
-    open(r.left, r.top - 6);
-  }
-  const openSleep = () => at(openSleepMenu);
+  const openSleep = () => openSleepMenu();
 
   // «Z» while no timer runs; with one its own button answers.
   let seen = layout.sleepMenu;
@@ -40,7 +33,6 @@
   <div class="shrink-0 whitespace-nowrap" transition:slide={{ axis: "x", ...smooth }}><SleepTimer /></div>
 {/if}
 <button
-  bind:this={button}
   type="button"
   aria-label={t.trackRow.more}
   aria-haspopup="menu"
@@ -48,7 +40,7 @@
   data-player-more
   {@attach pressable(0.86)}
   class="grid size-8 place-items-center rounded-md text-[#8a8a8e] transition-colors hover:text-ink"
-  onclick={() => at((x, y) => menu.show(playerMoreMenu(openSleep), x, y))}
+  onclick={() => menu.dock(playerMoreMenu(openSleep))}
 >
   <IconMore class="size-[19px]" />
 </button>

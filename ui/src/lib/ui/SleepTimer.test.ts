@@ -87,6 +87,17 @@ describe("the «⋯» menu of the player bar", () => {
     layout.fullscreen = false;
   });
 
+  it("stands above the bar, and so does the timer's menu; at a point it does not", () => {
+    menu.dock(items());
+    expect(menu).toMatchObject({ open: true, docked: true });
+    menu.close();
+    openSleepMenu();
+    expect(menu).toMatchObject({ open: true, docked: true });
+    openSleepMenu(10, 20);
+    expect(menu).toMatchObject({ open: true, docked: false, x: 10, y: 20 });
+    menu.close();
+  });
+
   it("greys the full-screen player with no track", () => {
     player.track = null;
     expect(items()[1].disabled).toBe(true);

@@ -105,7 +105,7 @@
   aria-labelledby={titleId}
   tabindex="-1"
   data-eq-panel
-  class="eq-panel fixed right-(--gap) z-[45] flex w-[640px] max-w-[calc(100vw-2*var(--gap))] flex-col rounded-xl bg-raised shadow-pop ring-1 ring-line outline-none
+  class="above-bar fixed right-(--gap) z-[45] flex w-[640px] max-w-[calc(100vw-2*var(--gap))] flex-col rounded-xl bg-raised shadow-pop ring-1 ring-line outline-none
     {embedded ? 'embedded' : ''}"
   onkeydown={(e) => panelKey(e, store)}
   transition:rise={{ y: 12 }}
@@ -212,16 +212,3 @@
     {/if}
   </div>
 </div>
-
-<style>
-  .eq-panel {
-    --eq-bottom: calc(var(--player-h) + 2 * var(--gap) + var(--bar-h, 0px));
-    bottom: var(--eq-bottom);
-    /* The window's caption buttons stay reachable above it. */
-    max-height: calc(100vh - var(--eq-bottom) - 40px);
-  }
-  .eq-panel.embedded {
-    --eq-bottom: calc(var(--player-h) + 14px + var(--gap) + var(--bar-h, 0px));
-    max-height: calc(100vh - var(--eq-bottom) - var(--gap));
-  }
-</style>

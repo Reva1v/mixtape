@@ -6,6 +6,6 @@ import type { EqBand } from "./EqBand";
  */
 export type Parsed = { bands: Array<EqBand>, 
 /**
- * Numbers of the lines that were not understood, from 1.
+ * Numbers of the lines that were not taken, from 1: not understood, or past the limit.
  */
 skipped: Array<number>, };
