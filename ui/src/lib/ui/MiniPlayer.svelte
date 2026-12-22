@@ -29,7 +29,7 @@
   import IconLyrics from "~icons/solar/microphone-2-linear";
   import IconExpand from "~icons/solar/maximize-square-3-linear";
   import IconMini from "~icons/solar/to-pip-linear";
-  import IconEq from "~icons/solar/slider-vertical-linear";
+  import IconEq from "~icons/solar/tuning-linear";
   import { mini } from "$lib/stores/mini";
   import { embedded } from "$lib/ipc/embed";
 

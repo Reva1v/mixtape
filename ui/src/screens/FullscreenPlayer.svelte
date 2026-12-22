@@ -25,7 +25,7 @@
   import Timeline from "$lib/ui/Timeline.svelte";
   import Volume from "$lib/ui/Volume.svelte";
   import { eq } from "$lib/stores/eq.svelte";
-  import IconEq from "~icons/solar/slider-vertical-linear";
+  import IconEq from "~icons/solar/tuning-linear";
   import { openSleepMenu, sleepItemLabel } from "$lib/ui/sleepActions";
   import IconMoon from "~icons/solar/moon-sleep-linear";
   import ContinueButton from "$lib/ui/ContinueButton.svelte";

@@ -150,23 +150,23 @@ F is merged before wave 1; A, B, U before wave 2. Files are disjoint inside a wa
 
 ## Phase 7: Agent V — panel (US1–US3, US5–US7), wave 2, parallel with S
 
-- [ ] T039 [US1] i18n `ui/src/lib/i18n/{en,uk,ru}/eq.ts` and the `index.ts` files, texts of the plan's table (skill `i18n-keys`). Test: same keys in
+- [X] T039 [US1] i18n `ui/src/lib/i18n/{en,uk,ru}/eq.ts` and the `index.ts` files, texts of the plan's table (skill `i18n-keys`). Test: same keys in
   the three languages, plural forms 1/2/5/11/21
-- [ ] T040 [US1] `EqPanel.svelte` and its mount in `App.svelte`: layout, focus in and back, Esc, switch, expert switch, headroom line, reset, undo
+- [X] T040 [US1] `EqPanel.svelte` and its mount in `App.svelte`: layout, focus in and back, Esc, switch, expert switch, headroom line, reset, undo
   keys. Tests (SSR): dialog label, headroom text, simple vs expert content, off state
-- [ ] T041 [US3] Compare button (hold, keyboard, click without hold, every release path). Tests of its small state machine: each path
+- [X] T041 [US3] Compare button (hold, keyboard, click without hold, every release path). Tests of its small state machine: each path
   ends in «released»
-- [ ] T042 [US2] `EqPresets.svelte`: chips, «Custom», save through `prompt`, rename and delete in the context menu. Tests: active chip, no
+- [X] T042 [US2] `EqPresets.svelte`: chips, «Custom», save through `prompt`, rename and delete in the context menu. Tests: active chip, no
   menu on built-ins
-- [ ] T043 [US5] `EqBandFields.svelte`: type, frequency, gain, Q, on, delete for the selected dot. Tests: labels, limits, disabled «add» at 12
-- [ ] T044 [US6] `HeadphonePicker.svelte` and the headphones row: search (150 ms debounce, stale answers dropped), models, profiles, strength, remove,
+- [X] T043 [US5] `EqBandFields.svelte`: type, frequency, gain, Q, on, delete for the selected dot. Tests: labels, limits, disabled «add» at 12
+- [X] T044 [US6] `HeadphonePicker.svelte` and the headphones row: search (150 ms debounce, stale answers dropped), models, profiles, strength, remove,
   attribution. Tests: author larger and before OPRA, both links, empty/none/loading states, no output, answer order
-- [ ] T045 [US7] `EqImport.svelte`: paste, choice of target (his curve takes at most 12), skipped lines, copy as text. Tests: both targets,
+- [X] T045 [US7] `EqImport.svelte`: paste, choice of target (his curve takes at most 12), skipped lines, copy as text. Tests: both targets,
   bad text, more than 12 for the curve
-- [ ] T046 [US1] Buttons in `MiniPlayer.svelte` and `FullscreenPlayer.svelte`, row in `Settings.svelte`. Tests: present, bright when on, hidden
+- [X] T046 [US1] Buttons in `MiniPlayer.svelte` and `FullscreenPlayer.svelte`, row in `Settings.svelte`. Tests: present, bright when on, hidden
   class in the narrow island bar
-- [ ] T047 [US1] `hotkeys.ts` (E, `fullLayoutOnly`, shortcuts list). Tests: toggles, ignored while typing, with Ctrl/Alt and in the mini window
-- [ ] T048 [US1] `ui/src/lib/ipc/mock.ts`: all commands, moving spectrum, a linked K11 correction, `scene=eq`, `eq=expert|picker|empty`. Gates:
+- [X] T047 [US1] `hotkeys.ts` (E, `fullLayoutOnly`, shortcuts list). Tests: toggles, ignored while typing, with Ctrl/Alt and in the mini window
+- [X] T048 [US1] `ui/src/lib/ipc/mock.ts`: all commands, moving spectrum, a linked K11 correction, `scene=eq`, `eq=expert|picker|empty`. Gates:
   `pnpm --dir ui check`, `test`
 
 ## Phase 8: After merge (orchestrator, once)

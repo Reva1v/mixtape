@@ -29,7 +29,7 @@
   import { updates } from "$lib/stores/updates.svelte";
   import Switch from "$lib/ui/Switch.svelte";
   import { eq } from "$lib/stores/eq.svelte";
-  import IconEq from "~icons/solar/slider-vertical-linear";
+  import IconEq from "~icons/solar/tuning-linear";
   import Slider from "$lib/ui/Slider.svelte";
   import IntegrationsSettings from "$lib/ui/IntegrationsSettings.svelte";
   import PhoneSettings from "$lib/ui/PhoneSettings.svelte";

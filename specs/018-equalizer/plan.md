@@ -324,7 +324,7 @@ Picking a preset copies its bands into the curve. The stored bands are what soun
 | nothing | No such headphones in the database | Таких навушників у базі немає | Таких наушников в базе нет |
 | profiles(n) | {n} profiles (plural) | {n} профіль/профілі/профілів | {n} профиль/профиля/профилей |
 | by(author) | by {author} | автор: {author} | автор: {author} |
-| variesHint | Measurements of one model differ: try several and lower the strength if it is too much | Вимірювання однієї моделі різняться: спробуйте кілька й зменште силу, якщо забагато | Измерения одной модели отличаются: попробуйте несколько и уменьшите силу, если слишком |
+| variesHint | Measurements of one model differ: try several and lower the strength if it is too much | Вимірювання однієї моделі різняться: спробуйте кілька й зменште силу, якщо звук змінився надто помітно | Измерения одной модели отличаются: попробуйте несколько и уменьшите силу, если звук изменился слишком заметно |
 | opra | Profiles from OPRA, an open database of headphone corrections (CC BY-SA 4.0) | Профілі з OPRA, відкритої бази корекцій навушників (CC BY-SA 4.0) | Профили из OPRA, открытой базы коррекций наушников (CC BY-SA 4.0) |
 | opraLink · licence | About OPRA · Licence | Про OPRA · Ліцензія | Об OPRA · Лицензия |
 | paste | Paste a profile | Вставити профіль | Вставить профиль |
