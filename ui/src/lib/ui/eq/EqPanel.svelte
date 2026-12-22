@@ -29,7 +29,15 @@
   import IconSpectrum from "~icons/solar/soundwave-linear";
   import IconCopy from "~icons/solar/copy-linear";
 
-  let { store = eq }: { store?: EqStore } = $props();
+  let {
+    store = eq,
+    fill = false,
+  }: {
+    store?: EqStore;
+    /** Inside Droplet Island: a page over the whole content area instead of a floating panel, which
+     * would cover half of it at a time. The graph takes the height that is left. */
+    fill?: boolean;
+  } = $props();
 
   const titleId = $props.id();
   const texts = $derived({ ...t.eq, tag: locale.tag });
@@ -49,6 +57,12 @@
       return ms();
     },
   });
+  /** With `fill`: what the graph gets, and its size does not jump when the band fields open. */
+  let graphRoom = $state(0);
+  const GRAPH_MIN = 120;
+  const graph = $derived(
+    fill ? Math.max(GRAPH_MIN, graphRoom || GRAPH_MIN) : Math.round(graphHeight.current),
+  );
   /** The main page's height, which the other pages keep so the panel does not jump. */
   let mainHeight = $state(0);
   let focused = false;
@@ -105,18 +119,21 @@
   aria-labelledby={titleId}
   tabindex="-1"
   data-eq-panel
-  class="above-bar fixed right-(--gap) z-[45] flex w-[640px] max-w-[calc(100vw-2*var(--gap))] flex-col rounded-xl bg-raised shadow-pop ring-1 ring-line outline-none
-    {embedded ? 'embedded' : ''}"
+  data-fill={fill || undefined}
+  class="flex flex-col rounded-xl outline-none {fill
+    ? '@container absolute inset-0 z-30 bg-panel'
+    : `above-bar fixed right-(--gap) z-[45] w-[640px] max-w-[calc(100vw-2*var(--gap))] bg-raised shadow-pop ring-1 ring-line ${embedded ? 'embedded' : ''}`}"
   onkeydown={(e) => panelKey(e, store)}
   transition:rise={{ y: 12 }}
 >
-  <header class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 px-4 {short ? 'pt-2 pb-2' : 'pt-3 pb-2.5'}">
+  <header class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 {fill ? 'pt-6 pr-6 pb-2.5 pl-7' : short ? 'px-4 pt-2 pb-2' : 'px-4 pt-3 pb-2.5'}">
     <h2 id={titleId} class="text-[15px] font-semibold text-ink">{t.eq.title}</h2>
     <Switch checked={settings.on} label={t.eq.turnOn} onchange={(on) => store.setOn(on)} />
     <div class="ml-auto flex items-center gap-1">
       {#if page === "main"}
         <span class="mr-1.5 flex items-center gap-2 text-[12.5px] text-ink-2">
-          <span aria-hidden="true">{t.eq.expert}</span>
+          <!-- No room for the word beside an open queue; the switch says it itself. -->
+          <span aria-hidden="true" class={fill ? "@max-[460px]:hidden" : ""}>{t.eq.expert}</span>
           <Switch checked={settings.expert} label={t.eq.expert} onchange={(v) => store.setExpert(v)} />
         </span>
         <button type="button" aria-label={t.eq.undo} data-tip={t.eq.undo} data-eq-undo class={iconClass} disabled={!store.canUndo} onclick={() => store.undo()}>
@@ -138,13 +155,14 @@
         </button>
       {/if}
       <button type="button" aria-label={t.eq.close} data-tip={t.eq.close} data-eq-close class={iconClass} onclick={() => (store.open = false)}>
-        <IconClose class="size-[19px]" />
+        <!-- On the page: the size and place of the button that leaves Mixtape, which it covers. -->
+        <IconClose class={fill ? "size-[18px]" : "size-[19px]"} />
       </button>
     </div>
   </header>
 
   <!-- One cell for every page, so one fades into the next in the same place. -->
-  <div class="grid min-h-0 grid-cols-[minmax(0,1fr)] overflow-y-auto px-4 pt-0.5 pb-3 *:col-start-1 *:row-start-1">
+  <div class="grid min-h-0 grid-cols-[minmax(0,1fr)] overflow-y-auto pt-0.5 *:col-start-1 *:row-start-1 {fill ? 'flex-1 px-7 pb-4' : 'px-4 pb-3'}">
     {#if store.loadFailed && !store.ready}
       <div transition:fadeSpring class="flex flex-col items-center gap-3 py-14" data-eq-load-failed>
         <div class="text-[13px] text-ink-2">{t.eq.loadFailed}</div>
@@ -159,23 +177,32 @@
             <div class="animate-pulse h-7 rounded-full bg-fill-1" style:width="{w}px"></div>
           {/each}
         </div>
-        <div class="animate-pulse rounded-lg bg-fill-1" style:height="{curveHeight(innerHeight)}px"></div>
+        <div class="animate-pulse rounded-lg bg-fill-1 {fill ? 'min-h-[120px] flex-1' : ''}" style:height={fill ? undefined : `${curveHeight(innerHeight)}px`}></div>
         <div class="animate-pulse h-9 rounded-lg bg-fill-1"></div>
         <div class="animate-pulse h-[52px] rounded-lg bg-fill-1"></div>
       </div>
     {:else if page === "picker"}
-      <div transition:fadeSpring style:height="{Math.max(360, mainHeight || 440)}px" class="max-h-[calc(100vh-var(--player-h)-160px)]">
+      <div transition:fadeSpring style:height={fill ? undefined : `${Math.max(360, mainHeight || 440)}px`} class={fill ? "min-h-0" : "max-h-[calc(100vh-var(--player-h)-160px)]"}>
         <HeadphonePicker {store} />
       </div>
     {:else if page === "import"}
-      <div transition:fadeSpring style:height="{Math.max(320, mainHeight || 440)}px" class="max-h-[calc(100vh-var(--player-h)-160px)]">
+      <div transition:fadeSpring style:height={fill ? undefined : `${Math.max(320, mainHeight || 440)}px`} class={fill ? "min-h-0" : "max-h-[calc(100vh-var(--player-h)-160px)]"}>
         <EqImport {store} />
       </div>
     {:else}
-      <div transition:fadeSpring class="flex flex-col self-start {short ? 'gap-2' : 'gap-3'}" bind:clientHeight={mainHeight}>
-        <EqPresets {store} />
-        <div>
-          <EqCurve bind:this={curve} {store} {texts} height={Math.round(graphHeight.current)} />
+      <div transition:fadeSpring class="flex flex-col {fill ? '*:shrink-0' : 'self-start'} {short ? 'gap-2' : 'gap-3'}" bind:clientHeight={mainHeight}>
+        <EqPresets {store} full={fill} />
+        <div class={fill ? "flex flex-1 flex-col" : ""}>
+          <!-- The graph lies over its place, so its height never feeds back into the measure. -->
+          <div
+            class={fill ? "relative flex-1" : ""}
+            style:min-height={fill ? `${GRAPH_MIN}px` : undefined}
+            bind:clientHeight={graphRoom}
+          >
+            <div class={fill ? "absolute inset-0" : ""}>
+              <EqCurve bind:this={curve} {store} {texts} height={graph} />
+            </div>
+          </div>
           {#if settings.expert}
             <!-- The gap is inside, so it opens together with the fields. -->
             <div transition:slide={{ duration: ms(), easing: smooth.easing }} class={short ? "pt-2" : "pt-3"}>

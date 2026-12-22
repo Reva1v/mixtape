@@ -50,6 +50,13 @@
   import IconForward from "~icons/solar/alt-arrow-right-linear";
   import IconLeave from "~icons/solar/close-circle-linear";
 
+  /** In the island the equalizer is a page of the content area; over the full-screen player it
+   * floats there too. */
+  const eqAsPage = $derived(embedded && !(layout.fullscreen && player.track));
+
+  // The page covers the others, so going to one of them leaves it.
+  onMount(() => router.onChange(() => { if (eqAsPage) eq.open = false; }));
+
   onMount(() => {
     player.init().catch((e) => console.error("player init failed", e));
     void downloads.init();
@@ -250,6 +257,9 @@
           </div>
           {/key}
         </main>
+        {#if eq.open && eqAsPage}
+          <EqPanel fill />
+        {/if}
       </div>
 
       <!-- Side panel: the column width animates, so the content area narrows smoothly;
@@ -281,7 +291,7 @@
   <FullscreenPlayer />
 {/if}
 
-{#if eq.open && !layout.mini}
+{#if eq.open && !layout.mini && !eqAsPage}
   <EqPanel />
 {/if}
 
