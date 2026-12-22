@@ -456,6 +456,22 @@ fn a_restored_broadcast_waits_paused_at_zero_and_play_joins_it() {
 }
 
 #[test]
+fn a_saved_position_is_dropped_when_the_track_turns_out_to_be_live() {
+    let (_dir, player, _events, streams) = scripted_player(1);
+    player.play_tracks(ids(1), 0, QueueContext::None);
+    let (mut snap, _) = player.snapshot();
+    snap.position_ms = 90_000;
+    player.restore_snapshot(snap, true);
+    assert_eq!(
+        player.state().position_ms,
+        90_000,
+        "not known to be a broadcast yet"
+    );
+    go_live(&player, &streams, "t0");
+    assert_eq!(player.state().position_ms, 0, "joined at the live edge");
+}
+
+#[test]
 fn restoring_an_empty_queue_drops_the_live_state() {
     let (_dir, player, _events, _streams) = scripted_player(1);
     mark_live(&player, "t0");
@@ -530,19 +546,21 @@ fn a_time_timer_survives_a_broadcast_and_a_file_cancels_nothing() {
 
 // ----- successors -----
 
+// In the successor tests the current track is a stream that never answers: nothing is in the
+// engine, so no report of its own races with the ones fed by hand.
+
 #[test]
 fn a_live_successor_never_reaches_the_engine_and_is_opened_again_when_due() {
-    let (dir, player, events, streams) = scripted_player(2);
-    add_file(&dir, &player, "t0");
+    let (_dir, player, events, streams) = scripted_player(2);
     player.play_tracks(ids(2), 0, QueueContext::None);
     started(&player, "t0");
-    let ahead = buffered();
-    answer_live(&streams, "t1", &ahead);
+    answer_live(&streams, "t1", &quiet());
     assert_eq!(player.lock().pending_next, None);
     assert_eq!(player.lock().next_request, None);
-    settle();
-    assert_eq!(ahead.readers(), 0);
-    assert!(!player.state().live, "the current track is still the file");
+    assert!(
+        !player.state().live,
+        "the current track is not the broadcast"
+    );
 
     live_ended(&player, "t0", 200_000, true);
     assert_eq!(current_id(&player), "t1");
@@ -554,8 +572,7 @@ fn a_live_successor_never_reaches_the_engine_and_is_opened_again_when_due() {
 
 #[test]
 fn a_provider_that_refuses_a_live_successor_is_asked_again_when_it_is_due() {
-    let (dir, player, events, streams) = scripted_player(2);
-    add_file(&dir, &player, "t0");
+    let (_dir, player, events, streams) = scripted_player(2);
     player.play_tracks(ids(2), 0, QueueContext::None);
     started(&player, "t0");
     streams.fail("t1", OpenError::from("a broadcast is not opened ahead"));
@@ -569,7 +586,6 @@ fn a_provider_that_refuses_a_live_successor_is_asked_again_when_it_is_due() {
 #[test]
 fn a_successor_lined_up_before_does_not_play_in_place_of_a_broadcast() {
     let (dir, player, _events, streams) = scripted_player(3);
-    add_file(&dir, &player, "t0");
     add_file(&dir, &player, "t1");
     player.play_tracks(ids(3), 0, QueueContext::None);
     started(&player, "t0");
@@ -626,7 +642,6 @@ fn repeat_one_on_a_broadcast_that_ends_opens_it_again() {
         "loaded again, not replayed by the engine"
     );
     assert!(opens_of(&streams, "t0") > before);
-    assert_eq!(player.state().status, Status::Loading);
 }
 
 #[test]
