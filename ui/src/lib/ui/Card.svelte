@@ -9,6 +9,7 @@
   import { liftable, pressable } from "$lib/motion";
   import IconMusic from "~icons/solar/music-note-2-linear";
   import ArtistLinks from "./ArtistLinks.svelte";
+  import LiveBadge from "./LiveBadge.svelte";
   import type { ArtistRef } from "$lib/ipc/bindings/ArtistRef";
   import { menu as contextMenu, type MenuItem } from "$lib/stores/overlay.svelte";
 
@@ -25,12 +26,14 @@
     onplay?: () => void;
     /** This card is what is playing: the button pauses and resumes, and stays visible. */
     current?: boolean;
+    /** A live broadcast: a «LIVE» pill on the cover. */
+    live?: boolean;
     oncontextmenu?: (e: MouseEvent) => void;
     /** Right-click menu items, built when the menu opens. */
     menu?: () => MenuItem[];
   }
 
-  let { coverKey, title, subtitle, artists, meta, round = false, onopen, onplay, oncontextmenu, menu, current = false }: Props = $props();
+  let { coverKey, title, subtitle, artists, meta, round = false, onopen, onplay, oncontextmenu, menu, current = false, live = false }: Props = $props();
   const showPause = $derived(current && player.playing);
   // A cover announced after its load failed is tried again (`coverReady`).
   let failed = $derived((void coverKey, void coverReady.version(coverKey), false));
@@ -77,6 +80,10 @@
           <div class="grid size-full place-items-center text-ink-3"><IconMusic class="size-10" /></div>
         {/if}
       </button>
+      {#if live}
+        <!-- Bottom left: the play button owns the other corner. Clicks go through to the cover. -->
+        <LiveBadge pill class="pointer-events-none absolute bottom-2.5 left-2.5 bg-black/70" />
+      {/if}
       {#if onplay}
         <button
           type="button"

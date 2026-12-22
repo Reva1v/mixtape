@@ -136,6 +136,13 @@ describe("the sleep menu", () => {
     });
   });
 
+  it("disables «Until end of track» for a live broadcast and says why, the presets stay", () => {
+    const items = sleepMenuItems(undefined, true, actions(), true);
+    expect(find(items, t.sleep.endOfTrack)).toMatchObject({ disabled: true, hint: t.sleep.liveNoEnd });
+    expect(find(items, t.sleep.minutes(15))).not.toHaveProperty("disabled");
+    expect(find(sleepMenuItems(undefined, true, actions(), false), t.sleep.endOfTrack)).not.toHaveProperty("hint");
+  });
+
   it("marks the current choice", () => {
     const checked = (v: SleepView) =>
       labelled(sleepMenuItems(v, true, actions()))

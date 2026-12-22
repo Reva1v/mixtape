@@ -31,7 +31,7 @@ export async function stopSleep() {
  * the bar's moon, or where the full-screen player's cover was right-clicked. */
 export function openSleepMenu(x: number, y: number) {
   const actions = { set: startSleep, custom: () => (layout.sleepCustom = true), off: stopSleep };
-  menu.show(sleepMenuItems(player.sleep, !!player.track, actions), x, y);
+  menu.show(sleepMenuItems(player.sleep, !!player.track, actions, player.state.live), x, y);
 }
 
 /** «Sleep timer», with the time left while one runs: the label of a menu item that opens it. */

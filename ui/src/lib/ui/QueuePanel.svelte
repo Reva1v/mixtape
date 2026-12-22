@@ -21,6 +21,7 @@
   import { dividerAt, queueRows, toQueueIndex, toRow, type QueueRow } from "$lib/stores/queueRows";
   import Cover from "./Cover.svelte";
   import Equalizer from "./Equalizer.svelte";
+  import LiveBadge from "./LiveBadge.svelte";
   import IconButton from "./IconButton.svelte";
   import IconX from "~icons/solar/close-circle-linear";
   import IconStream from "~icons/solar/cloud-linear";
@@ -361,6 +362,7 @@
 
 {#snippet row(e: QueueEntry, i: number, isCurrent: boolean)}
   {@const grey = unplayableOf(e.track)}
+  {@const live = player.isLive(e.track.id, e.live)}
   <div
     role="listitem"
     data-row=""
@@ -377,7 +379,7 @@
     onpointerdown={(ev) => !isCurrent && down(ev, i, e.uid)}
     oncontextmenu={(ev) => {
       ev.preventDefault();
-      menu.show(trackMenu(e.track), ev.clientX, ev.clientY);
+      menu.show(trackMenu(e.track, { live }), ev.clientX, ev.clientY);
     }}
   >
     <div class={grey ? "opacity-50" : ""}><Cover coverKey={e.track.coverKey} size={40} rounded="sm" /></div>
@@ -394,9 +396,9 @@
       <div class="truncate text-[12px] text-ink-3"><ArtistLinks artists={e.track.artists} />{#if grey}{e.track.artists.length > 0 ? "\u00a0·\u00a0" : ""}<span data-unplayable-label>{t.unplayable[grey.kind]}</span>{:else}<TrackCounts track={e.track} lead={e.track.artists.length > 0} />{/if}</div>
     </div>
     {#if isCurrent}
-      <span class="text-[12px] text-ink-3 tnum">{formatTime(e.track.durationMs)}</span>
+      {#if live}<LiveBadge pill class="bg-fill-2" />{:else}<span class="text-[12px] text-ink-3 tnum">{formatTime(e.track.durationMs)}</span>{/if}
     {:else}
-      <span class="text-[12px] text-ink-3 tnum group-hover:hidden">{formatTime(e.track.durationMs)}</span>
+      {#if live}<LiveBadge pill class="bg-fill-2 group-hover:hidden" />{:else}<span class="text-[12px] text-ink-3 tnum group-hover:hidden">{formatTime(e.track.durationMs)}</span>{/if}
       <IconButton label={t.queuePanel.remove} size="sm" class="hidden group-hover:inline-grid" onclick={() => invoke("queue_remove", { uid: e.uid })}>
         <IconX />
       </IconButton>

@@ -9,4 +9,4 @@ import type { Track } from "./Track";
  * One card of a shelf. Tracks are stored rows (`remote` until played), so they play and
  * have the usual track menu; the rest are light cards that open their page by id.
  */
-export type ShelfItem = { "kind": "track", track: Track, } | { "kind": "album", id: AlbumId, title: string, artists: Array<ArtistRef>, year?: number, coverKey?: string, } | { "kind": "playlist", id: PlaylistId, title: string, subtitle?: string, coverKey?: string, } | { "kind": "artist", id: ArtistId, name: string, coverKey?: string, } | { "kind": "mix", playlistId: string, title: string, subtitle?: string, coverKey?: string, };
+export type ShelfItem = { "kind": "track", track: Track, live?: boolean, } | { "kind": "album", id: AlbumId, title: string, artists: Array<ArtistRef>, year?: number, coverKey?: string, } | { "kind": "playlist", id: PlaylistId, title: string, subtitle?: string, coverKey?: string, } | { "kind": "artist", id: ArtistId, name: string, coverKey?: string, } | { "kind": "mix", playlistId: string, title: string, subtitle?: string, coverKey?: string, };

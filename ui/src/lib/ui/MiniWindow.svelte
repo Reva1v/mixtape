@@ -11,6 +11,7 @@
   import { pressable } from "$lib/motion";
   import { setLiked } from "./trackMenu";
   import Cover from "./Cover.svelte";
+  import LiveBadge from "./LiveBadge.svelte";
   import PauseGlyph from "./PauseGlyph.svelte";
   import PlayGlyph from "./PlayGlyph.svelte";
   import Volume from "./Volume.svelte";
@@ -68,7 +69,10 @@
     <div class="min-w-0 pr-8">
       <div class="truncate text-[14px] leading-tight font-medium text-ink">{track?.title ?? t.player.nothing}</div>
       {#if track}
-        <div class="mt-0.5 truncate text-[12.5px] text-ink-3">{track.artists.map((a) => a.name).join(", ")}</div>
+        <div class="mt-0.5 flex items-center gap-2 text-[12.5px] text-ink-3">
+          {#if player.state.live}<LiveBadge />{/if}
+          <span class="min-w-0 truncate">{track.artists.map((a) => a.name).join(", ")}</span>
+        </div>
       {/if}
     </div>
 
@@ -137,8 +141,10 @@
     <Volume popout />
   </div>
 
-  <!-- Progress: full width, slid left by what is still to play. -->
-  <div class="pointer-events-none absolute inset-x-0 bottom-0 h-[3px] overflow-hidden bg-white/[0.08]">
-    <div class="h-full bg-ink/80" style:transform="translateX({pct - 100}%)"></div>
-  </div>
+  <!-- Progress: full width, slid left by what is still to play. A live broadcast has none. -->
+  {#if !player.state.live}
+    <div data-progress class="pointer-events-none absolute inset-x-0 bottom-0 h-[3px] overflow-hidden bg-white/[0.08]">
+      <div class="h-full bg-ink/80" style:transform="translateX({pct - 100}%)"></div>
+    </div>
+  {/if}
 </div>
