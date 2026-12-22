@@ -2,6 +2,8 @@
 
 Date: 2026-12-22. Purpose: let the owner decide whether to build the feature at all.
 
+> **Later the same day the owner decided**: build rooms, over direct P2P, without our own server. The verdicts in section 4 are from before that decision; the detailed P2P comparison is in design.md, section 2.
+
 Marks: **[V]** read in a primary source (official docs, source code, our code). **[S]** secondary source or a search summary only. **[I]** our inference or arithmetic. **[?]** not verified. Web pages were mostly read through an extraction tool, so check a number on its page before relying on it in a contract or a bill.
 
 ## 1. What decides the design
@@ -97,9 +99,9 @@ What we need: 2–10 members, small messages, a few a minute, works on home and 
 | Option | Reach | Members see each other's IP | Money | New crates in our lock [V, resolved with cargo, not built] | Verdict |
 |---|---|---|---|---|---|
 | Existing peer link (LAN / Tailscale) | Only own network; friends need Tailscale. Free plan: 6 users [V24] | Yes | 0 | 0 | Good for testing, not for friends |
-| Relay, serverless with per-room object (Cloudflare Durable Objects) | Outgoing port 443, works on most networks. **Throttled in Russia** (below) | No | 0 on the free plan | WebSocket client: 6 | **Recommended** |
+| Relay, serverless with per-room object (Cloudflare Durable Objects) | Outgoing port 443, works on most networks. **Throttled in Russia** (below) | No | 0 on the free plan | WebSocket client: 6 | Recommended before the owner's decision; now the reserve |
 | Relay on a VPS | Same, address of our choice | No | Hetzner CX23 from €5.99, CAX11 from €6.49 a month before VAT, both shown as unavailable on 2026-12-22 [V25] | 6 | Works, but a machine to patch |
-| iroh (P2P with public relays) | Direct in "roughly 9 out of 10" by its own FAQ [V26], relay otherwise | **Yes**; a relay-only mode is listed as upcoming [V26] | 0 on public relays: "development and hobby use only", no SLA [V27]; Pro $19/month [V28] | 73 on the PC, 76 on the phone; needs Rust 1.91, our workspace declares 1.89 | Second choice: no server of our own |
+| iroh (P2P with public relays) | Direct in "roughly 9 out of 10" by its own FAQ [V26], relay otherwise | **Yes**; the docs list a relay-only mode as upcoming, yet also show a setting for "relay connections only" (design.md 3.1) [V26] | 0 on public relays: "development and hobby use only", no SLA [V27]; Pro $19/month [V28] | 73 on the PC, 76 on the phone; needs Rust 1.91, our workspace declares 1.89 | **Chosen way** after the owner's decision |
 | WebRTC data channels | Needs signalling anyway, plus TURN for part of the users | Yes | Signalling + TURN | Not measured | Worst of both: a server and P2P |
 | libp2p | Needs own relays / bootstrap | Yes | — | Not measured | Too large for this |
 | MQTT cloud broker | Good | No | HiveMQ free: 100 connections, 10 GB/month [S29]; EMQX free: 1 M session minutes, 1 GB [S29] | small client | One credential inside a public app: anyone can read and flood all topics. Rejected |
