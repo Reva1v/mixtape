@@ -33,11 +33,11 @@
   const texts = $derived({ ...t.eq, tag: locale.tag });
   const settings = $derived(store.settings);
   const page = $derived(eqUi.page);
-  const short = $derived(isShort(innerHeight));
 
   let root = $state<HTMLDivElement>();
   let curve = $state<ReturnType<typeof EqCurve>>();
   let innerHeight = $state<number>();
+  const short = $derived(isShort(innerHeight));
   /** The main page's height, which the other pages keep so the panel does not jump. */
   let mainHeight = $state(0);
   let focused = false;
