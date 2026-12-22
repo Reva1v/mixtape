@@ -19,6 +19,7 @@ mixtape-audio = { path = "crates/audio" }
 mixtape-player = { path = "crates/player" }
 mixtape-sync = { path = "crates/sync" }
 mixtape-win = { path = "crates/win" }
+mixtape-headphones = { path = "crates/headphones" }
 
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

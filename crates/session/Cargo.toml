@@ -23,6 +23,7 @@ mixtape-library.workspace = true
 mixtape-artwork.workspace = true
 mixtape-player.workspace = true
 mixtape-audio.workspace = true
+mixtape-headphones.workspace = true
 mixtape-win.workspace = true
 mixtape-yt.workspace = true
 mixtape-sync.workspace = true

@@ -9,6 +9,10 @@ pub mod capture;
 mod crossfade;
 mod decoder;
 mod engine;
+mod eq;
+mod eq_presets;
+mod eq_stage;
+pub mod eq_text;
 mod fft;
 mod gain;
 mod live;
@@ -18,6 +22,7 @@ mod pipeline;
 mod resample;
 mod smart;
 mod sparse;
+mod spectrum;
 mod timeline;
 
 use std::fmt;
@@ -29,7 +34,12 @@ pub use decoder::{ProbeInfo, drop_segment_indexes, probe};
 #[cfg(feature = "bench")]
 #[doc(hidden)]
 pub use engine::bench;
-pub use engine::{Engine, EngineEvent};
+pub use engine::{Engine, EngineEvent, default_output};
+pub use eq::{
+    BandKind, Correction, EQ_FADE_MS, EqBand, EqConfig, MAX_CORRECTION_BANDS, MAX_CURVE_BANDS,
+    TOP_OF_RATE, device_key, headroom_db, response_db,
+};
+pub use eq_presets::{BuiltinPreset, PRESETS};
 pub use gain::gain_for;
 pub use live::{
     LIVE_MAX_BUFFER, LIVE_READ_AHEAD, LIVE_START_SEGMENTS, LiveBuffer, LiveFailed, LiveReader,
@@ -37,6 +47,9 @@ pub use live::{
 };
 pub use loudness::{Loudness, measure_loudness};
 pub use sparse::{READ_TIMEOUT, SparseCacheFile, SparseReader};
+pub use spectrum::{
+    SPECTRUM_BANDS, SPECTRUM_EVERY, SPECTRUM_FPS, SpectrumFrames, SpectrumSink,
+};
 pub use symphonia::core::io::MediaSource;
 
 #[derive(Debug, thiserror::Error)]

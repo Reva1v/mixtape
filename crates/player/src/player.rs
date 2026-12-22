@@ -9,7 +9,7 @@ use crate::prefetch::{self, OpenError, StreamProvider};
 use crate::queue::{Origin, Pass, Queue, QueueContext, Repeat};
 use crate::sleep::{EndDecision, RESTORE_MS, SleepAction, SleepRequest, SleepTimer, SleepView};
 use crate::state::{PlaybackState, QueueEntry, QueueView, Status};
-use mixtape_audio::{Engine, EngineEvent, Source, TrackAnalysis};
+use mixtape_audio::{Engine, EngineEvent, EqConfig, Source, SpectrumSink, TrackAnalysis};
 use mixtape_core::{AppError, AppResult, ErrorKind, Track, TrackId, Unplayable, tr, trf};
 use mixtape_library::{Db, analysis, live, repo, settings, stats, unplayable};
 use serde::{Deserialize, Serialize};
@@ -44,6 +44,8 @@ pub enum PlayerEvent {
     /// of the first track when `count` is 1, else the count; «nothing can be played» when the run
     /// ended the queue).
     Skipped { count: u32, message: String },
+    /// The engine opened an output: its name and rate (spec 018). Sent during a preview too.
+    Output { device: String, rate: u32 },
 }
 
 /// What [`Player::end_preview`] does with the state that was set aside.
@@ -1471,6 +1473,21 @@ impl Player {
         self.refresh_next();
     }
 
+    /// The equalizer's settings ([`Engine::set_eq`]).
+    pub fn set_eq(&self, config: EqConfig) {
+        self.engine.set_eq(config);
+    }
+
+    /// «Compare» ([`Engine::set_eq_compare`]).
+    pub fn set_eq_compare(&self, on: bool) {
+        self.engine.set_eq_compare(on);
+    }
+
+    /// Where the spectrum goes ([`Engine::set_spectrum`]).
+    pub fn set_spectrum(&self, sink: Option<SpectrumSink>) {
+        self.engine.set_spectrum(sink);
+    }
+
     pub fn set_repeat(&self, r: Repeat) {
         let mut inner = self.lock();
         inner.queue.set_repeat(r);
@@ -1822,6 +1839,9 @@ impl Player {
                 self.emit_state(&mut inner);
             }
             EngineEvent::NeedNext { .. } => self.refresh_next(),
+            EngineEvent::Output { device, rate } => {
+                (self.sink)(PlayerEvent::Output { device, rate });
+            }
             EngineEvent::Ended { id, played_ms, completed } => {
                 let id = TrackId(id);
                 if self.lock().preview.is_some() {
@@ -3344,6 +3364,28 @@ mod tests {
         at(&player, "t3", 51_000);
         assert_eq!(preview_ends(&events).len(), 1, "once");
         assert!(player.is_previewing(), "the host decides what happens next");
+    }
+
+    #[test]
+    fn an_opened_output_is_forwarded_during_a_preview_too() {
+        let (_dir, player, events, _streams) = busy_player();
+        let outputs = |events: &Events| {
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|e| match e {
+                    PlayerEvent::Output { device, rate } => Some((device.clone(), *rate)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        player.on_engine(EngineEvent::Output { device: "DAC".into(), rate: 96_000 });
+        assert_eq!(outputs(&events), [("DAC".to_owned(), 96_000)]);
+        player.preview(tid("t3"), 0, 30_000);
+        assert!(player.is_previewing());
+        player.on_engine(EngineEvent::Output { device: String::new(), rate: 44_100 });
+        assert_eq!(outputs(&events), [("DAC".to_owned(), 96_000), (String::new(), 44_100)]);
     }
 
     #[test]

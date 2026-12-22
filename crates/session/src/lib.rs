@@ -170,6 +170,17 @@ pub fn plugin(host: Arc<dyn Host>) -> TauriPlugin<Wry> {
             commands::discover::discover_close,
             commands::discover::discover_play_finds,
             commands::discover::discover_mix_finds,
+            commands::eq::eq_get,
+            commands::eq::eq_apply,
+            commands::eq::eq_save,
+            commands::eq::eq_compare,
+            commands::eq::eq_spectrum,
+            commands::eq::eq_spectrum_stop,
+            commands::eq::eq_text_parse,
+            commands::eq::eq_text_format,
+            commands::eq::eq_credit_open,
+            commands::headphones::headphones_search,
+            commands::headphones::headphones_profiles,
         ])
         .build()
 }

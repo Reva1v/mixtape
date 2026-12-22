@@ -5,6 +5,8 @@ pub mod library;
 pub mod link;
 pub mod dev;
 pub mod discover;
+pub mod eq;
+pub mod headphones;
 pub mod home;
 pub mod mix;
 pub mod peer;

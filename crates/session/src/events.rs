@@ -178,6 +178,8 @@ pub fn on_player_event(app: &AppHandle, ev: PlayerEvent) {
         PlayerEvent::Unplayable { track_id, unplayable } => emit_unplayable_changed(app, track_id, unplayable),
         // The discovery game took it above (`discover:preview ended`).
         PlayerEvent::PreviewEnded { .. } => {}
+        // The equalizer's `eq:output` event is not sent yet (spec 018).
+        PlayerEvent::Output { .. } => {}
         // The queue is about to end: fetch the mix that follows it (spec 013).
         PlayerEvent::AutoplayDue(req) => crate::commands::mix::autoplay(st.inner(), req),
     }

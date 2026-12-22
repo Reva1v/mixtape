@@ -3295,6 +3295,7 @@ dependencies = [
  "rtrb",
  "rubato",
  "serde",
+ "serde_json",
  "symphonia",
  "symphonia-adapter-libopus",
  "tempfile",
@@ -3311,6 +3312,14 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "ts-rs",
+]
+
+[[package]]
+name = "mixtape-headphones"
+version = "0.13.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3369,6 +3378,7 @@ dependencies = [
  "mixtape-artwork",
  "mixtape-audio",
  "mixtape-core",
+ "mixtape-headphones",
  "mixtape-library",
  "mixtape-player",
  "mixtape-recognize",

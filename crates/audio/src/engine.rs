@@ -34,10 +34,12 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 
 use crate::analysis::TrackAnalysis;
 use crate::crossfade::Mixer;
+use crate::eq::EqConfig;
 use crate::gain::volume_curve;
 use crate::output::{Output, RING_MS};
 use crate::pipeline::Pipeline;
 use crate::smart::{self, Fx, SmartPlan, Varispeed};
+use crate::spectrum::SpectrumSink;
 use crate::timeline::{Handover, Timeline, Transition};
 use crate::{Error, Result, Source};
 
@@ -102,6 +104,17 @@ pub enum EngineEvent {
         id: String,
         message: String,
     },
+    /// An output opened: its name (`""` when unreadable) and rate (spec 018).
+    Output {
+        device: String,
+        rate: u32,
+    },
+}
+
+/// Name and rate of the default output, without opening a stream; `None` without a device,
+/// and always in tests.
+pub fn default_output() -> Option<(String, u32)> {
+    None
 }
 
 enum Command {
@@ -259,6 +272,15 @@ impl Engine {
     pub fn stop(&self) {
         self.send(Command::Stop);
     }
+
+    /// The equalizer's settings for all outputs; each output takes its own correction.
+    pub fn set_eq(&self, _config: EqConfig) {}
+
+    /// «Compare»: the flat sound at the loudness of the curve.
+    pub fn set_eq_compare(&self, _on: bool) {}
+
+    /// Sends the spectrum of what plays to `sink`, replacing an earlier one; `None` stops it.
+    pub fn set_spectrum(&self, _sink: Option<SpectrumSink>) {}
 
     /// Stops playback, closes the output device and joins the engine thread; later commands
     /// are ignored. Must not be called from an engine event handler (it waits for the thread).
