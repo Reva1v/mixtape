@@ -1,6 +1,6 @@
 // The equalizer panel, its curve, presets, headphone correction and text import (spec 018).
 import type { eq as en } from "../en/eq";
-import { slavic } from "../plural";
+import { slavic, slavicUnit } from "../plural";
 
 export const eq: typeof en = {
   eq: {
@@ -35,7 +35,8 @@ export const eq: typeof en = {
     compare: "Сравнить",
     compareHint: "Удерживайте, чтобы услышать без эквалайзера с той же громкостью",
     spectrum: "Показывать спектр",
-    dot: (name: string, hz: string, db: string) => `${name}, ${hz} герц, ${db} децибел`,
+    dot: (name: string, hz: string, db: string, hzValue: number, dbValue: number) =>
+      `${name}, ${hz} ${slavicUnit(hzValue, "герц", "герца", "герц")}, ${db} ${slavicUnit(dbValue, "децибел", "децибела", "децибел")}`,
     plus: "плюс",
     minus: "минус",
     units: { hz: "Гц", khz: "кГц", db: "дБ" },

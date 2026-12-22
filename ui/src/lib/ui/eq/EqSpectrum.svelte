@@ -167,6 +167,18 @@
     }),
   );
 
+  // His switch: the waves grow out of the floor, or sink into it. Stands before the
+  // subscription and runs first, so that one goes on without a break while they sink.
+  $effect.pre(() => {
+    const on = store.spectrumOn;
+    untrack(() => {
+      const instant = store.reducedMotion;
+      sinking = !on && !instant && reveal.at(performance.now()) > 0;
+      reveal.turn(on, instant);
+      wake();
+    });
+  });
+
   $effect(() => {
     if (!wanted) return;
     return untrack(() =>
@@ -176,17 +188,6 @@
         wake();
       }),
     );
-  });
-
-  // His switch: the waves grow out of the floor, or sink into it.
-  $effect(() => {
-    const on = store.spectrumOn;
-    untrack(() => {
-      const instant = store.reducedMotion;
-      sinking = !on && !instant && reveal.at(performance.now()) > 0;
-      reveal.turn(on, instant);
-      wake();
-    });
   });
 
   // A new size, curve or a page shown again redraws what there is.

@@ -11,7 +11,7 @@ import type { EqView } from "$lib/ipc/bindings/EqView";
 import type { HeadphoneProfile } from "$lib/ipc/bindings/HeadphoneProfile";
 import type { OutputCorrection } from "$lib/ipc/bindings/OutputCorrection";
 import type { ProfileRef } from "$lib/ipc/bindings/ProfileRef";
-import { eqApply, eqCompare, eqGet, eqSave, onEqOutput } from "$lib/ipc/eq";
+import { eqApply, eqCompare, eqGet, eqSave, eqSpectrumStop, onEqOutput } from "$lib/ipc/eq";
 import { DEFAULT_RATE, headroom, scaled } from "$lib/eq/curve";
 import {
   addBand,
@@ -42,6 +42,7 @@ export interface EqDeps {
   apply: (s: EqSettings) => Promise<unknown>;
   save: (s: EqSettings) => Promise<EqSettings>;
   compare: (on: boolean) => Promise<unknown>;
+  stopSpectrum: () => Promise<unknown>;
   onOutput: (h: (o: EqOutput) => void) => Promise<unknown>;
   /** A save did not reach the disk. */
   failed: (e: unknown) => void;
@@ -61,6 +62,7 @@ const defaults = (): EqDeps => ({
   apply: eqApply,
   save: eqSave,
   compare: eqCompare,
+  stopSpectrum: eqSpectrumStop,
   onOutput: onEqOutput,
   failed: () => toasts.push(saveFailedText(), "error"),
   window: typeof window === "undefined" ? undefined : window,
@@ -185,6 +187,14 @@ export class EqStore {
   headroom = $derived.by(() =>
     headroom([...this.settings.curve, ...this.correctionBands], this.rate),
   );
+
+  /** A page that starts anew: what the one before it left on in the engine goes off (a reload,
+   * or the island taking its frame away, runs no clean-up). */
+  start(): Promise<void> {
+    void this.#deps.compare(false).catch(() => {});
+    void this.#deps.stopSpectrum().catch(() => {});
+    return this.load();
+  }
 
   async load(): Promise<void> {
     this.#listen();

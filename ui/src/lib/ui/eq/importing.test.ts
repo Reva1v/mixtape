@@ -32,7 +32,7 @@ describe("a pasted profile", () => {
     const failing = async () => {
       throw new Error("x");
     };
-    expect(await importProfile("junk", "correction", { parse: failing, store, name: "p" })).toEqual({ kind: "bad" });
+    expect(await importProfile("junk", "correction", { parse: failing, store, name: "p" })).toEqual({ kind: "error", message: "x" });
     expect(store.settings).toBe(before);
   });
 

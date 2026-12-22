@@ -1,6 +1,9 @@
 // Test data for the equalizer's tests: settings, a view, the graph's words in three languages
 // (the plan's table) and a core that only remembers what it was asked.
 
+import { eq as en } from "$lib/i18n/en/eq";
+import { eq as ru } from "$lib/i18n/ru/eq";
+import { eq as uk } from "$lib/i18n/uk/eq";
 import type { BandKind } from "$lib/ipc/bindings/BandKind";
 import type { EqBand } from "$lib/ipc/bindings/EqBand";
 import type { EqOutput } from "$lib/ipc/bindings/EqOutput";
@@ -58,7 +61,7 @@ const words = {
     title: "Equalizer",
     names: ["Bass", "Low mids", "Mids", "Presence", "Treble"],
     band: (n: number) => `Band ${n}`,
-    dot: (name: string, hz: string, db: string) => `${name}, ${hz} hertz, ${db} decibels`,
+    dot: en.eq.dot,
     plus: "plus",
     minus: "minus",
     units: { hz: "Hz", khz: "kHz", db: "dB" },
@@ -75,7 +78,7 @@ const words = {
     title: "Еквалайзер",
     names: ["Баси", "Нижня середина", "Середина", "Присутність", "Верхи"],
     band: (n: number) => `Смуга ${n}`,
-    dot: (name: string, hz: string, db: string) => `${name}, ${hz} герц, ${db} децибел`,
+    dot: uk.eq.dot,
     plus: "плюс",
     minus: "мінус",
     units: { hz: "Гц", khz: "кГц", db: "дБ" },
@@ -92,7 +95,7 @@ const words = {
     title: "Эквалайзер",
     names: ["Басы", "Нижняя середина", "Середина", "Присутствие", "Верхи"],
     band: (n: number) => `Полоса ${n}`,
-    dot: (name: string, hz: string, db: string) => `${name}, ${hz} герц, ${db} децибел`,
+    dot: ru.eq.dot,
     plus: "плюс",
     minus: "минус",
     units: { hz: "Гц", khz: "кГц", db: "дБ" },
@@ -116,6 +119,7 @@ export function fakeCore(initial: EqView = view()) {
     saved: [] as EqSettings[],
     compared: [] as boolean[],
     failed: 0,
+    spectrumStops: 0,
     /** Set to make saves fail. */
     broken: false,
     /** Set to hold saves until `release`. */
@@ -138,6 +142,7 @@ export function fakeCore(initial: EqView = view()) {
       return structuredClone(s);
     },
     compare: async (on) => void core.compared.push(on),
+    stopSpectrum: async () => void core.spectrumStops++,
     onOutput: async (h) => {
       core.emit = h;
     },

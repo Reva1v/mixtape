@@ -59,7 +59,7 @@
     void mini.init();
     void carry.init().catch((e) => console.error("carry init failed", e));
     // The bar's button and the Settings switch show whether the equalizer is on.
-    void eq.load();
+    void eq.start();
     const un = on<{ level: "info" | "error"; text: string }>("toast", (e) => toasts.push(e.text, e.level));
     // The tray menu's «Settings».
     const unSettings = on("app:open-settings", () => router.go({ name: "settings" }));

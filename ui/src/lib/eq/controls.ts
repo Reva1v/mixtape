@@ -123,8 +123,9 @@ export function createCurveControls(host: CurveHost, state: CurveState) {
       if (i === null) return;
       e.preventDefault();
       store.commit();
-      store.selected = i;
+      // Focus first: a number still being typed for another band is finished by it.
       host.focusDot(i, true);
+      store.selected = i;
       if (expert() && e.altKey) {
         store.edit((s) => toggleBand(s, i));
         return;

@@ -64,6 +64,8 @@
   <div aria-live="polite" data-eq-outcome class="text-[12.5px] leading-snug">
     {#if outcome?.kind === "bad"}
       <span class="text-danger">{t.eq.badText}</span>
+    {:else if outcome?.kind === "error"}
+      <span class="text-danger">{outcome.message}</span>
     {:else if outcome?.kind === "noOutput"}
       <span class="text-ink-2">{t.eq.noOutput}</span>
     {:else if outcome?.kind === "done"}

@@ -385,12 +385,15 @@ describe("the words of a dot", () => {
     expect(say("en", -3)).toBe("Bass, 80 hertz, minus 3 decibels");
     expect(say("en", 0)).toBe("Bass, 80 hertz, 0 decibels");
     expect(say("en", -0.04)).toBe("Bass, 80 hertz, 0 decibels");
-    expect(say("uk", 0.5)).toBe("Баси, 80 герц, плюс 0,5 децибел");
-    expect(say("uk", -3)).toBe("Баси, 80 герц, мінус 3 децибел");
+    expect(say("uk", 0.5)).toBe("Баси, 80 герц, плюс 0,5 децибела");
+    expect(say("uk", -3)).toBe("Баси, 80 герц, мінус 3 децибели");
     expect(say("uk", 0)).toBe("Баси, 80 герц, 0 децибел");
-    expect(say("ru", 0.5)).toBe("Басы, 80 герц, плюс 0,5 децибел");
-    expect(say("ru", -3)).toBe("Басы, 80 герц, минус 3 децибел");
+    expect(say("ru", 0.5)).toBe("Басы, 80 герц, плюс 0,5 децибела");
+    expect(say("ru", -3)).toBe("Басы, 80 герц, минус 3 децибела");
     expect(say("ru", 0)).toBe("Басы, 80 герц, 0 децибел");
+    expect(say("en", 1)).toBe("Bass, 80 hertz, plus 1 decibel");
+    expect(say("ru", 1)).toBe("Басы, 80 герц, плюс 1 децибел");
+    expect(say("ru", 11)).toBe("Басы, 80 герц, плюс 11 децибел");
   });
 
   it("writes the label's numbers for the language", () => {

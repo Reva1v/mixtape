@@ -401,6 +401,15 @@ describe("«Compare»", () => {
     expect(core.compared).toEqual([true, false]);
   });
 
+  it("is off after a page starts anew, and so is the spectrum of the page before", async () => {
+    const { core, deps } = fakeCore();
+    const store = createEqStore(deps);
+    await store.start();
+    expect(core.compared).toEqual([false]);
+    expect(core.spectrumStops).toBe(1);
+    expect(store.ready).toBe(true);
+  });
+
   it("is released when the panel closes or the window loses focus", async () => {
     const { store, core } = await loadedStore();
     store.open = true;

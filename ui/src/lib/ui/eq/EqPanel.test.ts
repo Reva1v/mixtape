@@ -290,5 +290,6 @@ describe("the import page", () => {
     expect(done).toContain(t.eq.full);
     expect(done).toContain(t.common.ok);
     expect(await page({ result: { kind: "bad" } })).toContain(t.eq.badText);
+    expect(await page({ result: { kind: "error", message: "Too long" } })).toContain("Too long");
   });
 });

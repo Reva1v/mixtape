@@ -9,3 +9,7 @@ export function slavic(n: number, one: string, few: string, many: string): strin
 
 /** English plural form: english(2, "track") → "tracks". */
 export const english = (n: number, one: string, other = `${one}s`) => (n === 1 ? one : other);
+
+/** A Slavic unit after a number that may have a fraction: 1 «децибел», 3 and 0,5 «децибела». */
+export const slavicUnit = (n: number, one: string, few: string, many: string, fraction = few) =>
+  Number.isInteger(n) ? slavic(n, one, few, many) : fraction;

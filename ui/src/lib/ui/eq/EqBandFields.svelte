@@ -7,6 +7,7 @@
   import { dotName, MAX_CURVE_BANDS, roundDb, roundHz, roundQ, setField } from "$lib/eq/edit";
   import type { BandKind } from "$lib/ipc/bindings/BandKind";
   import type { EqBand } from "$lib/ipc/bindings/EqBand";
+  import { fieldEdit, type NumberField } from "./fieldEdit";
   import Select from "../Select.svelte";
   import Switch from "../Switch.svelte";
   import IconDelete from "~icons/solar/trash-bin-minimalistic-linear";
@@ -25,11 +26,11 @@
   const shown = (b: EqBand, field: "hz" | "gainDb" | "q") =>
     number(field === "hz" ? roundHz(b.hz) : field === "gainDb" ? roundDb(b.gainDb) : roundQ(b.q));
 
+  const typed = $derived(fieldEdit(store, () => index));
   /** Rubbish keeps the old value, so the field is written back either way. */
-  function change(field: "hz" | "gainDb" | "q", input: HTMLInputElement) {
-    store.commit();
-    store.edit((s) => setField(s, index, field, input.value));
-    input.value = shown(store.settings.curve[index], field);
+  function change(field: NumberField, input: HTMLInputElement) {
+    typed.change(field, input.value);
+    if (band) input.value = shown(band, field);
   }
 
   const inputClass =
@@ -47,6 +48,7 @@
       spellcheck="false"
       class="{inputClass} {width}"
       value={shown(band, name)}
+      oninput={typed.input}
       onchange={(e) => change(name, e.currentTarget)}
     />
   </label>

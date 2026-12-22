@@ -310,8 +310,9 @@ export interface CurveTexts {
   /** The five dots of the simple view, low to high. */
   names: readonly string[];
   band: (n: number) => string;
-  /** «Bass, 80 hertz, plus 0.5 decibels»; `db` comes worded, sign included. */
-  dot: (name: string, hz: string, db: string) => string;
+  /** «Bass, 80 hertz, plus 0.5 decibels»; `db` comes worded, sign included. The numbers
+   * themselves choose the form of the words. */
+  dot: (name: string, hz: string, db: string, hzValue: number, dbValue: number) => string;
   plus: string;
   minus: string;
   /** Short units of the label at a dot. */
@@ -368,5 +369,7 @@ export function valueText(band: EqBand, i: number, texts: CurveTexts): string {
     dotName(band, i, texts),
     number(roundHz(band.hz), texts.tag, 1),
     `${word}${number(Math.abs(db), texts.tag, 1)}`,
+    roundHz(band.hz),
+    db,
   );
 }

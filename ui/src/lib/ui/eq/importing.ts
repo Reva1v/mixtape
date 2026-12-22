@@ -9,6 +9,8 @@ export type ImportTarget = "correction" | "curve";
 
 export type ImportResult =
   | { kind: "bad" }
+  /** The core refused it and says why (too long). */
+  | { kind: "error"; message: string }
   | { kind: "noOutput" }
   /** `cut`: the curve took only its first 12. */
   | { kind: "done"; skipped: number[]; cut: boolean };
@@ -26,8 +28,9 @@ export async function importProfile(
   let parsed: Parsed;
   try {
     parsed = await o.parse(text);
-  } catch {
-    return { kind: "bad" };
+  } catch (e) {
+    const message = e instanceof Error ? e.message : "";
+    return message ? { kind: "error", message } : { kind: "bad" };
   }
   if (!parsed.bands.length) return { kind: "bad" };
   if (target === "curve") {

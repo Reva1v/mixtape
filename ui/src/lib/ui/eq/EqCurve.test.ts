@@ -37,7 +37,7 @@ describe("the dots of the graph", () => {
 
   it("speak the language they are given", async () => {
     const out = await show({ curve: five([4.5, 0, 0, 0, 0]) }, 48000, "ru");
-    expect(attr(dots(out)[0], "aria-valuetext")).toBe("Басы, 80 герц, плюс 4,5 децибел");
+    expect(attr(dots(out)[0], "aria-valuetext")).toBe("Басы, 80 герц, плюс 4,5 децибела");
     expect(out).toContain('aria-label="Эквалайзер"');
   });
 

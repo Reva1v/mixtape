@@ -34,7 +34,8 @@ export const eq = {
     compare: "Compare",
     compareHint: "Hold to hear it without the equalizer, equally loud",
     spectrum: "Show the spectrum",
-    dot: (name: string, hz: string, db: string) => `${name}, ${hz} hertz, ${db} decibels`,
+    dot: (name: string, hz: string, db: string, _hz: number, dbValue: number) =>
+      `${name}, ${hz} hertz, ${db} ${english(Math.abs(dbValue), "decibel")}`,
     plus: "plus",
     minus: "minus",
     units: { hz: "Hz", khz: "kHz", db: "dB" },
