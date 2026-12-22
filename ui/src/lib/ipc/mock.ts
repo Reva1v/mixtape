@@ -272,6 +272,8 @@ const LIVE: Track = {
   durationMs: 0,
   state: "remote",
   liked: false,
+  // A broadcast never counts as a play.
+  myPlays: 0,
   coverKey: "demo-live",
 };
 const liveNow = params.has("live");
