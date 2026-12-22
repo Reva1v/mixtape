@@ -25,7 +25,7 @@ F is merged before wave 1; A, B, U before wave 2. Files are disjoint inside a wa
 
 ## Phase 1: Setup (orchestrator)
 
-- [ ] T001 Merge check: `014-live-streams` is in `main`. Branch `018-equalizer`; copy `spec.md`, `plan.md`, `tasks.md` into
+- [X] T001 Merge check: `014-live-streams` is in `main`. Branch `018-equalizer`; copy `spec.md`, `plan.md`, `tasks.md` into
   `specs/018-equalizer/`, set `.specify/feature.json`; one worktree per agent of a wave
 
 ## Phase 2: Agent F — contract (blocks everything)
