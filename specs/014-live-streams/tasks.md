@@ -208,39 +208,39 @@ Proposed split (≤ 10 tasks each, disjoint trees per phase):
 **Independent test**: phone shell tests against the `[patch]`ed core, Kotlin JVM tests, phone UI tests.
 Read first in that repo: `CLAUDE.md`, `docs/STATUS.md`, skill `.claude/skills/core-release`.
 
-- [ ] T043 [US6] `../mixtape-android/src-tauri/Cargo.toml`: temporary `[patch."https://github.com/Reva1v/mixtape"]` for
+- [X] T043 [US6] `../mixtape-android/src-tauri/Cargo.toml`: temporary `[patch."https://github.com/Reva1v/mixtape"]` for
   all eight `mixtape-*` crates pointing at the mixtape checkout of the merged 014 branch (skill `core-release`); add the
   new arms to exhaustive `match`es on `Container`, `SourceOpener`, `HomeItem` in `src-tauri/src`; regenerate the phone's
   ts bindings (`src/lib/bindings`) from the patched core
-- [ ] T044 [US6] `../mixtape-android/src-tauri/src/streams.rs`: live branch per plan («Phone»): `Active` `File`/`Live`,
+- [X] T044 [US6] `../mixtape-android/src-tauri/src/streams.rs`: live branch per plan («Phone»): `Active` `File`/`Live`,
   `LIVE_NOT_AHEAD` for a non-current live id, `LiveBuffer` + `LiveFill`, `set_live` true/false, `Source::live`,
   `finish` removes live slots and emits `live:ended`, `refresh_url` Hls → `retarget` / file → `finish()`,
   `drop_unwanted` cancels live fills, `store`/`trim`/`log_first_bytes` skip live, `resolve_length` errors for live
-- [ ] T045 [US6] Tests in `streams.rs` (its `FakeResolver` answering `Hls`, a fake live server like its `serve`): the
+- [X] T045 [US6] Tests in `streams.rs` (its `FakeResolver` answering `Hls`, a fake live server like its `serve`): the
   cases listed in plan «Tests → Phone shell» for `streams.rs`, plus a network drop of 30 s that resumes and one of 60 s
   that fails with the unreachable message
-- [ ] T046 [US6] `../mixtape-android/src-tauri/src/media.rs`: `MediaSnapshot.live` (`#[serde(default)]`), `snapshot()`
+- [X] T046 [US6] `../mixtape-android/src-tauri/src/media.rs`: `MediaSnapshot.live` (`#[serde(default)]`), `snapshot()`
   copies it, `worth_sending` ignores position drift while live; tests (live snapshot `live: true` + `duration_ms: 0`;
   drift-only change not sent while live, still sent for a finite track; JSON without `live` reads false); `specs/001-prototype/contracts/media-bridge.md`
   gains the field
-- [ ] T047 [US6] Kotlin `../mixtape-android/src-tauri/plugins/mixtape-media/android/src/main/java/app/mixtape/media/`:
+- [X] T047 [US6] Kotlin `../mixtape-android/src-tauri/plugins/mixtape-media/android/src/main/java/app/mixtape/media/`:
   `Snapshot.kt` parses `live` (default false); `RustPlayer.kt` uses pure helpers `itemFor(snapshot)` (live →
   `setIsDynamic(true)`, `LiveConfiguration.UNSET`, duration `TIME_UNSET`) and `liveCommands(base, live)` (drops
   `COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM` only when live), `handleSeek` ignores in-item seeks while live; JVM test
   `src/test/java/app/mixtape/media/SnapshotTest.kt` for the parse and both helpers (finite and live)
-- [ ] T048 [P] [US6] `../mixtape-android/src-tauri/src/downloads.rs` (per-track download of a marked-live id refused),
+- [X] T048 [P] [US6] `../mixtape-android/src-tauri/src/downloads.rs` (per-track download of a marked-live id refused),
   `home.rs` (shelf DTO `live`, `HomeItem::Live` stored + marked, others from `live_among`), `lastfm.rs` (no now-playing
   for marked-live, play dropped on `State { live }`); tests for each
-- [ ] T049 [US6] Phone UI `../mixtape-android/src/`: `lib/player.svelte.ts` (`live`, seek no-op, `live:ended` toast),
+- [X] T049 [US6] Phone UI `../mixtape-android/src/`: `lib/player.svelte.ts` (`live`, seek no-op, `live:ended` toast),
   `components/LiveBadge.svelte` (new), `components/PlayerSheet.svelte` (badge instead of `<Seek />`, LIVE pill on queue
   rows), `components/MiniPlayer.svelte` (badge instead of the progress line), `components/TrackMenu.svelte` (no
   «Download» when live), `components/SleepTimer.svelte` + `lib/sleepUi.ts` (end-of-track disabled while live),
   `components/ShelfCard.svelte` (LIVE pill), i18n `src/lib/i18n/{en,ru,uk}` (same keys/texts as the PC, plan «ui»),
   `src/lib/mock` (a live card and a live state)
-- [ ] T050 [US6] Phone UI tests (`src/lib/*.test.mjs`, `pnpm test:ui` = `node --test`): `sleepUi` end-of-track disabled while live;
+- [X] T050 [US6] Phone UI tests (`src/lib/*.test.mjs`, `pnpm test:ui` = `node --test`): `sleepUi` end-of-track disabled while live;
   sheet/mini-player choose the badge for `live` and `Seek` otherwise (pure helper if components are not unit-tested);
   track menu without «Download» when live; store reads a missing `live` as false
-- [ ] T051 Gates in `../mixtape-android`: `cargo test` and `cargo clippy --all-targets -- -D warnings` in `src-tauri`,
+- [X] T051 Gates in `../mixtape-android`: `cargo test` and `cargo clippy --all-targets -- -D warnings` in `src-tauri`,
   the Kotlin unit tests (`gradlew testDebugUnitTest` in the plugin's android project, through the hang-guard),
   `pnpm test:ui` and the repo's svelte check; a «014 live streams» row in `docs/STATUS.md`. The `[patch]` stays until T055
 
@@ -250,7 +250,7 @@ Read first in that repo: `CLAUDE.md`, `docs/STATUS.md`, skill `.claude/skills/co
 
 - [X] T052 Workspace `cargo build`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`;
   `pnpm --dir ui test`
-- [ ] T053 Mutation check (skill `mutation-check`) on `crates/sync/src/hls.rs`, `crates/sync/src/ts.rs`,
+- [X] T053 Mutation check (skill `mutation-check`) on `crates/sync/src/hls.rs`, `crates/sync/src/ts.rs`,
   `crates/audio/src/live.rs`, `LiveFill`'s end/stall/give-up rules, the player's live branches; kill survivors with tests
 - [ ] T054 Droplet Island follow-up recorded in its repo's plan (not written here): LIVE badge from
   `PlaybackState.live`, build check of literal `PlaybackState` / `ShelfItem` constructions
