@@ -406,7 +406,7 @@ mod tests {
         ] {
             let (_tx, mut st) = stage(spec);
             let (l, r) = st.frame(2.0, -2.0, 1.0);
-            assert!(l <= 1.0 && l > 0.99 && r >= -1.0 && r < -0.99, "{l} {r}");
+            assert!(l <= 1.0 && l > 0.99 && (-1.0..-0.99).contains(&r), "{l} {r}");
         }
         // Below the knee it is transparent, and it acts after the volume.
         let (_tx, mut st) = stage(ChainSpec::new(&[], -6.0, RATE));
