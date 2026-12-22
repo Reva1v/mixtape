@@ -117,7 +117,8 @@ export class EqStore {
   #outputEvents = 0;
   #lastOutput: EqOutput | null = null;
 
-  #applied: string | null = null;
+  /** The engine has not heard the latest sound yet. */
+  #unsent = false;
   #appliedAt = -Infinity;
   #applyTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -215,8 +216,6 @@ export class EqStore {
       }
       this.view = { ...view, output };
     }
-    // Whoever saved last, the engine may hold something else: send the next change.
-    this.#applied = null;
   }
 
   /** Resolves when every save has been answered. */
@@ -402,6 +401,7 @@ export class EqStore {
     if (this.selected !== null && this.selected >= next.curve.length) this.selected = null;
     this.epoch++;
     this.#stepsChanged();
+    if (soundKey(current) !== soundKey(next)) this.#unsent = true;
     this.#flushApply();
     this.#save(next);
   }
@@ -430,15 +430,15 @@ export class EqStore {
   }
 
   #applyNow() {
-    const key = soundKey(this.settings);
-    if (key === this.#applied) return;
-    this.#applied = key;
+    if (!this.#unsent) return;
+    this.#unsent = false;
     this.#appliedAt = Date.now();
     // Without an engine there is nothing to apply to; the next start reads the saved settings.
     void this.#deps.apply(this.settings).catch(() => {});
   }
 
   #queueApply() {
+    this.#unsent = true;
     if (this.#applyTimer !== null) return;
     const wait = Math.min(APPLY_EVERY_MS, this.#appliedAt + APPLY_EVERY_MS - Date.now());
     if (wait <= 0) return this.#applyNow();

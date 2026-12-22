@@ -116,7 +116,10 @@ export function removeBand(
 ): { settings: EqSettings; selected: number | null } {
   if (!s.curve[i]) return { settings: s, selected: null };
   const curve = s.curve.filter((_, k) => k !== i);
-  return { settings: custom(s, curve), selected: curve.length ? Math.min(i, curve.length - 1) : null };
+  return {
+    settings: custom(s, curve),
+    selected: curve.length ? Math.min(i, curve.length - 1) : null,
+  };
 }
 
 /** Where the arrows and dragging may take a value: the usual limits, or as far as it already is. */
@@ -252,7 +255,8 @@ export const snapshot = ({ on, preset, curve, outputs }: EqSettings): Snapshot =
 });
 
 /** The part of the settings the engine hears, to tell whether it has to be told. */
-export const soundKey = ({ on, curve, outputs }: EqSettings) => JSON.stringify([on, curve, outputs]);
+export const soundKey = ({ on, curve, outputs }: EqSettings) =>
+  JSON.stringify([on, curve, outputs]);
 
 export const sameSnapshot = (a: Snapshot, b: Snapshot) =>
   JSON.stringify(snapshot(a as EqSettings)) === JSON.stringify(snapshot(b as EqSettings));
