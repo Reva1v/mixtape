@@ -40,4 +40,15 @@ describe("a number typed for a band", () => {
     fields.change("gainDb", "9");
     expect(gains()).toEqual([1, 2, 3, 4]);
   });
+
+  it("does not keep the band of a text put back before leaving", async () => {
+    const { store, gains, fields } = await make();
+    fields.input();
+    // Restored and left: the field never says it changed. Entered again after another dot.
+    store.selected = 3;
+    fields.focus();
+    fields.input();
+    fields.change("gainDb", "9");
+    expect(gains()).toEqual([1, 2, 3, 9, 5]);
+  });
 });

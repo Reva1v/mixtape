@@ -10,6 +10,11 @@ export function fieldEdit(store: Pick<EqStore, "commit" | "edit">, selected: () 
   /** The band of the unfinished text. */
   let typing: number | null = null;
   return {
+    /** The field was entered with nothing unfinished in it: text typed and put back before
+     * leaving never said it changed, so its band is still remembered. */
+    focus() {
+      typing = null;
+    },
     /** Every keystroke. */
     input() {
       typing ??= selected();
