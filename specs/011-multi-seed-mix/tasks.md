@@ -19,7 +19,7 @@ one after the other, never in parallel worktrees on the same files.
 
 ## Phase 1: Setup
 
-- [ ] T001 Branch `011-multi-seed-mix` from `main` (orchestrator); agents work in worktrees off it (skill `parallel-agents`)
+- [X] T001 Branch `011-multi-seed-mix` from `main` (orchestrator); agents work in worktrees off it (skill `parallel-agents`)
 
 ---
 
@@ -44,11 +44,11 @@ Crates `mixtape-player`, `mixtape-sync`, `mixtape-yt` only.
 - [X] T015 [US1] `crates/sync/src/peer/carry.rs`: `validate` checks every `more_feeds` seed `is_safe()` and `more_feeds.len() < MAX_SEEDS`; `to_snapshot` uses `MixSession::retain_feeds(keep)` instead of `filter(|m| keep(&m.seed))`
 - [X] T016 [US1] Tests in `crates/sync/src/peer/carry.rs` / `wire.rs`: unsafe second feed seed → `Refuse::Invalid`; 5 extra feeds → `Invalid`; `keep` rejecting feed 1 / feed 0 / all; existing one-feed tests green; wire round trip of a blended `PlayState`
 - [X] T017 [P] `crates/sync/examples/blend_probe.rs`: live check (cookies path + 1..5 video ids → prints seeds, per-feed counts, first 30 blended titles with their feed, one continuation round); no audio; not run by agents — written and compiled, never run
-- [ ] T018 `cargo test -p mixtape-player -p mixtape-sync -p mixtape-yt` and `cargo clippy -p mixtape-player -p mixtape-sync -p mixtape-yt --all-targets -- -D warnings` green
+- [X] T018 `cargo test -p mixtape-player -p mixtape-sync -p mixtape-yt` and `cargo clippy -p mixtape-player -p mixtape-sync -p mixtape-yt --all-targets -- -D warnings` green
 
 **Checkpoint**: merge core to the feature branch; then T019.
 
-- [ ] T019 Core tag for the phone (skill `core-release` in `../mixtape-android`): merge core to `main`, tag the next core tag (check `git tag --sort=-v:refname`; planned `v0.10.0`, shared with 013 if it is ready), push; write the tag into `../mixtape-android/specs/023-multi-seed-mix/tasks.md` T001
+- [X] T019 Core tag for the phone (skill `core-release` in `../mixtape-android`): merge core to `main`, tag the next core tag (check `git tag --sort=-v:refname`; planned `v0.10.0`, shared with 013 if it is ready), push; write the tag into `../mixtape-android/specs/023-multi-seed-mix/tasks.md` T001
 
 ---
 
@@ -87,12 +87,12 @@ Tracked in `../mixtape-android/specs/023-multi-seed-mix/tasks.md`; starts after 
 
 ## Phase 6: Polish, owner checks, release
 
-- [ ] T037 Merge the PC agents' branches; full `cargo build`, `cargo clippy --workspace -- -D warnings`, `cargo test --workspace`, `pnpm -C ui check`, `pnpm -C ui test` (one run, after the merge)
-- [ ] T038 Droplet Island embeds `mixtape-session`: `cargo check` there against this branch (path dep as the island does it) so the `MoreRequest` change does not break it; release `-NoIsland` unless the island moves too
+- [X] T037 Merge the PC agents' branches; full `cargo build`, `cargo clippy --workspace -- -D warnings`, `cargo test --workspace`, `pnpm -C ui check`, `pnpm -C ui test` (one run, after the merge)
+- [X] T038 Droplet Island embeds `mixtape-session`: `cargo check` there against this branch (path dep as the island does it) so the `MoreRequest` change does not break it; release `-NoIsland` unless the island moves too
 - [ ] T039 Mutation check (skill `mutation-check`) of `radio_mix::{spread, interleave, Avoid::admit, prepare_seeds, start, more}`, `MixSession::{begin_more, accept_more, retain_feeds}` and `carry::validate`, once after the merge
 - [ ] T040 Live probe `blend_probe` with the owner's cookies (no audio): 1, 3 and 5 seeds, one unavailable id; record counts in this file
 - [ ] T041 Owner checks (only with consent, sound is his): select 3 in the library → mix; Shift range in a long list → «В очередь»; album page selection → «Играть далее»; search results → mix; Esc / ✕ / navigation clear; offline start; restart mid-blend continues; carry a blend to the phone and back
-- [ ] T042 Run skill `clean-cache` (dry run first); release PC minor per `mixtape-release` (`scripts/release.ps1`); the orchestrator updates `specs/001-mixtape-mvp/STATUS.md`
+- [X] T042 Run skill `clean-cache` (dry run first); release PC minor per `mixtape-release` (`scripts/release.ps1`); the orchestrator updates `specs/001-mixtape-mvp/STATUS.md`
 
 ---
 

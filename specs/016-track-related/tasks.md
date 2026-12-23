@@ -14,16 +14,16 @@ fails (37 of 315 strings) until T002.
 
 ## Phase 1: Setup (orchestrator)
 
-- [ ] T001 Branch `016-track-related` from `main` (the 014 worktree is unrelated: no shared file except possibly
+- [X] T001 Branch `016-track-related` from `main` (the 014 worktree is unrelated: no shared file except possibly
   `crates/yt/src/lib.rs` module list); implementer worktree off it, with the probe and fixtures copied in
 
 ## Phase 2: Counts (US1)
 
-- [ ] T002 [US1] `crates/yt/src/plays.rs` sweep test: walk with the parent key; skip strings under `label` and
+- [X] T002 [US1] `crates/yt/src/plays.rs` sweep test: walk with the parent key; skip strings under `label` and
   `subtitleA11yLabel`; split each string on « • » and check every segment containing a play/view word with
   `play_count`. Test the test: the sweep sees > 300 segments and passes on all fixtures (the 37 strings of today pass
   as segments: «Плейлист • Артем Алексеев • 775 просмотров» → segment «775 просмотров»)
-- [ ] T003 [US1] `plays.rs`: stem `відтворен` in `is_count_word`; refactor to `count_with(s, is_word)`; add
+- [X] T003 [US1] `plays.rs`: stem `відтворен` in `is_count_word`; refactor to `count_with(s, is_word)`; add
   `subscriber_count`, `like_count` (plan). Tests: `play_count` «10 млн відтворень» 10 000 000, «1 відтворення» 1;
   every existing case still passes; `subscriber_count` «39,1 тыс. подписчиков» 39 100, «39,1 тис. підписників» 39 100,
   «39.1K subscribers» 39 100, «1 subscriber» 1, «154 тыс. подписчиков» 154 000, «2,1 млн подписчиков» 2 100 000; `None`
@@ -35,7 +35,7 @@ fails (37 of 315 strings) until T002.
 
 ## Phase 3: Second client (US2)
 
-- [ ] T004 [US2] `crates/yt/src/innertube.rs`: `ClientInfo`, `WEB_REMIX`, `ANDROID_MUSIC`, `client_context`,
+- [X] T004 [US2] `crates/yt/src/innertube.rs`: `ClientInfo`, `WEB_REMIX`, `ANDROID_MUSIC`, `client_context`,
   `call_as`; `call` delegates (plan). Tests: `client_context(&WEB_REMIX, "ru", "RU")` equals today's context JSON
   exactly; `ANDROID_MUSIC` context has `clientName` `ANDROID_MUSIC`, `clientVersion` `7.27.52`, `hl`/`gl` passed through,
   `androidSdkVersion`, `osName`, `osVersion`; a pure `request_headers(&ClientInfo, cookies: Option<&Cookies>, now)`
@@ -45,10 +45,10 @@ fails (37 of 315 strings) until T002.
 
 ## Phase 4: Parsing (US1)
 
-- [ ] T005 [US1] `crates/yt/src/related.rs` (new, `pub mod related` in `lib.rs`): the types (plan) and
+- [X] T005 [US1] `crates/yt/src/related.rs` (new, `pub mod related` in `lib.rs`): the types (plan) and
   `related_browse_id`. Tests: `related_next_kish_ru.json` → `MPTRt_SfiqnH6ZikL-5`; `related_next_live_ru.json` →
   `MPTRt_3yzg95jWoxd`; tabs without an `MPTRt_` browse id → `None`; no `tabs` → `None`; `{}` → `None`
-- [ ] T006 [US1] `parse_android`: the seven sections and the field rules (plan). Tests on `related_android_kish_ru.json`
+- [X] T006 [US1] `parse_android`: the seven sections and the field rules (plan). Tests on `related_android_kish_ru.json`
   with the exact values of spec US1 scenario 1 (counts, ids, years, first items, badge kinds of `versions`: Live ×2
   «ВЫСТУПЛЕНИЕ», Cover, Remix, plain ×3; `explicit` false on all; `more_from` avatar and 17 albums, 2023 first, all
   `AlbumType::Album`; `about.source` two runs with URLs, the Wikipedia URL without the trailing «)»; `about.text` has no
@@ -56,7 +56,7 @@ fails (37 of 315 strings) until T002.
   `details.plays` 2 700 000 000, `year` 2020, `likes` 3 100 000, album «Future Nostalgia» `MPREb_iWdtzQKst5b`, `versions`
   8 with Live/Remix badges, a «18M views» row → 18 000 000 and artist «Dj Smooth», all `more_from` albums explicit, an
   EP («Live Acoustic» → `AlbumType::Ep`)
-- [ ] T007 [US1] Edge cases of `parse_android` (hand-made `json!` pieces and the live fixture):
+- [X] T007 [US1] Edge cases of `parse_android` (hand-made `json!` pieces and the live fixture):
   `related_android_live_ru.json` → only `versions` (7) and `details` (album `None`, year `None`, plays 2 400 000, likes
   15 000), `about` `None`, the rest empty; an unknown model (`fooModel`) between sections is skipped and the others
   still parse; a section whose items have no id is dropped; a song list with only the current id → dropped; the current
@@ -69,7 +69,7 @@ fails (37 of 315 strings) until T002.
   a footer that does not parse → `likes None`, `footer` kept; description without links → all `text`, empty `source`;
   a URL with balanced parentheses (`…/wiki/Foo_(band)`) kept whole; thumbnails pick the largest source; no
   thumbnail → `None`
-- [ ] T008 [US1] `parse_web` (fallback, `source = Web`), reusing `home::item` for cards and rows, the playlist
+- [X] T008 [US1] `parse_web` (fallback, `source = Web`), reusing `home::item` for cards and rows, the playlist
   views/track-count rule, `subscriber_count`, the description rules, the same list recognition. Tests:
   `related_web_kish_ru.json` → similar 20 with artist ids and albums, playlists with `views` (not `track_count`),
   versions 7 without badges, artists with subscribers, `more_from` with its header avatar and artist id, `details` `None`,
@@ -78,23 +78,23 @@ fails (37 of 315 strings) until T002.
 
 ## Phase 5: The method (US2)
 
-- [ ] T009 [US2] `InnerTube::related` and the pure `choose` (plan). Tests of `choose`: Android `Ok` with a section →
+- [X] T009 [US2] `InnerTube::related` and the pure `choose` (plan). Tests of `choose`: Android `Ok` with a section →
   it, the web closure never called (assert with a flag); Android `Ok(empty)` → web `Ok` with sections → web; Android
   `Err(Network)` → web `Ok` → web; both fail → the Android error kind; Android empty and web empty → `Ok(empty)` with
   `source Android`. `related` itself has no network test (no seam); its steps are the tested pure functions
-- [ ] T010 `crates/yt/examples/related_probe.rs`: after saving the raw answers, print the parsed `TrackRelated` summary
+- [X] T010 `crates/yt/examples/related_probe.rs`: after saving the raw answers, print the parsed `TrackRelated` summary
   (section sizes, details line, counts, badge kinds) from `InnerTube::related`; keep the capture mode (it is how the
   fixtures were made: `RELATED_CLIENT=ANDROID_MUSIC:7.27.52:21`). `cargo build -p mixtape-yt --examples`
-- [ ] T011 `cargo test -p mixtape-yt`, `cargo clippy -p mixtape-yt --all-targets -- -D warnings`; commit (English
+- [X] T011 `cargo test -p mixtape-yt`, `cargo clippy -p mixtape-yt --all-targets -- -D warnings`; commit (English
   message) on the branch
 
 ## Phase 6: After merge (orchestrator, once)
 
-- [ ] T012 Merge to `main`; workspace `cargo test`, `cargo clippy --workspace --all-targets -- -D warnings`; mutation
+- [X] T012 Merge to `main`; workspace `cargo test`, `cargo clippy --workspace --all-targets -- -D warnings`; mutation
   check (skill `mutation-check`) of `plays.rs` (new functions), `related.rs` (`parse_android`, `choose`,
   `related_browse_id`), `innertube::request_headers`; live probe once (`cargo run -p mixtape-yt --example related_probe
   -- <tmp> ru MwYV8KayfoQ`, network) — all seven sections print
-- [ ] T013 Tag `v0.11.0-android.20` on the merge commit and push the tag (no PC version bump: no PC-visible change);
+- [X] T013 Tag `v0.11.0-android.20` on the merge commit and push the tag (no PC version bump: no PC-visible change);
   `specs/001-mixtape-mvp/STATUS.md` notes 016 and the PC follow-up; skill `clean-cache` (dry run first)
 
 ## Dependencies

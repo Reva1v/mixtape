@@ -17,7 +17,7 @@ build, clippy, tests and the mutation check run once after the merge. No agent b
 
 ## Phase 1: Setup
 
-- [ ] T001 Branch `013-album-autoplay` from `main` after 011 core (orchestrator); agents in worktrees off it (skill
+- [X] T001 Branch `013-album-autoplay` from `main` after 011 core (orchestrator); agents in worktrees off it (skill
   `parallel-agents`)
 
 ---
@@ -78,7 +78,7 @@ build, clippy, tests and the mutation check run once after the merge. No agent b
 
 **Checkpoint**: merge core to the feature branch; then T013 (phone tag) and Phases 3–4 in parallel.
 
-- [ ] T013 Core tag for the phone (skill `core-release` in `../mixtape-android`): merge core to `main`, next tag
+- [X] T013 Core tag for the phone (skill `core-release` in `../mixtape-android`): merge core to `main`, next tag
   (`git tag --sort=-v:refname`; shared with 011 if both are ready), push; write the tag into
   `../mixtape-android/specs/025-album-autoplay/tasks.md` T001
 
@@ -122,14 +122,14 @@ build, clippy, tests and the mutation check run once after the merge. No agent b
 
 ## Phase 5: After merge (orchestrator, once)
 
-- [ ] T027 Workspace `cargo build`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`;
+- [X] T027 Workspace `cargo build`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`;
   `pnpm --dir ui test`
 - [ ] T028 Mutation check (skill `mutation-check`) on `crates/player/src/autoplay.rs`, `MixSession::continue_from`,
   `Queue::shuffle_upcoming`, `radio_mix::after_queue`; kill survivors with tests
 - [ ] T029 [US1][US3][US4] Owner's live check (agents play no audio): an album with crossfade on ends into a mix
   without a pause; the divider names the last track; chips change only the mix part; shuffle + album; offline the album
   just stops; the setting off → stops
-- [ ] T030 Skill `clean-cache` (dry run first); release per `mixtape-release` (minor: new feature)
+- [X] T030 Skill `clean-cache` (dry run first); release per `mixtape-release` (minor: new feature)
 
 ## Dependencies
 

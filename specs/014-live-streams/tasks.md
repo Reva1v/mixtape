@@ -252,9 +252,9 @@ Read first in that repo: `CLAUDE.md`, `docs/STATUS.md`, skill `.claude/skills/co
   `pnpm --dir ui test`
 - [X] T053 Mutation check (skill `mutation-check`) on `crates/sync/src/hls.rs`, `crates/sync/src/ts.rs`,
   `crates/audio/src/live.rs`, `LiveFill`'s end/stall/give-up rules, the player's live branches; kill survivors with tests
-- [ ] T054 Droplet Island follow-up recorded in its repo's plan (not written here): LIVE badge from
+- [X] T054 Droplet Island follow-up recorded in its repo's plan (not written here): LIVE badge from
   `PlaybackState.live`, build check of literal `PlaybackState` / `ShelfItem` constructions
-- [ ] T055 Release together (FR-022): merge 014 to `main`, PC release per `mixtape-release` (minor: new feature, tag
+- [X] T055 Release together (FR-022): merge 014 to `main`, PC release per `mixtape-release` (minor: new feature, tag
   `v0.11.0` unless another came first); in `../mixtape-android` move all eight `mixtape-*` lines to that tag and drop
   the `[patch]` in one commit, `cargo test` in `src-tauri`, phone release (`scripts/release.ps1`)
 - [ ] T056 [US1][US2][US3][US6] Owner's live checks (agents play no audio): SC-001 on the PC — «SYNE Radio – 24/7»

@@ -21,7 +21,7 @@ L and P start from F's merged branch; they share no file (`session`: L owns `str
 
 ## Phase 1: Setup (orchestrator)
 
-- [ ] T001 Branch `017-unplayable-tracks` from `main`; worktree for F and U. Check 014's state: if `014-live-streams`
+- [X] T001 Branch `017-unplayable-tracks` from `main`; worktree for F and U. Check 014's state: if `014-live-streams`
   is merged, the migration is `015_track_unplayable.sql`; if not, F writes `015_…` anyway and the second branch to
   merge renumbers (plan «Migration number»)
 
@@ -141,13 +141,13 @@ L and P start from F's merged branch; they share no file (`session`: L owns `str
 
 ## Phase 6: After merge (orchestrator, once)
 
-- [ ] T039 Merge F, then U, then L and P (one by one); `cargo clippy --workspace --all-targets -- -D warnings`,
+- [X] T039 Merge F, then U, then L and P (one by one); `cargo clippy --workspace --all-targets -- -D warnings`,
   `cargo test --workspace`, `pnpm --dir ui check`/`test`
-- [ ] T040 Mutation check (skill `mutation-check`) of `playability.rs`, `resolver::classify`, `unplayable.rs`, the
+- [X] T040 Mutation check (skill `mutation-check`) of `playability.rs`, `resolver::classify`, `unplayable.rs`, the
   player's skip selection, `servable_file`; close surviving mutants with tests
 - [ ] T041 `show-whats-new` for the owner (greyed rows, reason, toast text); live SC-001 on the PC by the owner (no
   agent plays sound)
-- [ ] T042 Tag for the phone (plan «Android tag»), update `specs/001-mixtape-mvp/STATUS.md`, `clean-cache` dry run
+- [X] T042 Tag for the phone (plan «Android tag»), update `specs/001-mixtape-mvp/STATUS.md`, `clean-cache` dry run
 
 ## Dependencies
 

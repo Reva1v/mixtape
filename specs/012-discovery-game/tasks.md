@@ -10,7 +10,7 @@
 
 ## Phase 1: Setup
 
-- [ ] T001 Create branch `012-discovery-game` from `main`; agents work in worktrees off it (skill `parallel-agents`)
+- [X] T001 Create branch `012-discovery-game` from `main`; agents work in worktrees off it (skill `parallel-agents`)
 
 ---
 
@@ -23,7 +23,7 @@
 - [X] T006 [US3] [US5] Tests in `discover_store.rs` (in-memory DB): taste on an empty DB is empty and doesn't fail; plays on two devices both count; `play_count` without events counts; liked twin key present; skip older than 180 d excluded from taste; `judge` replaces find ↔ skip; `unjudge`; `finds_playlist` creates once, recreates after delete, keeps a renamed one; `add_find` twice → one row; `changed_since` limit and `upto`; `merge`: newer wins both ways, tie → find, merged find added once, a find already merged and removed by hand is not re-added by the same verdict, unknown track becomes a stub
 - [X] T007 [P] [US1] `crates/player/src/player.rs`: preview mode per plan D4 (`preview`, `preview_replay`, `preview_full`, `end_preview(Restore|Drop)`, `is_previewing`, `PlayerEvent::PreviewEnded`); while previewing: no `Listened`/`Played`, no `record_play`, no `save_snapshot`, no `mix_begin_more`, `next`/`prev` no-ops
 - [X] T008 [US1] Tests in `player.rs` with the test engine (no sound): 40 s of preview positions → no `Listened`, `play_events` empty, `queue_snapshot` setting unchanged; `PreviewEnded` at `until` with the current generation only; `preview_full` passes `until`; `end_preview(Restore)` gives back queue, current item and position paused; `Drop` keeps nothing stashed; second `preview` bumps generation and an older load's end is not reported; `next`/`prev` ignored; normal playback after `end_preview` logs listens again
-- [ ] T009 `cargo test -p mixtape-library -p mixtape-player`, `cargo clippy -p mixtape-library -p mixtape-player --all-targets -- -D warnings` (library part done: 264 tests green, clippy clean; player part open)
+- [X] T009 `cargo test -p mixtape-library -p mixtape-player`, `cargo clippy -p mixtape-library -p mixtape-player --all-targets -- -D warnings` (library part done: 264 tests green, clippy clean; player part open)
 
 ---
 
@@ -38,7 +38,7 @@
 
 **Checkpoint**: merge core to the feature branch; then T016.
 
-- [ ] T016 Core tag for the phone (skill `core-release` in `../mixtape-android`): merge to `main`, tag the next `-android.N` after the current one (`git tag --sort=-v:refname`), shared with 011/013 if they are ready together; push the tag
+- [X] T016 Core tag for the phone (skill `core-release` in `../mixtape-android`): merge to `main`, tag the next `-android.N` after the current one (`git tag --sort=-v:refname`), shared with 011/013 if they are ready together; push the tag
 
 ---
 
@@ -70,11 +70,11 @@
 
 ## Phase 6: After merge
 
-- [ ] T033 Full gates on the merged branch: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `pnpm -C ui check`, `pnpm -C ui test`
+- [X] T033 Full gates on the merged branch: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `pnpm -C ui check`, `pnpm -C ui test`
 - [ ] T034 Mutation check (skill `mutation-check`) on `crates/library/src/discover.rs`, `discover_store.rs` and the rev-3 exchange; surviving mutants → tests
-- [ ] T035 Skill `clean-cache` (dry run first) per CLAUDE.md
+- [X] T035 Skill `clean-cache` (dry run first) per CLAUDE.md
 - [ ] T036 Owner checks: `discover_probe` on his cookies; three rounds on the PC (fragments start at a sensible point, no known songs, keys and drag, undo, unplayable replacement); a phone round, then sync: verdicts and «Находки» equal on both
-- [ ] T037 Release PC (skill `mixtape-release`, minor), then the phone moves from the `-android` tag to the release tag
+- [X] T037 Release PC (skill `mixtape-release`, minor), then the phone moves from the `-android` tag to the release tag
 
 ## Dependencies
 
