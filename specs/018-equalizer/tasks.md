@@ -175,7 +175,7 @@ F is merged before wave 1; A, B, U before wave 2. Files are disjoint inside a wa
   `cargo test --workspace`, `pnpm --dir ui check`/`test` (separate parts, through the hang watchdog)
 - [X] T050 Speed tests in release (`--ignored`), the numbers written into this file: SC-004 (32 bands ≤ 1 %, in a fade ≤ 2 %, one spectrum frame
   ≤ 0.3 ms), SC-007
-- [ ] T051 Mutation check (skill `mutation-check`): `eq.rs`, `eq_stage.rs`, `spectrum.rs`, `edit.ts`, session sanitising; close survivors with
+- [X] T051 Mutation check (skill `mutation-check`): `eq.rs`, `eq_stage.rs`, `spectrum.rs`, `edit.ts`, session sanitising; close survivors with
   tests
 - [X] T052 Code review of the diff by `opus-5.6-medium`, focus on the callback rules
 - [ ] T053 Screenshots from the mock (skill `ui-screenshots`), 3 languages: simple, expert, picker, over the full-screen player, 940×600, the
@@ -184,7 +184,7 @@ F is merged before wave 1; A, B, U before wave 2. Files are disjoint inside a wa
   and smart transition, live broadcast, K11 ↔ another output, Zero Red profiles and strength (SC-008); preset values corrected from
   his words, `eq_presets.rs`, small steps of about 1 dB
 - [ ] T055 RAM with the panel closed and open, installer size (SC-006); `clean-cache` dry run
-- [ ] T056 Release (skill `mixtape-release`, minor version) and `specs/001-mixtape-mvp/STATUS.md`. Island: OPRA entry in its
+- [X] T056 Release (skill `mixtape-release`, minor version) and `specs/001-mixtape-mvp/STATUS.md`. Island: OPRA entry in its
   `THIRD-PARTY-NOTICES.md`, `mixtape-sync.ps1 -Accept`, check of the panel in its frame
   Island code (review 2026-12-23): the clean-up of `MixtapeFrame.svelte` must call `plugin:mixtape|eq_spectrum_stop` and
   `plugin:mixtape|eq_compare {on: false}`: a removed frame runs no clean-up of its own, so the engine would keep analysing
@@ -194,6 +194,7 @@ F is merged before wave 1; A, B, U before wave 2. Files are disjoint inside a wa
 - T049: 2 209 Rust tests and 764 UI tests pass, clippy and svelte-check clean.
 - T050: 32 bands 0.77 % of a core, 1.23 % during a permanent fade; headphone search 0.4–14 ms.
 - T051, UI part: 46 mutants, 43 caught at first, the other 3 after new tests.
+- T051, Rust part: 26 mutants, 25 caught; the one left changes nothing (`.min(0.0)` in the compare gain).
 - T052: two reviews (audio core; session and UI), 7 findings fixed, one accepted (plan D8).
 
 ## Dependencies
