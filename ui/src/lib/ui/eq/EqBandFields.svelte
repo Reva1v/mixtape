@@ -48,6 +48,7 @@
       spellcheck="false"
       class="{inputClass} {width}"
       value={shown(band, name)}
+      onfocus={(e) => e.currentTarget.value === shown(band, name) && typed.focus()}
       oninput={typed.input}
       onchange={(e) => change(name, e.currentTarget)}
     />

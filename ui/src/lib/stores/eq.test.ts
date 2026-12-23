@@ -585,3 +585,33 @@ describe("opening and reading", () => {
     expect(store.spectrumOn).toBe(true);
   });
 });
+
+describe("deleting the chosen own preset", () => {
+  const own = [{ id: "own:1", name: "Evening", bands: five([3, 0, 0, 0, 0]) }];
+  it("makes no undo step: the curve stays, only its name goes", async () => {
+    const { store, core } = await loadedStore(view({ preset: "own:1", curve: five([3, 0, 0, 0, 0]), ownPresets: own }));
+    store.deletePreset("own:1");
+    await store.idle();
+    expect(store.settings.preset).toBe(null);
+    expect(store.settings.ownPresets.length).toBe(0);
+    expect(core.saved.at(-1)!.ownPresets.length).toBe(0);
+    expect(core.saved.at(-1)!.preset).toBe(null);
+    expect(store.canUndo).toBe(false);
+  });
+
+  it("leaves the step before it the next to undo", async () => {
+    const { store } = await loadedStore(view({ preset: "flat", ownPresets: own }));
+    store.pickPreset("own:1");
+    store.deletePreset("own:1");
+    store.undo();
+    expect(store.settings.curve[0].gainDb).toBe(0);
+    expect(store.settings.preset).toBe("flat");
+  });
+
+  it("does nothing for a preset that is not there", async () => {
+    const { store, core } = await loadedStore(view({ ownPresets: own }));
+    store.deletePreset("own:9");
+    await store.idle();
+    expect(core.saved.length).toBe(0);
+  });
+});

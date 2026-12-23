@@ -306,7 +306,12 @@ export class EqStore {
   }
   deletePreset(id: string) {
     this.commit();
-    this.edit((s) => deletePreset(s, id));
+    const before = this.settings;
+    this.edit((s) => deletePreset(s, id), { commit: false });
+    if (this.settings === before) return;
+    // The curve only lost its name: there is nothing an undo could show.
+    this.#gesture = null;
+    this.#save(this.settings);
   }
   /** A new peak, selected; without a place, in the widest gap. `false` when there are 12. */
   addBand(hz?: number, gainDb = 0): boolean {
