@@ -30,6 +30,8 @@ pub enum Ev {
     Admit(u32, bool),
     Remove(u32),
     HostOnly(bool),
+    /// The device moved to another network.
+    NetworkChanged,
 }
 
 /// Set when the user ends or leaves the room; answered when it is done. Not an event, so that no
@@ -37,12 +39,12 @@ pub enum Ev {
 type Leave = Arc<Mutex<Option<SyncSender<()>>>>;
 
 #[derive(Clone)]
-pub struct Inbox(SyncSender<Ev>, Leave, Arc<AtomicBool>);
+pub struct Inbox(SyncSender<Ev>, Leave, Arc<AtomicBool>, Arc<tokio::sync::Notify>);
 
 impl Inbox {
     pub fn channel() -> (Self, Receiver<Ev>) {
         let (tx, rx) = sync_channel(INBOX);
-        (Self(tx, Leave::default(), Arc::default()), rx)
+        (Self(tx, Leave::default(), Arc::default(), Arc::default()), rx)
     }
 
     /// Ends the room and waits until it is over, `limit` at most.
@@ -50,6 +52,18 @@ impl Inbox {
         let (tx, rx) = sync_channel(1);
         *self.1.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
         let _ = rx.recv_timeout(limit);
+    }
+
+    /// Tells the network side and the room that the device moved to another network. Never
+    /// blocks; many calls in a row are as good as one.
+    pub fn network_changed(&self) {
+        self.3.notify_one();
+        self.send(Ev::NetworkChanged);
+    }
+
+    /// Resolves when the network changed since the last time.
+    pub async fn network(&self) {
+        self.3.notified().await;
     }
 
     pub fn is_over(&self) -> bool {
@@ -81,6 +95,10 @@ pub trait Stage: Send + Sync + 'static {
     fn unknown(&self, tracks: Vec<TrackId>);
     /// The room is over; nothing of it is called afterwards.
     fn closed(&self);
+    /// The room's clock ([`Shell::now_ms`](crate::Shell::now_ms)).
+    fn now_ms(&self) -> u64 {
+        crate::monotonic_ms()
+    }
 }
 
 pub enum Role {
@@ -91,7 +109,8 @@ pub enum Role {
 struct Actor {
     deck: Deck,
     stage: Arc<dyn Stage>,
-    started: Instant,
+    /// The stage's clock when the room began.
+    started: u64,
     outs: HashMap<u32, Outbox>,
     shown: Option<RoomView>,
     inbox: Inbox,
@@ -102,10 +121,11 @@ struct Actor {
 
 /// Runs the room until it ends; `over` stops the network side when dropped.
 pub fn run(role: Role, deck: Deck, stage: Arc<dyn Stage>, inbox: Inbox, rx: Receiver<Ev>, over: tokio::sync::watch::Sender<bool>) {
+    let started = stage.now_ms();
     let mut a = Actor {
         deck,
         stage,
-        started: Instant::now(),
+        started,
         outs: HashMap::new(),
         shown: None,
         inbox,
@@ -131,7 +151,7 @@ type Ended = (Option<String>, Option<SyncSender<()>>);
 
 impl Actor {
     fn now(&self) -> u64 {
-        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
+        self.stage.now_ms().saturating_sub(self.started)
     }
 
     /// The next event, or `None` when a tick is due: events, however many, do not put it off.
@@ -195,7 +215,7 @@ impl Actor {
                 Ok(Some(Ev::Admit(id, allow))) => room.admit(now, id, allow),
                 Ok(Some(Ev::Remove(id))) => room.remove(id),
                 Ok(Some(Ev::HostOnly(on))) => room.set_host_only(on),
-                Ok(Some(Ev::Press(_))) => Vec::new(),
+                Ok(Some(Ev::Press(_) | Ev::NetworkChanged)) => Vec::new(),
                 Ok(None) => room.tick(now, &self.deck),
                 Err(()) => break None,
             };
@@ -269,6 +289,11 @@ impl Actor {
                     room.lost(now)
                 }
                 Ok(Some(Ev::Press(p))) => room.press(now, p, &self.deck),
+                Ok(Some(Ev::NetworkChanged)) => {
+                    // Other delays on the new path: the common time is measured anew.
+                    room.path_changed(now);
+                    Vec::new()
+                }
                 Err(()) => break (None, None),
                 Ok(None) => room.tick(now, &self.deck),
                 Ok(Some(_)) => Vec::new(),

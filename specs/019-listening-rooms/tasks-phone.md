@@ -23,7 +23,7 @@ through the watchdog. Who must change a contract of the plan stops and reports.
 - [x] C02 `Shell` and the free functions; `crates/session/src/room.rs` = `Shell` for `Session` + commands; feature `rooms`. Tests with a fake shell: a second `open` is
   refused; `leave` during `open` and during `join` leaves nothing open; a late start of an older turn is dropped; preference off and a running game
   refuse; `ended` is shown once; an open that fails gives the state `none`
-- [ ] C03 `now_ms` through the actor instead of `Instant`. Tests: a clock that jumps by 10 minutes (sleep) ends a guest away for over 2 minutes; one that stands still neither
+- [x] C03 `now_ms` through the actor instead of `Instant`. Tests: a clock that jumps by 10 minutes (sleep) ends a guest away for over 2 minutes; one that stands still neither
   ends the room nor panics
 - [x] C04 `crates/room/src/guest.rs`: `Press::Aside`, `Press::Back`. Tests: Aside with full rights sends no `Ask`; while loading, away, with an unavailable track, twice in a row;
   Back while the room plays → jumps to the common place; while the room is paused → stays paused and sends no `Ask`; Back without Aside →
@@ -33,7 +33,7 @@ through the watchdog. Who must change a contract of the plan stops and reports.
 - [ ] C06 `room-app`: `system_pause`, `system_resume`, `unhold`, `held` in the view. Tests (two players, real link): held host → the guest's plan plays on and the
   next track comes; host alone → `false`; before admission → `false`; a paused room → `false` and Back does not start it; the last guest leaves, the room
   ends, a guest presses pause while held → paused, then unmuted, never audible; own pause while held pauses the room; sleep timer while held; no room → `false`
-- [ ] C07 `network_changed` (plan D3). Tests: the guest's clock is reset; ten calls in a second do no harm; after the end nothing happens; a cut link comes back without
+- [x] C07 `network_changed` (plan D3). Tests: the guest's clock is reset; ten calls in a second do no harm; after the end nothing happens; a cut link comes back without
   a new admission
 - [ ] C08 `mixtape_sync::qr::svg`, used by pairing too. Tests: begins with `<svg`; pure black and white, quiet zone 4; the pairing code is byte for byte as before; the longest
   invitation (553 characters) and an empty text; the matrix decodes back to the text (decoder as dev-dependency only, e.g. `rqrr`)

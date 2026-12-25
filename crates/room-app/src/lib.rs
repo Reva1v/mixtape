@@ -10,6 +10,8 @@ mod shell_tests;
 #[cfg(test)]
 mod tests;
 mod text;
+#[cfg(test)]
+mod wired_tests;
 
 use actor::{Ev, Inbox, Role, Stage};
 use mixtape_core::{AppError, ErrorKind, TrackId, tr, trf};
@@ -296,8 +298,13 @@ impl RoomState {
         self.lock().view.held
     }
 
-    /// The device moved to another network.
-    pub fn network_changed(&self) {}
+    /// The device moved to another network. Nothing without a room.
+    pub fn network_changed(&self) {
+        let inbox = self.lock().inbox.clone();
+        if let Some(inbox) = inbox {
+            inbox.network_changed();
+        }
+    }
 }
 
 fn refuse(text: &str) -> AppError {
@@ -489,6 +496,10 @@ impl Stage for Turn {
 
     fn unknown(&self, tracks: Vec<TrackId>) {
         self.shell.complete(tracks);
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.shell.now_ms()
     }
 
     fn closed(&self) {

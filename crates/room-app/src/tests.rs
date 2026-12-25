@@ -15,7 +15,7 @@ use std::sync::Arc;
 use mixtape_library::Db;
 use mixtape_library::repo::{self, TrackMeta};
 use mixtape_player::{Opened, Player, QueueContext, Status, StreamProvider};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
 pub(crate) struct Never;
@@ -26,11 +26,15 @@ impl StreamProvider for Never {
 }
 
 #[derive(Default)]
-struct Watch {
-    views: Mutex<Vec<RoomView>>,
+pub(crate) struct Watch {
+    pub(crate) views: Mutex<Vec<RoomView>>,
     toasts: Mutex<Vec<String>>,
     unknown: Mutex<Vec<TrackId>>,
-    closed: AtomicBool,
+    pub(crate) closed: AtomicBool,
+    /// How far the clock jumped ahead.
+    pub(crate) jumped: AtomicU64,
+    /// Above 0, the clock stands at this time.
+    pub(crate) frozen: AtomicU64,
 }
 
 impl Stage for Watch {
@@ -46,10 +50,16 @@ impl Stage for Watch {
     fn closed(&self) {
         self.closed.store(true, Ordering::SeqCst);
     }
+    fn now_ms(&self) -> u64 {
+        match self.frozen.load(Ordering::SeqCst) {
+            0 => crate::monotonic_ms() + self.jumped.load(Ordering::SeqCst),
+            at => at,
+        }
+    }
 }
 
 impl Watch {
-    fn last(&self) -> RoomView {
+    pub(crate) fn last(&self) -> RoomView {
         self.views.lock().unwrap().last().cloned().unwrap_or_default()
     }
 }
@@ -58,8 +68,8 @@ pub(crate) struct Side {
     pub(crate) _dir: tempfile::TempDir,
     pub(crate) db: Db,
     pub(crate) player: Arc<Player>,
-    stage: Arc<Watch>,
-    inbox: Inbox,
+    pub(crate) stage: Arc<Watch>,
+    pub(crate) inbox: Inbox,
 }
 
 pub(crate) fn id(n: usize) -> TrackId {
@@ -292,4 +302,29 @@ async fn a_flood_neither_stops_the_room_nor_keeps_the_host_in_it() {
     let host = p.host;
     tokio::task::spawn_blocking(move || leave_and_wait(&host)).await.unwrap();
     stop.store(true, Ordering::SeqCst);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_link_comes_back_without_a_new_admission() {
+    let p = admitted().await;
+    let shown = p.guest.stage.views.lock().unwrap().len();
+    for _ in 0..10 {
+        p.host.inbox.network_changed();
+        p.guest.inbox.network_changed();
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(p.guest.stage.last().phase, RoomPhase::Following, "many changes in a row do no harm");
+    // The host drops the connection, and the guest's side hears of it.
+    assert!(p.host.inbox.send(Ev::Gone { conn: 1 }));
+    p.guest.inbox.network_changed();
+    let since = |phase| p.guest.stage.views.lock().unwrap().iter().skip(shown).any(|v| v.phase == phase);
+    until("he notices", || since(RoomPhase::Reconnecting)).await;
+    until("back", || p.guest.stage.last().phase == RoomPhase::Following).await;
+    assert!(p.host.stage.last().requests.is_empty());
+    until("both here", || p.host.stage.last().members.len() == 2).await;
+    p.host.player.next();
+    until("followed", || p.guest.player.spot().current == p.host.player.spot().current).await;
+    leave_and_wait(&p.guest);
+    p.guest.inbox.network_changed();
+    leave_and_wait(&p.host);
 }

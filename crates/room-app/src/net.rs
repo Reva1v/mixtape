@@ -23,7 +23,7 @@ const AGAIN: Duration = Duration::from_secs(3);
 
 /// Sends to one connection. Dropping it ends the connection after what was sent.
 #[derive(Clone)]
-pub struct Outbox(mpsc::Sender<Vec<u8>>);
+pub struct Outbox(pub(crate) mpsc::Sender<Vec<u8>>);
 
 impl Outbox {
     /// `false` when the connection is over or hopelessly behind.
@@ -44,6 +44,9 @@ pub fn attach(conn: u32, link: Link, inbox: &Inbox) {
     let is_relay = |k: Option<mixtape_room_link::PathState>| k.is_some_and(|p| p.kind == PathKind::Relay);
     let mut relay = is_relay(link.path());
     let (mut tx, mut rx) = link.split();
+    // A link that broke is closed at once: it is gone before anybody dials again (iroh #4600).
+    let broken = Arc::new(tokio::sync::Notify::new());
+    let dead = broken.clone();
     let (out, mut queue) = mpsc::channel::<Vec<u8>>(OUTBOX);
     if !inbox.send(Ev::Connected { conn, key, relay, out: Outbox(out) }) {
         return;
@@ -51,8 +54,13 @@ pub fn attach(conn: u32, link: Link, inbox: &Inbox) {
     let to_room = inbox.clone();
     tokio::spawn(async move {
         let mut look = tokio::time::interval(PATH_EVERY);
+        let mut last_words = LAST_WORDS;
         loop {
             tokio::select! {
+                () = dead.notified() => {
+                    last_words = Duration::ZERO;
+                    break;
+                }
                 body = queue.recv() => match body {
                     Some(body) => {
                         if tx.send(&body).await.is_err() {
@@ -70,12 +78,16 @@ pub fn attach(conn: u32, link: Link, inbox: &Inbox) {
                 }
             }
         }
-        tx.finish(LAST_WORDS).await;
+        tx.finish(last_words).await;
     });
     let to_room = inbox.clone();
     tokio::spawn(async move {
         let (mut second, mut read) = (tokio::time::Instant::now(), 0u32);
-        while let Ok(body) = rx.recv().await {
+        loop {
+            let Ok(body) = rx.recv().await else {
+                broken.notify_one();
+                break;
+            };
             if second.elapsed() >= Duration::from_secs(1) {
                 (second, read) = (tokio::time::Instant::now(), 0);
             }
@@ -115,6 +127,7 @@ pub async fn serve(host: Host, inbox: Inbox, mut over: watch::Receiver<bool>) {
                     drop(door);
                 });
             }
+            () = inbox.network() => host.network_change().await,
             _ = over.changed() => break,
         }
     }
@@ -152,6 +165,10 @@ pub async fn stay(
     loop {
         tokio::select! {
             () = again.notified() => {}
+            () = inbox.network() => {
+                guest.network_change().await;
+                continue;
+            }
             _ = over.changed() => break,
         }
         loop {
@@ -169,6 +186,8 @@ pub async fn stay(
             }
             tokio::select! {
                 () = tokio::time::sleep(AGAIN) => {}
+                // On another network the next try need not wait.
+                () = inbox.network() => guest.network_change().await,
                 _ = over.changed() => break,
             }
         }
