@@ -7,7 +7,7 @@ Tests are part of each task: offline, no windows, no sound. R and U run in paral
 
 ## Phase 0: before the agents (orchestrator)
 
-- [ ] P01 Copy the 11 generated types of the contract from `../mixtape-android/src/lib/bindings/` to
+- [X] P01 Copy the 11 generated types of the contract from `../mixtape-android/src/lib/bindings/` to
   `ui/src/lib/ipc/bindings/`, commit, branch both worktrees from it. After that the files belong to R
 
 ## Set R: Rust
