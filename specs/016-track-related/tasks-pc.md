@@ -40,12 +40,12 @@ Checks: `cargo test` and `cargo clippy --all-targets -- -D warnings` with `-p mi
 Files, nobody else's: everything under `ui/src` except `ui/src/lib/ipc/bindings/`. Checks: `pnpm -C ui check`,
 `pnpm -C ui test`. Works against the mock only, no Rust build.
 
-- [ ] U01 `lib/i18n/{en,uk,ru}/related.ts` and the three `index.ts`; `lib/i18n/related.test.ts`. Tests: same shape in three
+- [X] U01 `lib/i18n/{en,uk,ru}/related.ts` and the three `index.ts`; `lib/i18n/related.test.ts`. Tests: same shape in three
   languages, none empty; ru/uk forms for 1, 2, 5, 11, 21 and a short number (1000+)
-- [ ] U02 `lib/ui/related.ts`, `related.test.ts`: the pure functions. Tests: the phone's `related.test.mjs` cases; empty
+- [X] U02 `lib/ui/related.ts`, `related.test.ts`: the pure functions. Tests: the phone's `related.test.mjs` cases; empty
   sections left out; «more from» without albums and a blank «about» dropped; unparsed numbers fall back to YouTube's line;
   an unknown badge keeps its text; non-YouTube ids → `local`; `network` → `offline`, other kinds → `error`
-- [ ] U03 `lib/stores/related.svelte.ts`, `related.test.ts`: `RelatedView`. Tests: a late answer of the previous track is
+- [X] U03 `lib/stores/related.svelte.ts`, `related.test.ts`: `RelatedView`. Tests: a late answer of the previous track is
   dropped, also when it is an error; the same id and language does not ask twice; a new language does; `retry` after an
   error; the network's return reloads only from `offline`; a non-YouTube id never calls the core
 - [ ] U04 `lib/stores/layout.svelte.ts`, `hotkeys.ts` if needed, `layout.test.ts`: `side`, `toggleSide(kind)`, `toggleLyrics()` =
