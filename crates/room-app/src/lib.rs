@@ -1,22 +1,33 @@
 //! Listening rooms (specs/019-listening-rooms) without a shell: the room's thread, its links, the
-//! player as the room sees it and what the interface shows. The PC app and the phone share it;
-//! without an open room nothing of it runs.
+//! player as the room sees it and what the interface shows. The PC app and the phone share it,
+//! each through its own [`Shell`]; without an open room nothing of it runs.
 
-pub mod actor;
-pub mod deck;
-pub mod net;
-pub mod text;
+mod actor;
+mod deck;
+mod net;
+#[cfg(test)]
+mod shell_tests;
+#[cfg(test)]
+mod tests;
+mod text;
 
-use actor::{Ev, Inbox};
-use mixtape_core::{AppError, ErrorKind, tr};
-use mixtape_room::host::tidy;
-use mixtape_room::invite;
+use actor::{Ev, Inbox, Role, Stage};
+use mixtape_core::{AppError, ErrorKind, TrackId, tr, trf};
+use mixtape_room::guest::Guest;
+use mixtape_room::host::{Host, tidy};
+use mixtape_room::invite::{self, Invite};
+use mixtape_room::wire;
+use mixtape_room_link as link;
 use serde::Serialize;
 use std::collections::BTreeMap;
-use std::sync::{Mutex, MutexGuard};
-use std::time::Duration;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
+use tokio::runtime::Handle;
 use ts_rs::TS;
 
+pub use deck::Deck;
+pub use link::Options as LinkOptions;
 pub use mixtape_room::guest::Press;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, TS)]
@@ -87,6 +98,8 @@ pub struct RoomView {
     pub unsynced: bool,
     /// The current track cannot be played here.
     pub unavailable: bool,
+    /// Stopped or muted for this member alone, by a pause the system made.
+    pub held: bool,
     /// Queue item → who added it.
     pub added_by: BTreeMap<String, String>,
     /// Once, when a room ended not by the user: why.
@@ -105,15 +118,59 @@ pub struct RoomInvite {
     pub host_name: Option<String>,
 }
 
+/// What the room needs of the app around it: the PC's (Tauri) or the phone's. The room's own
+/// state lives in the shell too.
+pub trait Shell: Send + Sync + 'static {
+    /// Lives in the shell's state.
+    fn room(&self) -> &RoomState;
+    /// The player, when it is free for a room. Blocking. Refuses when rooms are turned off
+    /// ([`turned_off`]) and while a game's fragment plays ([`Deck::for_room`]).
+    fn deck(&self) -> Result<Deck, AppError>;
+    /// Where the room's network tasks run.
+    fn runtime(&self) -> Handle;
+    /// The view changed. Called from any thread; must not block.
+    fn show(&self, view: RoomView);
+    /// A short message for the screen («Anna: pause»).
+    fn toast(&self, text: String);
+    /// Tracks that came with a room and have no cover here: fetch covers and names. Must not
+    /// block; stops once [`RoomState::is_open`] is `false`.
+    fn complete(&self, tracks: Vec<TrackId>);
+    /// Monotonic milliseconds. A phone's clock also counts the time it sleeps.
+    fn now_ms(&self) -> u64 {
+        monotonic_ms()
+    }
+    /// Tests on one machine; the apps leave it as it is.
+    #[doc(hidden)]
+    fn network(&self) -> Network {
+        Network::default()
+    }
+}
+
+/// Where a room binds and where a guest looks for its host.
+#[doc(hidden)]
+#[derive(Debug, Clone, Default)]
+pub struct Network {
+    pub link: LinkOptions,
+    /// The host's address, instead of what the invitation says.
+    pub host_at: Option<SocketAddr>,
+}
+
+fn monotonic_ms() -> u64 {
+    static FIRST: OnceLock<Instant> = OnceLock::new();
+    u64::try_from(FIRST.get_or_init(Instant::now).elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
 #[derive(Default)]
-pub struct Slot {
+struct Slot {
     /// Counts openings and closings: a start that took long finds out it is not wanted any more.
-    pub turn: u64,
+    turn: u64,
     /// A start is under way.
     starting: bool,
     guest: bool,
-    pub inbox: Option<Inbox>,
-    pub view: RoomView,
+    inbox: Option<Inbox>,
+    view: RoomView,
+    /// The invitation's link alone (host).
+    link: Option<String>,
 }
 
 /// In the shell's state.
@@ -121,11 +178,11 @@ pub struct Slot {
 pub struct RoomState(Mutex<Slot>);
 
 impl RoomState {
-    pub fn lock(&self) -> MutexGuard<'_, Slot> {
+    fn lock(&self) -> MutexGuard<'_, Slot> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub fn begin(&self, phase: RoomPhase) -> Result<(u64, RoomView), AppError> {
+    fn begin(&self, phase: RoomPhase) -> Result<(u64, RoomView), AppError> {
         let mut s = self.lock();
         if s.starting || s.inbox.is_some() {
             return Err(refuse(tr(
@@ -137,11 +194,12 @@ impl RoomState {
         s.turn += 1;
         s.starting = true;
         s.view = RoomView { phase, ..RoomView::default() };
+        s.link = None;
         Ok((s.turn, s.view.clone()))
     }
 
     /// Takes the room up unless it was given up meanwhile.
-    pub fn take(&self, turn: u64, inbox: &Inbox, guest: bool) -> bool {
+    fn take(&self, turn: u64, inbox: &Inbox, guest: bool) -> bool {
         let mut s = self.lock();
         if s.turn != turn {
             return false;
@@ -152,7 +210,7 @@ impl RoomState {
         true
     }
 
-    pub fn give_up(&self, turn: u64) -> bool {
+    fn give_up(&self, turn: u64) -> bool {
         let mut s = self.lock();
         let mine = s.turn == turn;
         if mine {
@@ -162,7 +220,7 @@ impl RoomState {
         mine
     }
 
-    pub fn send(&self, ev: Ev) -> bool {
+    fn send(&self, ev: Ev) -> bool {
         self.lock().inbox.clone().is_some_and(|i| i.send(ev))
     }
 
@@ -194,15 +252,55 @@ impl RoomState {
             let mut s = self.lock();
             s.turn += 1;
             s.starting = false;
+            s.link = None;
             s.inbox.take()
         };
         if let Some(inbox) = inbox {
             inbox.leave(Duration::from_secs(3));
         }
     }
+
+    /// The host lets somebody in, or not.
+    pub fn admit(&self, id: u32, allow: bool) {
+        self.send(Ev::Admit(id, allow));
+    }
+
+    /// The host removes a member.
+    pub fn remove(&self, id: u32) {
+        self.send(Ev::Remove(id));
+    }
+
+    /// Who controls the room: the host alone, or everyone.
+    pub fn rights(&self, host_only: bool) {
+        self.send(Ev::HostOnly(host_only));
+    }
+
+    /// The system takes the sound (a call, another app). `true`: the room took it; `false`: the
+    /// shell pauses as always.
+    pub fn system_pause(&self) -> bool {
+        false
+    }
+
+    /// The system gives the sound back. `true`: the room took it; `false`: the shell resumes as
+    /// always.
+    pub fn system_resume(&self) -> bool {
+        false
+    }
+
+    /// The user pressed play while held.
+    pub fn unhold(&self) -> bool {
+        false
+    }
+
+    pub fn is_held(&self) -> bool {
+        self.lock().view.held
+    }
+
+    /// The device moved to another network.
+    pub fn network_changed(&self) {}
 }
 
-pub fn refuse(text: &str) -> AppError {
+fn refuse(text: &str) -> AppError {
     AppError::new(ErrorKind::Invalid, text.to_owned())
 }
 
@@ -211,11 +309,204 @@ pub fn in_a_room() -> AppError {
     refuse(tr("Leave the room first", "Спочатку вийдіть із кімнати", "Сначала выйдите из комнаты"))
 }
 
+/// What [`Shell::deck`] answers while the preference is off.
+pub fn turned_off() -> AppError {
+    refuse(tr("Rooms are turned off in settings", "Кімнати вимкнено в налаштуваннях", "Комнаты выключены в настройках"))
+}
+
+fn internal(e: impl std::fmt::Display) -> AppError {
+    let text = trf!("Internal error: {e}", "Внутрішня помилка: {e}", "Внутренняя ошибка: {e}");
+    AppError::new(ErrorKind::Internal, text)
+}
+
+fn no_network(e: &link::LinkError) -> AppError {
+    // The library's own words may name addresses.
+    tracing::info!(kind = text::kind(e), "a room did not connect");
+    AppError::new(ErrorKind::Network, text::link(e).to_owned())
+}
+
+pub fn status(s: &dyn Shell) -> RoomView {
+    s.room().lock().view.clone()
+}
+
 /// Reads an invitation; connects to nothing.
 pub fn check(text: &str) -> Result<RoomInvite, AppError> {
     let invite = invite::find_in_text(text).map_err(|e| refuse(text::invite(e)))?;
     Ok(RoomInvite { host_name: invite.host_name.as_deref().map(tidy) })
 }
 
-#[cfg(test)]
-mod tests;
+/// The invitation's link alone (`https://…#room=…`), for the host of an open room.
+pub fn invite_link(s: &dyn Shell) -> Option<String> {
+    let slot = s.room().lock();
+    slot.link.clone().filter(|_| slot.inbox.is_some() && !slot.guest)
+}
+
+/// Opens a room with what plays now.
+pub async fn open(s: Arc<dyn Shell>, name: String) -> Result<RoomView, AppError> {
+    let runtime = s.runtime();
+    let task = async move {
+        let deck = free_player(&s).await?;
+        let (turn, view) = s.room().begin(RoomPhase::Opening)?;
+        s.show(view);
+        let opened = host_up(&s, turn, &name, deck).await;
+        settle(&*s, turn, opened)
+    };
+    runtime.spawn(task).await.map_err(internal)?
+}
+
+/// Joins the room of the invitation in `text`.
+pub async fn join(s: Arc<dyn Shell>, text: String, name: String) -> Result<RoomView, AppError> {
+    let invite = invite::find_in_text(&text).map_err(|e| refuse(text::invite(e)))?;
+    let runtime = s.runtime();
+    let task = async move {
+        let deck = free_player(&s).await?;
+        let (turn, mut view) = s.room().begin(RoomPhase::Connecting)?;
+        view.host_name = invite.host_name.as_deref().map(tidy);
+        publish(&*s, turn, view);
+        let joined = guest_up(&s, turn, invite, &name, deck).await;
+        settle(&*s, turn, joined)
+    };
+    runtime.spawn(task).await.map_err(internal)?
+}
+
+/// Ends or leaves the room, also while it is being opened. Blocking, 3 s at most.
+pub fn leave(s: &dyn Shell) {
+    s.room().leave();
+    s.room().lock().view = RoomView::default();
+    s.show(RoomView::default());
+}
+
+async fn free_player(s: &Arc<dyn Shell>) -> Result<Deck, AppError> {
+    let shell = s.clone();
+    s.runtime().spawn_blocking(move || shell.deck()).await.map_err(internal)?
+}
+
+/// The end of a start: one that failed leaves no trace.
+fn settle(s: &dyn Shell, turn: u64, started: Result<(), AppError>) -> Result<RoomView, AppError> {
+    if started.is_err() && s.room().give_up(turn) {
+        s.show(RoomView::default());
+    }
+    started?;
+    Ok(status(s))
+}
+
+async fn host_up(s: &Arc<dyn Shell>, turn: u64, name: &str, deck: Deck) -> Result<(), AppError> {
+    let host = link::Host::open(&s.network().link).await.map_err(|e| no_network(&e))?;
+    let mut secret = [0; 16];
+    getrandom::fill(&mut secret).map_err(internal)?;
+    let name = tidy(name);
+    let invite = Invite {
+        host_key: host.key(),
+        secret,
+        relay: host.relay().filter(|r| invite::is_valid_relay(r)),
+        host_name: Some(name.clone()),
+    };
+    let url = invite.link().map_err(internal)?;
+    let text = text::invitation(&url);
+    let (inbox, rx) = Inbox::channel();
+    if !s.room().take(turn, &inbox, false) {
+        host.close().await;
+        return Ok(());
+    }
+    let (over, stop) = tokio::sync::watch::channel(false);
+    tokio::spawn(net::serve(host, inbox.clone(), stop));
+    let role = Role::Host { room: Box::new(Host::new(name, secret)), invite: text.clone() };
+    {
+        let mut slot = s.room().lock();
+        if slot.turn == turn {
+            slot.view = RoomView { phase: RoomPhase::Hosting, invite: Some(text), can_control: true, ..RoomView::default() };
+            slot.link = Some(url);
+        }
+    }
+    run(s, turn, role, deck, inbox, rx, over)
+}
+
+async fn guest_up(s: &Arc<dyn Shell>, turn: u64, invite: Invite, name: &str, deck: Deck) -> Result<(), AppError> {
+    let room = Guest::new(0, tidy(name), env!("CARGO_PKG_VERSION").into(), invite.secret);
+    let hello = wire::encode(&room.hello()).map_err(internal)?;
+    let network = s.network();
+    let to = net::Address { key: invite.host_key, relay: invite.relay, local: network.host_at };
+    let guest = link::Guest::open(&network.link).await.map_err(|e| no_network(&e))?;
+    let first = match net::dial(&guest, &to, &hello).await {
+        Ok(l) => l,
+        Err(e) => {
+            guest.close().await;
+            return Err(no_network(&e));
+        }
+    };
+    let (inbox, rx) = Inbox::channel();
+    if !s.room().take(turn, &inbox, true) {
+        first.close();
+        guest.close().await;
+        return Ok(());
+    }
+    let (over, stop) = tokio::sync::watch::channel(false);
+    let again = Arc::new(tokio::sync::Notify::new());
+    net::attach(1, first, &inbox);
+    tokio::spawn(net::stay(guest, to, hello, inbox.clone(), again.clone(), stop));
+    let host_name = invite.host_name.as_deref().map(tidy);
+    {
+        let mut slot = s.room().lock();
+        if slot.turn == turn {
+            slot.view = RoomView { phase: RoomPhase::Waiting, host_name: host_name.clone(), ..RoomView::default() };
+        }
+    }
+    run(s, turn, Role::Guest { room: Box::new(room), host_name, again }, deck, inbox, rx, over)
+}
+
+/// The room's own thread.
+fn run(
+    s: &Arc<dyn Shell>,
+    turn: u64,
+    role: Role,
+    deck: Deck,
+    inbox: Inbox,
+    rx: std::sync::mpsc::Receiver<Ev>,
+    over: tokio::sync::watch::Sender<bool>,
+) -> Result<(), AppError> {
+    let stage = Arc::new(Turn { shell: s.clone(), turn });
+    std::thread::Builder::new()
+        .name("room".into())
+        .spawn(move || actor::run(role, deck, stage, inbox, rx, over))
+        .map(|_| ())
+        .map_err(internal)
+}
+
+/// What one room, the turn's, tells its shell.
+struct Turn {
+    shell: Arc<dyn Shell>,
+    turn: u64,
+}
+
+impl Stage for Turn {
+    fn show(&self, view: RoomView) {
+        publish(&*self.shell, self.turn, view);
+    }
+
+    fn toast(&self, text: String) {
+        self.shell.toast(text);
+    }
+
+    fn unknown(&self, tracks: Vec<TrackId>) {
+        self.shell.complete(tracks);
+    }
+
+    fn closed(&self) {
+        let mut s = self.shell.room().lock();
+        if s.turn == self.turn {
+            s.inbox = None;
+        }
+    }
+}
+
+fn publish(s: &dyn Shell, turn: u64, view: RoomView) {
+    {
+        let mut slot = s.room().lock();
+        // Its own end is shown by the one who left; a later room is not overwritten.
+        if slot.turn != turn {
+            return;
+        }
+        slot.view = RoomView { ended: None, ..view.clone() };
+    }
+    s.show(view);
+}

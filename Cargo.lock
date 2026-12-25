@@ -4068,6 +4068,7 @@ dependencies = [
 name = "mixtape-room-app"
 version = "0.15.0"
 dependencies = [
+ "getrandom 0.4.3",
  "mixtape-audio",
  "mixtape-core",
  "mixtape-library",
@@ -4095,7 +4096,6 @@ dependencies = [
 name = "mixtape-session"
 version = "0.15.0"
 dependencies = [
- "getrandom 0.4.3",
  "if-addrs",
  "mixtape-artwork",
  "mixtape-audio",
@@ -4104,9 +4104,7 @@ dependencies = [
  "mixtape-library",
  "mixtape-player",
  "mixtape-recognize",
- "mixtape-room",
  "mixtape-room-app",
- "mixtape-room-link",
  "mixtape-sync",
  "mixtape-win",
  "mixtape-yt",

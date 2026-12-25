@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+getrandom = "0.4"
 mixtape-core.workspace = true
 mixtape-library.workspace = true
 mixtape-player.workspace = true

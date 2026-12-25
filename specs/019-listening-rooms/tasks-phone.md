@@ -20,7 +20,7 @@ through the watchdog. Who must change a contract of the plan stops and reports.
 
 - [x] C01 Move `crates/session/src/room/{actor,deck,net,text,tests}.rs` and the view types to `crates/room-app` (plan D1), `tracks_word` with its tests to
   `mixtape-core`. One commit, nothing changes: the moved tests pass as they are, the generated bindings do not differ
-- [ ] C02 `Shell` and the free functions; `crates/session/src/room.rs` = `Shell` for `Session` + commands; feature `rooms`. Tests with a fake shell: a second `open` is
+- [x] C02 `Shell` and the free functions; `crates/session/src/room.rs` = `Shell` for `Session` + commands; feature `rooms`. Tests with a fake shell: a second `open` is
   refused; `leave` during `open` and during `join` leaves nothing open; a late start of an older turn is dropped; preference off and a running game
   refuse; `ended` is shown once; an open that fails gives the state `none`
 - [ ] C03 `now_ms` through the actor instead of `Instant`. Tests: a clock that jumps by 10 minutes (sleep) ends a guest away for over 2 minutes; one that stands still neither

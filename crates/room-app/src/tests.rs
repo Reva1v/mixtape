@@ -18,7 +18,7 @@ use mixtape_player::{Opened, Player, QueueContext, Status, StreamProvider};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-struct Never;
+pub(crate) struct Never;
 
 impl StreamProvider for Never {
     fn open(&self, _id: &TrackId, _done: Opened) {}
@@ -54,19 +54,19 @@ impl Watch {
     }
 }
 
-struct Side {
-    _dir: tempfile::TempDir,
-    db: Db,
-    player: Arc<Player>,
+pub(crate) struct Side {
+    pub(crate) _dir: tempfile::TempDir,
+    pub(crate) db: Db,
+    pub(crate) player: Arc<Player>,
     stage: Arc<Watch>,
     inbox: Inbox,
 }
 
-fn id(n: usize) -> TrackId {
+pub(crate) fn id(n: usize) -> TrackId {
     TrackId::new(format!("track{n:06}"))
 }
 
-fn side(tracks: std::ops::Range<usize>) -> (Side, std::sync::mpsc::Receiver<Ev>, Deck) {
+pub(crate) fn side(tracks: std::ops::Range<usize>) -> (Side, std::sync::mpsc::Receiver<Ev>, Deck) {
     let dir = tempfile::tempdir().unwrap();
     let db = Db::open(&dir.path().join("t.db")).unwrap();
     let rows: Vec<TrackMeta> = tracks
@@ -93,7 +93,7 @@ fn side(tracks: std::ops::Range<usize>) -> (Side, std::sync::mpsc::Receiver<Ev>,
     (Side { _dir: dir, db, player, stage: Arc::default(), inbox }, rx, deck)
 }
 
-async fn until(what: &str, f: impl Fn() -> bool) {
+pub(crate) async fn until(what: &str, f: impl Fn() -> bool) {
     let start = Instant::now();
     while !f() {
         assert!(start.elapsed() < Duration::from_secs(15), "never: {what}");
@@ -150,7 +150,7 @@ async fn let_in(p: Pair) -> Pair {
     until("a request", || !p.host.stage.last().requests.is_empty()).await;
     let who = p.host.stage.last().requests[0].clone();
     assert_eq!(who.name, "Anna");
-    assert_eq!(p.guest.stage.last().phase, RoomPhase::Waiting);
+    until("waiting", || p.guest.stage.last().phase == RoomPhase::Waiting).await;
     assert!(!p.guest.player.is_guided(), "his own queue until he is let in");
     p.host.inbox.send(Ev::Admit(who.id, true));
     until("following", || p.guest.stage.last().phase == RoomPhase::Following).await;

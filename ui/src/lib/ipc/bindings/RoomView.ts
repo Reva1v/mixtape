@@ -16,6 +16,10 @@ invite?: string, members: Array<RoomMember>, requests: Array<RoomRequest>, hostO
  */
 unavailable: boolean, 
 /**
+ * Stopped or muted for this member alone, by a pause the system made.
+ */
+held: boolean, 
+/**
  * Queue item → who added it.
  */
 addedBy: { [key in string]: string }, 

@@ -335,6 +335,7 @@ impl Actor {
             can_control: room.may_control(),
             unsynced: room.is_unsynced(),
             unavailable: room.is_unavailable(),
+            held: false,
             added_by: room
                 .queue()
                 .iter()
