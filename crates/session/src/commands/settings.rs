@@ -7,6 +7,7 @@ use mixtape_library::{Db, cache_lru, settings};
 use mixtape_yt::chain::{ChainMode, Served, Way};
 use mixtape_yt::resolver::YtdlpRun;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use tauri::State;
 use ts_rs::TS;
@@ -98,11 +99,14 @@ pub struct Prefs {
     pub rooms: bool,
     /// The full-screen player has a button for the equalizer.
     pub fullscreen_eq: bool,
+    /// The player bar's buttons the listener moved: action → in the bar (else behind «⋯»).
+    /// Only the differences from the defaults, which the interface knows.
+    pub bar: BTreeMap<String, bool>,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { smooth_background: true, crossfade: false, crossfade_sec: 6, mix_fullscreen: false, language: None, auto_update: true, ytdlp_auto_update: true, icon_style: IconStyle::Outline, close_to_tray: true, discord_presence: true, normalize_volume: true, smart_transitions: false, stream_links: StreamLinks::Auto, autoplay: true, rooms: true, fullscreen_eq: false }
+        Self { smooth_background: true, crossfade: false, crossfade_sec: 6, mix_fullscreen: false, language: None, auto_update: true, ytdlp_auto_update: true, icon_style: IconStyle::Outline, close_to_tray: true, discord_presence: true, normalize_volume: true, smart_transitions: false, stream_links: StreamLinks::Auto, autoplay: true, rooms: true, fullscreen_eq: false, bar: BTreeMap::new() }
     }
 }
 

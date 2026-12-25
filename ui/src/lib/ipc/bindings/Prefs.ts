@@ -66,4 +66,9 @@ rooms: boolean,
 /**
  * The full-screen player has a button for the equalizer.
  */
-fullscreenEq: boolean, };
+fullscreenEq: boolean, 
+/**
+ * The player bar's buttons the listener moved: action → in the bar (else behind «⋯»).
+ * Only the differences from the defaults, which the interface knows.
+ */
+bar: { [key in string]: boolean }, };

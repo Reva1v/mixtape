@@ -169,7 +169,7 @@ describe("the mark in the bar", () => {
 });
 
 describe("rooms in the «⋯» menu", () => {
-  const labels = () => playerMoreMenu(() => {}).flatMap((i) => (i === "separator" ? [] : [i.label]));
+  const labels = () => playerMoreMenu().flatMap((i) => (i === "separator" ? [] : [i.label]));
 
   it("is there only where the core has rooms", () => {
     expect(labels()).not.toContain(t.room.title);

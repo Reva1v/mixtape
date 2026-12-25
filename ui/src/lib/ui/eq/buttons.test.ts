@@ -33,6 +33,7 @@ player.track = { id: "aaaaaaaaaaa", title: "Song", artists: [], durationMs: 1000
 afterEach(() => (eq.view = null));
 // Its button there is a choice, off by default.
 prefs.value.fullscreenEq = true;
+prefs.value.bar = { eq: true };
 
 describe("the equalizer's buttons", () => {
   it("are in the bar and the full-screen player, bright while it is on", () => {

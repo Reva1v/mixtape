@@ -82,6 +82,9 @@ pub fn web_url(url: &str) -> Option<&str>;
   cover's backdrop, the song on the left standing still, the lists on the right. Under 760 px the song is a header on top.
 - The equalizer beside the player (owner, 2026-12-26): a third tab of the side panel instead of the floating window; its button
   is a setting, `Prefs.fullscreen_eq`, off by default; «E» opens it anyway. `ui/src/lib/ui/playerSide.ts` holds the rule.
+- The player bar's buttons are the listener's choice (owner, 2026-12-26): the last item of «⋯» opens a list with a switch per
+  action; `Prefs.bar` keeps only the differences from the defaults (`barActions.ts`). The equalizer is in «⋯» by default. What
+  does not fit a narrow window goes to «⋯» by itself. The volume always stays; the island keeps its fixed set.
 - Route `{ name: "about"; id: string; title: string; artist: string; coverKey?: string }`.
 
 Cards: the existing `Card` with `dragScroll`, 144 px wide in the panel, 176 px on the page.

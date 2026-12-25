@@ -13,7 +13,9 @@
   import { playerSide } from "./playerSide";
   import { room } from "$lib/stores/room.svelte";
   import { t } from "$lib/i18n";
-  import { pressable } from "$lib/motion";
+  import { pressable, springCurve, springs } from "$lib/motion";
+  import { slide } from "svelte/transition";
+  import { barActions, splitBar, type BarAction, type BarId } from "./barActions";
   import { setLiked, trackMenu } from "./trackMenu";
   import { unplayableOf } from "$lib/stores/unplayable.svelte";
   import Cover from "./Cover.svelte";
@@ -57,6 +59,11 @@
       pct = d > 0 ? Math.min(100, (ms / d) * 100) : 0;
     }, live);
   });
+
+  const smooth = springCurve(springs.smooth);
+  const BEFORE_VOLUME = new Set<BarId>(["shuffle", "repeat"]);
+  // With a room open its mark stands beside «⋯», in place of the button.
+  const quick = $derived(compact ? [] : splitBar(barActions(), barWidth).quick.filter((a) => a.id !== "room" || !room.active));
 
   // Press anywhere on the bar's empty space and release: playback jumps there. Holding
   // and dragging scrubs: the fill and a time bubble follow the pointer, and nothing
@@ -122,6 +129,18 @@
   >
     <Icon class="size-[19px]" />
   </button>
+{/snippet}
+
+{#snippet quickButton(a: BarAction)}
+  <div class="shrink-0 whitespace-nowrap" data-bar-action={a.id} transition:slide={{ axis: "x", ...smooth }}>
+    {#if a.id === "phone"}
+      <ContinueButton />
+    {:else if a.id === "sleep"}
+      <SleepTimer />
+    {:else}
+      {@render capsuleButton(a.label, a.icon, a.active, a.run, a.disabled)}
+    {/if}
+  </div>
 {/snippet}
 
 <div
@@ -258,23 +277,30 @@
   {/if}
 
   <div data-no-seek class="relative ml-auto flex h-10 shrink-0 items-center rounded-[10px] bg-fill-1 px-1.5 ring-1 ring-line {compact ? 'gap-0.5 justify-self-end' : 'gap-1'}">
-    {@render capsuleButton(t.player.shuffle, IconShuffle, player.state.shuffle && !room.guest, () => player.toggleShuffle(), room.guest, compact ? "@max-[460px]:hidden" : "")}
-    {@render capsuleButton(
-      player.state.repeat === "one" ? t.player.repeatOne : t.player.repeat,
-      player.state.repeat === "one" ? IconRepeatOne : IconRepeat,
-      player.state.repeat !== "off" && !room.guest,
-      () => player.cycleRepeat(),
-      room.guest,
-      compact ? "@max-[460px]:hidden" : "",
-    )}
-    <Volume compact />
-    <!-- The island has no use for the rest of «⋯», so there the timer stays a button. -->
-    {#if compact}<SleepTimer class="@max-[460px]:hidden" />{/if}
-    {@render capsuleButton(t.eq.title, IconEq, eq.settings.on, () => (eq.open = !eq.open), false, compact ? "@max-[460px]:hidden" : "")}
-    {@render capsuleButton(t.player.lyrics, IconLyrics, false, () => playerSide.toggle("lyrics"), !track)}
-    <ContinueButton class={compact ? "@max-[460px]:hidden" : ""} />
-    {@render capsuleButton(t.player.queue, IconQueue, layout.drawer === "queue", () => layout.toggleDrawer("queue"))}
-    {#if !compact}<PlayerMore />{/if}
+    {#if compact}
+      {@render capsuleButton(t.player.shuffle, IconShuffle, player.state.shuffle && !room.guest, () => player.toggleShuffle(), room.guest, "@max-[460px]:hidden")}
+      {@render capsuleButton(
+        player.state.repeat === "one" ? t.player.repeatOne : t.player.repeat,
+        player.state.repeat === "one" ? IconRepeatOne : IconRepeat,
+        player.state.repeat !== "off" && !room.guest,
+        () => player.cycleRepeat(),
+        room.guest,
+        "@max-[460px]:hidden",
+      )}
+      <Volume compact />
+      <!-- No «⋯» in the island: a fixed set, the timer among it. -->
+      <SleepTimer class="@max-[460px]:hidden" />
+      {@render capsuleButton(t.eq.title, IconEq, eq.settings.on, () => (eq.open = !eq.open), false, "@max-[460px]:hidden")}
+      {@render capsuleButton(t.player.lyrics, IconLyrics, false, () => playerSide.toggle("lyrics"), !track)}
+      <ContinueButton class="@max-[460px]:hidden" />
+      {@render capsuleButton(t.player.queue, IconQueue, layout.drawer === "queue", () => layout.toggleDrawer("queue"))}
+    {:else}
+      <!-- The listener's choice (barActions.ts); the volume keeps its place in the middle. -->
+      {#each quick.filter((a) => BEFORE_VOLUME.has(a.id)) as a (a.id)}{@render quickButton(a)}{/each}
+      <Volume compact />
+      {#each quick.filter((a) => !BEFORE_VOLUME.has(a.id)) as a (a.id)}{@render quickButton(a)}{/each}
+      <PlayerMore {barWidth} sleepButton={quick.some((a) => a.id === "sleep")} />
+    {/if}
   </div>
 </div>
 

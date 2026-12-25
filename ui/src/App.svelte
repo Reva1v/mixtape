@@ -33,6 +33,8 @@
   import { room } from "$lib/stores/room.svelte";
   import RoomPanel from "$lib/ui/room/RoomPanel.svelte";
   import EqPanel from "$lib/ui/eq/EqPanel.svelte";
+  import BarEditor from "$lib/ui/BarEditor.svelte";
+  import { barEditor } from "$lib/ui/barEdit.svelte";
   import ConnectAccount from "$lib/ui/ConnectAccount.svelte";
   import ImportUrlModal from "$lib/ui/ImportUrlModal.svelte";
   import EmptyState from "$lib/ui/EmptyState.svelte";
@@ -322,6 +324,7 @@
 {/if}
 
 <ContextMenu />
+{#if barEditor.open && !layout.mini && !layout.fullscreen}<BarEditor />{/if}
 {#if !layout.mini}
   <Dialogs />
   <ConnectAccount />
