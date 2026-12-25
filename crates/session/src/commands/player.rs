@@ -247,6 +247,10 @@ pub async fn queue_add(
 ) -> CmdResult<()> {
     let st = state.inner().clone();
     blocking(move || {
+        #[cfg(feature = "rooms")]
+        if st.room.press(|| crate::room::Press::Add { tracks: track_ids.clone(), next: matches!(position, QueuePosition::Next) }) {
+            return Ok(());
+        }
         st.player()?.edit_queue(|q| match position {
             QueuePosition::Next => q.play_next(track_ids),
             QueuePosition::End => q.add_to_queue(track_ids),
@@ -260,16 +264,35 @@ pub async fn queue_add(
 pub async fn queue_remove(state: St<'_>, uid: u64) -> CmdResult<()> {
     let st = state.inner().clone();
     blocking(move || {
+        #[cfg(feature = "rooms")]
+        if st.room.press(|| crate::room::Press::Remove(uid)) {
+            return Ok(());
+        }
         st.player()?.edit_queue(|q| q.remove(uid));
         Ok(())
     })
     .await
 }
 
+/// The item that will stand before `uid` once it is moved to `to`.
+#[cfg(feature = "rooms")]
+fn item_before(player: &Player, uid: u64, to: usize) -> Option<u64> {
+    let items = player.queue_view().items;
+    let mut rest = items.iter().map(|i| i.uid).filter(|u| *u != uid);
+    to.checked_sub(1).and_then(|n| rest.nth(n))
+}
+
 #[tauri::command]
 pub async fn queue_move(state: St<'_>, uid: u64, to_index: u32) -> CmdResult<()> {
     let st = state.inner().clone();
     blocking(move || {
+        #[cfg(feature = "rooms")]
+        {
+            let player = st.player()?;
+            if st.room.press(|| crate::room::Press::Place(uid, item_before(&player, uid, to_index as usize))) {
+                return Ok(());
+            }
+        }
         st.player()?
             .edit_queue(|q| q.move_item(uid, to_index as usize));
         Ok(())
@@ -281,6 +304,10 @@ pub async fn queue_move(state: St<'_>, uid: u64, to_index: u32) -> CmdResult<()>
 pub async fn queue_clear(state: St<'_>) -> CmdResult<()> {
     let st = state.inner().clone();
     blocking(move || {
+        #[cfg(feature = "rooms")]
+        if st.room.press(|| crate::room::Press::Other) {
+            return Ok(());
+        }
         let player = st.player()?;
         // First, so a radio page still on its way is dropped instead of refilling the queue
         // the owner just emptied (spec 013).

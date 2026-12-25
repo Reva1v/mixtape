@@ -14,6 +14,7 @@
   import type { QueueView } from "$lib/ipc/bindings/QueueView";
   import type { QueueEntry } from "$lib/ipc/bindings/QueueEntry";
   import { player, formatTime } from "$lib/stores/player.svelte";
+  import { room } from "$lib/stores/room.svelte";
   import { menu } from "$lib/stores/overlay.svelte";
   import { t } from "$lib/i18n";
   import { trackMenu } from "./trackMenu";
@@ -162,7 +163,8 @@
 
   function down(ev: PointerEvent, i: number, uid: number) {
     // While the last drop is still gliding into place, a new press waits for it.
-    if (building || drag?.settling || ev.button !== 0 || (ev.target as HTMLElement).closest("button")) return;
+    // A guest without control neither reorders nor jumps.
+    if (room.locked || building || drag?.settling || ev.button !== 0 || (ev.target as HTMLElement).closest("button")) return;
     drag = {
       uid,
       from: i,
@@ -363,6 +365,7 @@
 {#snippet row(e: QueueEntry, i: number, isCurrent: boolean)}
   {@const grey = unplayableOf(e.track)}
   {@const live = player.isLive(e.track.id, e.live)}
+  {@const by = room.addedBy(e.uid)}
   <div
     role="listitem"
     data-row=""
@@ -372,7 +375,7 @@
       {cards ? 'mb-2 h-16 rounded-xl bg-[#0e0e10]/85 px-3 ring-1 ring-white/[0.06] hover:bg-[#18181a]/90' : ''}
       {isCurrent ? (cards ? 'bg-white/[0.13]! ring-white/[0.14]!' : 'bg-fill-2') : ''}
       {isCurrent && drag?.active && drag.replace ? 'ring-2! ring-white/70!' : ''}
-      {!isCurrent ? (drag?.active && drag.from === i ? 'cursor-grabbing bg-[#1a1a1c]/90 shadow-[0_16px_40px_-10px_rgb(0_0_0/0.8)]' : 'cursor-grab') : ''}"
+      {!isCurrent ? (drag?.active && drag.from === i ? 'cursor-grabbing bg-[#1a1a1c]/90 shadow-[0_16px_40px_-10px_rgb(0_0_0/0.8)]' : room.locked ? '' : 'cursor-grab') : ''}"
     style={rowStyle(i)}
     {@attach enterRow(e.uid)}
     out:leaveRow|global
@@ -393,9 +396,13 @@
           <span class="shrink-0 text-ink-3" title={t.queuePanel.cached}><IconCached class="size-3.5" /></span>
         {/if}
       </div>
-      <div class="truncate text-[12px] text-ink-3"><ArtistLinks artists={e.track.artists} />{#if grey}{e.track.artists.length > 0 ? "\u00a0·\u00a0" : ""}<span data-unplayable-label>{t.unplayable[grey.kind]}</span>{:else}<TrackCounts track={e.track} lead={e.track.artists.length > 0} />{/if}</div>
+      <!-- In a room the name of who added it keeps its place; the rest is what gets cut. -->
+      <div class="flex min-w-0 text-[12px] text-ink-3">
+        <div class="truncate"><ArtistLinks artists={e.track.artists} />{#if grey}{e.track.artists.length > 0 ? "\u00a0·\u00a0" : ""}<span data-unplayable-label>{t.unplayable[grey.kind]}</span>{:else}<TrackCounts track={e.track} lead={e.track.artists.length > 0} />{/if}</div>
+        {#if by}<div class="max-w-[55%] shrink-0 truncate" data-added-by>{"\u00a0·\u00a0"}{t.room.by(by)}</div>{/if}
+      </div>
     </div>
-    {#if isCurrent}
+    {#if isCurrent || room.locked}
       {#if live}<LiveBadge pill class="bg-fill-2" />{:else}<span class="text-[12px] text-ink-3 tnum">{formatTime(e.track.durationMs)}</span>{/if}
     {:else}
       {#if live}<LiveBadge pill class="bg-fill-2 group-hover:hidden" />{:else}<span class="text-[12px] text-ink-3 tnum group-hover:hidden">{formatTime(e.track.durationMs)}</span>{/if}
@@ -424,7 +431,7 @@
   <div class="flex h-14 shrink-0 items-center justify-between px-5" data-queue-header>
     <h2 class="min-w-0 truncate text-[16px] font-semibold">{queueTitle(view?.mixSeedCount)}</h2>
     {#if hasUpcoming}
-      <button type="button" class="-mr-3 h-7 shrink-0 rounded-full px-3 text-[12.5px] text-ink-3 transition-colors hover:bg-fill-2 hover:text-ink" onclick={() => invoke("queue_clear")}>{t.queue.clear}</button>
+      <button type="button" disabled={room.locked} class="-mr-3 h-7 shrink-0 rounded-full px-3 text-[12.5px] text-ink-3 transition hover:bg-fill-2 hover:text-ink disabled:pointer-events-none disabled:opacity-35" onclick={() => invoke("queue_clear")}>{t.queue.clear}</button>
     {/if}
   </div>
 
@@ -439,7 +446,8 @@
       {#each view.chips as c (c.id)}
         <button
           type="button"
-          class="h-7 shrink-0 rounded-full px-3 text-[12.5px] font-medium transition-colors
+          disabled={room.guest}
+          class="h-7 shrink-0 rounded-full px-3 text-[12.5px] font-medium transition disabled:pointer-events-none disabled:opacity-35
             {c.selected ? 'bg-ink text-black' : 'bg-fill-2 text-ink-2 hover:bg-fill-3 hover:text-ink'}"
           onclick={() => selectChip(c.id)}
         >

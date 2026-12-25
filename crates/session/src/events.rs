@@ -160,6 +160,8 @@ pub fn on_player_event(app: &AppHandle, ev: PlayerEvent) {
             crate::host::emit(app, "track:changed", TrackChanged { track, palette });
         }
         PlayerEvent::QueueChanged => {
+            #[cfg(feature = "rooms")]
+            st.room.queue_changed();
             crate::host::emit(app, "queue:changed", ());
             crate::commands::mix::top_up(st.inner());
         }

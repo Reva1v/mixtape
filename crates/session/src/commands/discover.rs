@@ -1204,6 +1204,11 @@ pub async fn discover_status(state: St<'_>) -> CmdResult<DiscoverStatus> {
 
 #[tauri::command]
 pub async fn discover_start(state: St<'_>, size: u32) -> Result<Round, DiscoverError> {
+    // The game plays its own fragments; a room needs the player.
+    #[cfg(feature = "rooms")]
+    if state.room.is_open() {
+        return Err(crate::room::in_a_room().into());
+    }
     start(state.inner(), size).await
 }
 

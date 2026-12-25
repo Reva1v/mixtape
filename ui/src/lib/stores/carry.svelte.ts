@@ -16,6 +16,7 @@ import {
 import { t } from "$lib/i18n";
 import { player } from "./player.svelte";
 import { toasts } from "./overlay.svelte";
+import { room } from "./room.svelte";
 import { button, HINT_AFTER_HIDDEN_MS, refusalText, showHint } from "./carryView";
 
 class CarryStore {
@@ -37,6 +38,8 @@ class CarryStore {
   view = $derived(
     (() => {
       const v = button(this.status, !player.track, t.carry);
+      // A room's queue is not handed to the phone (019).
+      if (room.active && v.visible) return { ...v, disabled: true, reason: t.room.guestOnly };
       return this.pending && !v.sending ? { ...v, disabled: true, sending: true, reason: t.carry.sending } : v;
     })(),
   );

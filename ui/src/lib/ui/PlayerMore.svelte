@@ -1,6 +1,7 @@
 <script lang="ts">
-  // «⋯» in the player bar: the sleep timer, the full-screen player and the mini player. While a
-  // timer runs its moon with the countdown slides out beside the dots.
+  // «⋯» in the player bar: the sleep timer, the full-screen player, the mini player and rooms.
+  // While a timer runs its moon with the countdown slides out beside the dots; while a room is
+  // open its mark does the same.
   import { untrack } from "svelte";
   import { slide } from "svelte/transition";
   import { t } from "$lib/i18n";
@@ -8,9 +9,11 @@
   import { layout } from "$lib/stores/layout.svelte";
   import { menu } from "$lib/stores/overlay.svelte";
   import { player } from "$lib/stores/player.svelte";
+  import { room } from "$lib/stores/room.svelte";
   import { playerMoreMenu } from "./playerMore";
   import { openSleepMenu } from "./sleepActions";
   import SleepTimer from "./SleepTimer.svelte";
+  import RoomButton from "./room/RoomButton.svelte";
   import IconMore from "~icons/solar/menu-dots-bold";
 
   const smooth = springCurve(springs.smooth);
@@ -29,6 +32,9 @@
   });
 </script>
 
+{#if room.active}
+  <div class="shrink-0 whitespace-nowrap" transition:slide={{ axis: "x", ...smooth }}><RoomButton /></div>
+{/if}
 {#if player.sleep}
   <div class="shrink-0 whitespace-nowrap" transition:slide={{ axis: "x", ...smooth }}><SleepTimer /></div>
 {/if}

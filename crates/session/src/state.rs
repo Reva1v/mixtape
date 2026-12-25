@@ -82,6 +82,9 @@ pub struct Session {
     /// Albums whose YouTube play counts were already re-read this run (spec 015, decision D1):
     /// one background read per album per app start. In memory on purpose.
     pub plays_read: Mutex<std::collections::HashSet<mixtape_core::AlbumId>>,
+    /// The listening room, while one is open (specs/019).
+    #[cfg(feature = "rooms")]
+    pub room: crate::room::RoomState,
     lrclib: OnceLock<Lrclib>,
 }
 
@@ -198,6 +201,8 @@ impl Session {
             carry: Default::default(),
             discover: Default::default(),
             plays_read: Default::default(),
+            #[cfg(feature = "rooms")]
+            room: Default::default(),
             lrclib: OnceLock::new(),
         })
     }
@@ -307,6 +312,8 @@ impl Session {
 /// this PC's own and does not travel: it is cancelled first, so a fade in progress comes
 /// back to full volume instead of freezing the PC at silence.
 pub(crate) fn hand_out(player: &Player) -> Handoff {
+    // In a room the other app gets the user's own queue; the room notices and ends for him.
+    player.guided_end();
     player.cancel_sleep();
     let (snapshot, playing) = player.snapshot();
     player.pause();

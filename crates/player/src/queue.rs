@@ -178,6 +178,13 @@ impl Queue {
         Some(q)
     }
 
+    /// A room's queue: the items keep the host's uids; `current` is where this member is.
+    pub fn guided(items: Vec<QueueItem>, current: Option<u64>) -> Queue {
+        let current = current.and_then(|uid| items.iter().position(|i| i.uid == uid));
+        let next_uid = items.iter().map(|i| i.uid).max().unwrap_or(0);
+        Queue { items, current, next_uid, ..Queue::default() }
+    }
+
     fn make(&mut self, track_id: TrackId, origin: Origin) -> QueueItem {
         self.next_uid += 1;
         QueueItem {

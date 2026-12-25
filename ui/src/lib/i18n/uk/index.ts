@@ -18,6 +18,7 @@ import { carry } from "./carry";
 import { discover } from "./discover";
 import { selection } from "./selection";
 import { eq } from "./eq";
+import { room } from "./room";
 
 export const uk = {
   ...base,
@@ -38,6 +39,7 @@ export const uk = {
   ...discover,
   ...selection,
   ...eq,
+  ...room,
   updates,
   iconStyle,
 };

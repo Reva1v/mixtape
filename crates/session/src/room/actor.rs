@@ -1,0 +1,347 @@
+//! One room, one thread: it owns the room's state and is the only one that acts on it. Network
+//! tasks, the player and the interface's commands send it events.
+
+use super::deck::Deck;
+use super::net::Outbox;
+use super::{RoomMember, RoomPhase, RoomRequest, RoomView, text};
+use mixtape_core::TrackId;
+use mixtape_player::UserAction;
+use mixtape_room::deck::GuestDeck;
+use mixtape_room::guest::{self, End, Guest, Press};
+use mixtape_room::host::{self, Host};
+use mixtape_room::wire::{ByeReason, Link, Listening, Member, Message};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
+use std::time::{Duration, Instant};
+
+const TICK: Duration = Duration::from_millis(100);
+/// Events waiting for the room: far more than a room makes, a bound against a flood.
+const INBOX: usize = 1_024;
+
+pub enum Ev {
+    Connected { conn: u32, key: [u8; 32], relay: bool, out: Outbox },
+    Message { conn: u32, message: Message },
+    Path { conn: u32, relay: bool },
+    Gone { conn: u32 },
+    QueueChanged,
+    Press(Press),
+    Admit(u32, bool),
+    Remove(u32),
+    HostOnly(bool),
+    /// The user ends or leaves the room; answered when it is done.
+    Leave(SyncSender<()>),
+}
+
+#[derive(Clone)]
+pub struct Inbox(SyncSender<Ev>);
+
+impl Inbox {
+    pub fn channel() -> (Self, Receiver<Ev>) {
+        let (tx, rx) = sync_channel(INBOX);
+        (Self(tx), rx)
+    }
+
+    /// `false` when the room is over (or drowning in events).
+    pub fn send(&self, ev: Ev) -> bool {
+        match self.0.try_send(ev) {
+            Ok(()) => true,
+            Err(TrySendError::Full(_)) => {
+                tracing::warn!("the room is overloaded");
+                false
+            }
+            Err(TrySendError::Disconnected(_)) => false,
+        }
+    }
+}
+
+/// What the room tells the app.
+pub trait Stage: Send + Sync + 'static {
+    fn show(&self, view: RoomView);
+    fn toast(&self, text: String);
+    /// Tracks that came with the room and have no cover here.
+    fn unknown(&self, tracks: Vec<TrackId>);
+    /// The room is over; nothing of it is called afterwards.
+    fn closed(&self);
+}
+
+pub enum Role {
+    Host { room: Host, invite: String },
+    Guest { room: Guest, host_name: Option<String>, again: Arc<tokio::sync::Notify> },
+}
+
+struct Actor {
+    deck: Deck,
+    stage: Arc<dyn Stage>,
+    started: Instant,
+    outs: HashMap<u32, Outbox>,
+    shown: Option<RoomView>,
+    inbox: Inbox,
+    /// A guest: his own connection, relayed or not.
+    relay: bool,
+}
+
+/// Runs the room until it ends; `over` stops the network side when dropped.
+pub fn run(role: Role, deck: Deck, stage: Arc<dyn Stage>, inbox: Inbox, rx: Receiver<Ev>, over: tokio::sync::watch::Sender<bool>) {
+    let mut a = Actor {
+        deck,
+        stage,
+        started: Instant::now(),
+        outs: HashMap::new(),
+        shown: None,
+        inbox,
+        relay: false,
+    };
+    let (ended, answer) = match role {
+        Role::Host { room, invite } => a.host(room, invite, &rx),
+        Role::Guest { room, host_name, again } => a.guest(room, host_name, &again, &rx),
+    };
+    // The queued last words are still sent: the writers see their queues end.
+    a.outs.clear();
+    let _ = over.send(true);
+    a.stage.closed();
+    a.stage.show(RoomView { ended, ..RoomView::default() });
+    if let Some(tx) = answer {
+        let _ = tx.try_send(());
+    }
+}
+
+type Ended = (Option<String>, Option<SyncSender<()>>);
+
+impl Actor {
+    fn now(&self) -> u64 {
+        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    fn show(&mut self, view: RoomView) {
+        if self.shown.as_ref() != Some(&view) {
+            self.shown = Some(view.clone());
+            self.stage.show(view);
+        }
+    }
+
+    // ---------- host ----------
+
+    fn host(&mut self, mut room: Host, invite: String, rx: &Receiver<Ev>) -> Ended {
+        self.deck.player.set_plain_transitions(true);
+        let answer = loop {
+            let ev = rx.recv_timeout(TICK);
+            let now = self.now();
+            // Messages carry times of at most a day.
+            if now >= mixtape_room::MAX_TIME_MS {
+                break None;
+            }
+            let out = match ev {
+                Ok(Ev::Connected { conn, key, relay, out }) => {
+                    self.outs.insert(conn, out);
+                    room.connected(now, conn, key, relay)
+                }
+                Ok(Ev::Message { conn, message }) => room.message(now, conn, message, &self.deck),
+                Ok(Ev::Path { conn, relay }) => room.path(conn, relay),
+                Ok(Ev::Gone { conn }) => {
+                    self.outs.remove(&conn);
+                    room.gone(now, conn)
+                }
+                Ok(Ev::QueueChanged) => {
+                    room.queue_changed();
+                    room.tick(now, &self.deck)
+                }
+                Ok(Ev::Admit(id, allow)) => room.admit(now, id, allow),
+                Ok(Ev::Remove(id)) => room.remove(id),
+                Ok(Ev::HostOnly(on)) => room.set_host_only(on),
+                Ok(Ev::Press(_)) => Vec::new(),
+                Ok(Ev::Leave(tx)) => break Some(tx),
+                Err(RecvTimeoutError::Timeout) => room.tick(now, &self.deck),
+                Err(RecvTimeoutError::Disconnected) => break None,
+            };
+            self.host_out(out, now, &mut room);
+            let view = host_view(&room, &invite);
+            self.show(view);
+        };
+        let out = room.end();
+        let now = self.now();
+        self.host_out(out, now, &mut room);
+        self.deck.player.set_plain_transitions(false);
+        let ended = answer.is_none().then(|| text::end(End::Ended));
+        (ended, answer)
+    }
+
+    fn host_out(&mut self, out: Vec<host::Out>, now: u64, room: &mut Host) {
+        for o in out {
+            match o {
+                host::Out::Send(conn, m) => {
+                    if self.outs.get(&conn).is_some_and(|b| !b.send(&m)) {
+                        self.outs.remove(&conn);
+                        let _ = room.gone(now, conn);
+                    }
+                }
+                host::Out::Close(conn) => {
+                    self.outs.remove(&conn);
+                }
+                host::Out::Note(n) => self.stage.toast(text::note(&n)),
+                host::Out::Changed => {}
+            }
+        }
+    }
+
+    // ---------- guest ----------
+
+    fn guest(&mut self, mut room: Guest, host_name: Option<String>, again: &tokio::sync::Notify, rx: &Receiver<Ev>) -> Ended {
+        // Only the newest connection counts: an old one may end late.
+        let mut current: Option<u32> = None;
+        let mut taken = false;
+        let ended = loop {
+            let ev = rx.recv_timeout(TICK);
+            let now = self.now();
+            let mut state = false;
+            let out = match ev {
+                Ok(Ev::Connected { conn, relay, out, .. }) => {
+                    self.outs.clear();
+                    self.outs.insert(conn, out);
+                    current = Some(conn);
+                    self.relay = relay;
+                    room.connected(now)
+                }
+                Ok(Ev::Message { conn, message }) if current == Some(conn) => {
+                    state = matches!(message, Message::State { .. });
+                    room.message(now, message, &self.deck)
+                }
+                Ok(Ev::Path { conn, relay }) if current == Some(conn) => {
+                    self.relay = relay;
+                    room.path_changed(now);
+                    Vec::new()
+                }
+                Ok(Ev::Gone { conn }) if current == Some(conn) => {
+                    current = None;
+                    self.outs.clear();
+                    if room.is_admitted() {
+                        again.notify_one();
+                    }
+                    room.lost(now)
+                }
+                Ok(Ev::Press(p)) => room.press(now, p, &self.deck),
+                Ok(Ev::Leave(tx)) => break (None, Some(tx)),
+                Err(RecvTimeoutError::Disconnected) => break (None, None),
+                Ok(_) => Vec::new(),
+                Err(RecvTimeoutError::Timeout) => room.tick(now, &self.deck),
+            };
+            let mut over = None;
+            for o in out {
+                match o {
+                    guest::Out::Send(m) => self.outs.values().for_each(|b| {
+                        b.send(&m);
+                    }),
+                    guest::Out::Admitted => {
+                        taken = self.take_player();
+                        if !taken {
+                            over = Some(text::busy());
+                        }
+                    }
+                    guest::Out::Note(n) => self.stage.toast(text::note(&n)),
+                    guest::Out::Changed => {}
+                    guest::Out::Over(e) => over = Some(text::end(e)),
+                }
+            }
+            if over.is_some() {
+                break (over, None);
+            }
+            // The queue was given back meanwhile (a hand-off to the island, an update).
+            if taken && !self.deck.player.is_guided() {
+                break (None, None);
+            }
+            if state && taken {
+                let queue = room.deck_queue();
+                let new = self.deck.learn(queue.iter().map(|(_, t)| t));
+                if !new.is_empty() {
+                    self.stage.unknown(new);
+                }
+                self.deck.set_queue(queue);
+            }
+            let view = self.guest_view(&room, host_name.as_deref());
+            self.show(view);
+        };
+        let bye = Message::Bye { reason: ByeReason::Left };
+        for b in self.outs.values() {
+            b.send(&bye);
+        }
+        self.deck.player.guided_end();
+        ended
+    }
+
+    fn take_player(&self) -> bool {
+        let inbox = self.inbox.clone();
+        self.deck.player.guided_start(Arc::new(move |a| {
+            inbox.send(Ev::Press(press(a)));
+        }))
+    }
+
+    fn guest_view(&self, room: &Guest, host_name: Option<&str>) -> RoomView {
+        let phase = match (room.is_admitted(), room.is_away()) {
+            (true, true) => RoomPhase::Reconnecting,
+            (true, false) => RoomPhase::Following,
+            (false, _) => RoomPhase::Waiting,
+        };
+        RoomView {
+            phase,
+            host_name: host_name.map(str::to_owned),
+            invite: None,
+            members: room.members().iter().map(|m| member(m, room.me(), self.relay)).collect(),
+            requests: Vec::new(),
+            host_only: room.host_only(),
+            can_control: room.may_control(),
+            unsynced: room.is_unsynced(),
+            unavailable: room.is_unavailable(),
+            added_by: room
+                .queue()
+                .iter()
+                .filter_map(|q| Some((q.item.to_string(), q.added_by.clone()?)))
+                .collect(),
+            ended: None,
+        }
+    }
+}
+
+fn press(a: UserAction) -> Press {
+    match a {
+        UserAction::Toggle => Press::Toggle,
+        UserAction::Play => Press::Play,
+        UserAction::Pause => Press::Pause,
+        UserAction::Next => Press::Next,
+        UserAction::Prev => Press::Prev,
+        UserAction::Seek(ms) => Press::Seek(ms),
+        UserAction::Jump(uid) => Press::Jump(uid),
+        UserAction::PlayTracks(t) => Press::PlayTracks(t),
+        UserAction::Other => Press::Other,
+    }
+}
+
+fn host_view(room: &Host, invite: &str) -> RoomView {
+    RoomView {
+        phase: RoomPhase::Hosting,
+        invite: Some(invite.to_owned()),
+        members: room.members().iter().map(|m| member(m, Some(0), false)).collect(),
+        requests: room.knocks().into_iter().map(|k| RoomRequest { id: k.id, name: k.name }).collect(),
+        host_only: room.rights() != mixtape_room::wire::Rights::Everyone,
+        can_control: true,
+        added_by: room.added_by().iter().map(|(uid, name)| (uid.to_string(), name.clone())).collect(),
+        ..RoomView::default()
+    }
+}
+
+/// `relay`: a guest's own connection, which is how he hears the host.
+fn member(m: &Member, me: Option<u32>, relay: bool) -> RoomMember {
+    RoomMember {
+        id: m.id,
+        name: m.name.clone(),
+        host: m.id == 0,
+        me: me == Some(m.id),
+        state: match m.state {
+            Listening::Loading => super::RoomMemberState::Loading,
+            Listening::Paused => super::RoomMemberState::Paused,
+            Listening::Unavailable => super::RoomMemberState::Unavailable,
+            Listening::Offline => super::RoomMemberState::Offline,
+            Listening::Listening | Listening::Unknown => super::RoomMemberState::Listening,
+        },
+        relay: if m.id == 0 { relay } else { m.link == Link::Relay },
+    }
+}

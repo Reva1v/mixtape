@@ -7,6 +7,7 @@
 import { untrack } from "svelte";
 import { Channel, invoke, on } from "$lib/ipc";
 import { toasts } from "./overlay.svelte";
+import { room } from "./room.svelte";
 import { prefs } from "./prefs.svelte";
 import { downloads } from "./downloads.svelte";
 import { mixNotice } from "./mixSeeds";
@@ -26,6 +27,13 @@ import type { PlaySource } from "$lib/ipc/bindings/PlaySource";
 import type { SleepRequest } from "$lib/ipc/bindings/SleepRequest";
 import type { SleepView } from "$lib/ipc/bindings/SleepView";
 import { sameSleep, sleepRemaining } from "./sleepTimer";
+
+/** In a room some controls belong to the host: a press says so instead of doing anything
+ * (the buttons are disabled; this is for the keys and the lyrics lines). */
+function refused(text: string): Promise<void> {
+  toasts.push(text);
+  return Promise.resolve();
+}
 
 class Player {
   state = $state<PlaybackState>({
@@ -139,14 +147,17 @@ class Player {
     return invoke("player_toggle");
   }
   next() {
+    if (room.locked) return refused(t.room.locked);
     return invoke("player_next");
   }
   prev() {
+    if (room.locked) return refused(t.room.locked);
     return invoke("player_prev");
   }
   seek(positionMs: number) {
     // A live broadcast has no timeline: every seek (keys, lyrics lines) does nothing.
     if (this.state.live) return Promise.resolve();
+    if (room.locked) return refused(t.room.locked);
     this.state.positionMs = positionMs;
     this.#receivedAt = performance.now();
     return invoke("player_seek", { positionMs: Math.round(positionMs) });
@@ -162,6 +173,7 @@ class Player {
     return invoke("player_set_volume", { volume });
   }
   setRepeat(repeat: Repeat) {
+    if (room.guest) return refused(t.room.guestOnly);
     this.state.repeat = repeat;
     return invoke("player_set_repeat", { repeat });
   }
@@ -170,6 +182,7 @@ class Player {
     return this.setRepeat(order[(order.indexOf(this.state.repeat) + 1) % order.length]);
   }
   toggleShuffle() {
+    if (room.guest) return refused(t.room.guestOnly);
     this.state.shuffle = !this.state.shuffle;
     return invoke("player_set_shuffle", { on: this.state.shuffle });
   }

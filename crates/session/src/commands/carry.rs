@@ -267,7 +267,8 @@ impl Deck for Player {
         Player::cancel_sleep(self);
     }
     fn previewing(&self) -> bool {
-        self.is_previewing()
+        // In a room the queue set aside is not what plays either.
+        self.is_previewing() || self.is_guided()
     }
 }
 

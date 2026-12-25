@@ -10,6 +10,11 @@ publish.workspace = true
 name = "mixtape_app"
 crate-type = ["rlib"]
 
+[features]
+# To ship Mixtape without listening rooms (specs/019-listening-rooms), empty this list.
+default = ["rooms"]
+rooms = ["mixtape-session/rooms"]
+
 [build-dependencies]
 tauri-build = { version = "2.7", features = [] }
 

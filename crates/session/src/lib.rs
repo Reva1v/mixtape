@@ -16,6 +16,8 @@ pub mod lastfm;
 pub mod login_window;
 pub mod media;
 pub mod net;
+#[cfg(feature = "rooms")]
+pub mod room;
 pub mod state;
 pub mod streaming;
 
@@ -45,7 +47,11 @@ pub fn open(app: &AppHandle) -> Result<Arc<Session>, Box<dyn std::error::Error>>
 /// The app commands the host offers (`Host::caps`), for `ipc.hostHas` in the interface.
 #[tauri::command]
 fn host_caps(host: tauri::State<'_, HostRef>) -> Vec<String> {
-    host.0.caps()
+    #[allow(unused_mut)]
+    let mut caps = host.0.caps();
+    #[cfg(feature = "rooms")]
+    caps.push("rooms".to_owned());
+    caps
 }
 
 /// The plugin: manages the [`Host`], serves `cover:` and registers the commands. The
@@ -119,6 +125,22 @@ pub fn plugin(host: Arc<dyn Host>) -> TauriPlugin<Wry> {
             commands::carry::carry_hint,
             commands::carry::carry_accept_hint,
             commands::carry::carry_dismiss_hint,
+            #[cfg(feature = "rooms")]
+            room::room_status,
+            #[cfg(feature = "rooms")]
+            room::room_open,
+            #[cfg(feature = "rooms")]
+            room::room_check,
+            #[cfg(feature = "rooms")]
+            room::room_join,
+            #[cfg(feature = "rooms")]
+            room::room_leave,
+            #[cfg(feature = "rooms")]
+            room::room_admit,
+            #[cfg(feature = "rooms")]
+            room::room_remove,
+            #[cfg(feature = "rooms")]
+            room::room_rights,
             commands::recent::recent_searches,
             commands::recent::recent_add,
             commands::recent::recent_remove,

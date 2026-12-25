@@ -3,6 +3,7 @@
   // the core and redrawn about once per pixel of movement (see `followProgress`).
   import { followProgress, formatTime, player } from "$lib/stores/player.svelte";
   import { visible } from "$lib/stores/visible.svelte";
+  import { room } from "$lib/stores/room.svelte";
   import { t } from "$lib/i18n";
   import Slider from "./Slider.svelte";
   import LiveBadge from "./LiveBadge.svelte";
@@ -39,6 +40,7 @@
       value={pos}
       max={duration || 1}
       wheelStep={5000}
+      disabled={room.locked}
       oninput={(v) => (scrub = v)}
       onchange={(v) => {
         scrub = null;

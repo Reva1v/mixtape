@@ -18,6 +18,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
+#[path = "guide.rs"]
+mod guide;
+pub use guide::{Gate, Spot, UserAction};
+
 /// Notifications for the shell (Tauri) to forward to the UI and to Windows.
 #[derive(Debug, Clone)]
 pub enum PlayerEvent {
@@ -258,6 +262,14 @@ struct Inner {
     left_playing: Option<Instant>,
     /// Set while a fragment plays outside the queue (see [`Preview`]).
     preview: Option<Preview>,
+    /// Set while a room says what plays (see [`guide`]).
+    guide: Option<guide::Guide>,
+    /// Where a load or seek asked to be, until the engine reports a place it really played.
+    asked_ms: Option<u64>,
+    /// No blending between tracks, whatever the settings say.
+    plain: bool,
+    /// Smart transitions as set by the user.
+    smart: bool,
     /// Numbers the previews, so an event of an older one is told apart.
     preview_generation: u64,
     /// The tracks passed over since the last toast (spec 017); flushed as one
@@ -426,6 +438,10 @@ impl Player {
                 sleep: SleepTimer::new(),
                 left_playing: None,
                 preview: None,
+                guide: None,
+                asked_ms: None,
+                plain: false,
+                smart: false,
                 preview_generation: 0,
                 skip_run: None,
             }),
@@ -508,7 +524,12 @@ impl Player {
 
     /// Smart transitions («Умные переходы») on or off; off, the crossfade setting applies.
     pub fn set_smart_transitions(&self, on: bool) {
-        self.engine.set_smart(on);
+        let plain = {
+            let mut inner = self.lock();
+            inner.smart = on;
+            inner.plain
+        };
+        self.engine.set_smart(on && !plain);
     }
 
     /// The current track and the one that plays after it, if any.
@@ -621,6 +642,7 @@ impl Player {
         inner.set_status(if play { Status::Loading } else { Status::Paused });
         let live = inner.state.live;
         inner.set_position(if live { 0 } else { start_ms });
+        inner.asked_ms = Some(start_ms);
         if live {
             inner.state.duration_ms = 0;
         }
@@ -646,7 +668,7 @@ impl Player {
         let fade = {
             let inner = self.lock();
             let playing = matches!(inner.state.status, Status::Playing | Status::Buffering);
-            if play && start_ms == 0 && playing { inner.crossfade_ms.min(MANUAL_FADE_MS) } else { 0 }
+            if play && start_ms == 0 && playing && !inner.plain { inner.crossfade_ms.min(MANUAL_FADE_MS) } else { 0 }
         };
         if fade > 0 {
             self.engine.crossfade_to(src, fade);
@@ -748,6 +770,10 @@ impl Player {
             self.on_engine(EngineEvent::Error { id: id.0, message });
             return;
         }
+        if self.is_guided() {
+            self.guided_failed();
+            return;
+        }
         tracing::info!(%id, kind = ?u.kind, "track cannot be played, skipping");
         let listened = self.lock().listens.end(id.as_str(), None);
         self.log_listens(listened.into_iter().collect());
@@ -779,6 +805,10 @@ impl Player {
 
     /// The marked tracks of the queue: one query, read when a move needs it.
     fn blocked_in_queue(&self) -> HashSet<TrackId> {
+        // The others may be able to play it: this member waits.
+        if self.is_guided() {
+            return HashSet::new();
+        }
         let mut seen = HashSet::new();
         let ids: Vec<TrackId> = {
             let inner = self.lock();
@@ -1036,6 +1066,11 @@ impl Player {
         if ids.is_empty() {
             return;
         }
+        if self.is_guided() {
+            let from = start.min(ids.len() - 1);
+            self.gated(UserAction::PlayTracks(ids[from..].to_vec()));
+            return;
+        }
         // A pick by the user is tried even if marked; what was skipped before is reported first.
         self.flush_skips(false);
         {
@@ -1062,6 +1097,10 @@ impl Player {
     /// [`Player::start_mix`] that remembers what started the mix (a Home mix card's playlist id).
     pub fn start_mix_from(&self, seed: TrackId, page: MixPage, source: Option<String>) {
         let (session, tracks) = MixSession::start_from(seed.clone(), page, source);
+        if self.is_guided() {
+            self.gated(UserAction::PlayTracks(tracks));
+            return;
+        }
         self.flush_skips(false);
         let keep_playing = {
             let mut inner = self.lock();
@@ -1101,6 +1140,10 @@ impl Player {
     /// the meantime go right after the current track, ahead of the other seeds and the page.
     /// One seed is exactly [`Player::start_mix`]. `page`'s first radio belongs to `seeds[0]`.
     pub fn start_blend(&self, seeds: Vec<TrackId>, page: MixPage) {
+        // The seeds were handed over by `play_seeds`; a room has no mix of a guest's.
+        if self.is_guided() {
+            return;
+        }
         if let [seed] = seeds.as_slice() {
             self.start_mix(seed.clone(), page);
             return;
@@ -1318,7 +1361,7 @@ impl Player {
     pub fn autoplay_retry(&self) {
         let request = {
             let mut inner = self.lock();
-            if inner.preview.is_some() {
+            if inner.preview.is_some() || inner.guide.is_some() {
                 return;
             }
             let facts = inner.autoplay_facts(&self.db);
@@ -1351,6 +1394,9 @@ impl Player {
     }
 
     pub fn toggle(&self) {
+        if self.gated(UserAction::Toggle) {
+            return;
+        }
         let (status, has_track) = {
             let inner = self.lock();
             (inner.state.status, inner.queue.current().is_some() || inner.preview.is_some())
@@ -1363,6 +1409,12 @@ impl Player {
     }
 
     pub fn play(&self) {
+        if !self.gated(UserAction::Play) {
+            self.play_now();
+        }
+    }
+
+    fn play_now(&self) {
         let deferred = self.lock().deferred.take();
         if let Some((id, at)) = deferred {
             self.load_track(&id, at, true);
@@ -1389,6 +1441,12 @@ impl Player {
     }
 
     pub fn pause(&self) {
+        if !self.gated(UserAction::Pause) {
+            self.pause_now();
+        }
+    }
+
+    fn pause_now(&self) {
         let mut inner = self.lock();
         match inner.state.track_id.clone().filter(|_| inner.state.live) {
             // A broadcast is not held where it was: it stops, and Play joins the live edge.
@@ -1413,6 +1471,9 @@ impl Player {
     }
 
     pub fn next(&self) {
+        if self.gated(UserAction::Next) {
+            return;
+        }
         if self.is_previewing() {
             return;
         }
@@ -1427,6 +1488,9 @@ impl Player {
     /// Previous track in the queue. Never restarts the current one; with nothing before
     /// it (and repeat off) it does nothing.
     pub fn prev(&self) {
+        if self.gated(UserAction::Prev) {
+            return;
+        }
         if self.is_previewing() {
             return;
         }
@@ -1439,6 +1503,12 @@ impl Player {
 
     /// Nothing while a live broadcast plays: there is nowhere to go in it.
     pub fn seek(&self, ms: u64) {
+        if !self.gated(UserAction::Seek(ms)) {
+            self.seek_now(ms);
+        }
+    }
+
+    fn seek_now(&self, ms: u64) {
         if self.lock().state.live {
             return;
         }
@@ -1451,6 +1521,7 @@ impl Player {
             inner.listens.seek(id.as_str(), ms);
         }
         inner.set_position(ms);
+        inner.asked_ms = Some(ms);
         inner.position_dirty = true;
         self.emit_state(&mut inner);
     }
@@ -1468,8 +1539,12 @@ impl Player {
 
     /// Crossfade length for automatic transitions; 0 keeps playback gapless.
     pub fn set_crossfade(&self, ms: u32) {
-        self.lock().crossfade_ms = ms;
-        self.engine.set_crossfade(ms);
+        let plain = {
+            let mut inner = self.lock();
+            inner.crossfade_ms = ms;
+            inner.plain
+        };
+        self.engine.set_crossfade(if plain { 0 } else { ms });
         self.refresh_next();
     }
 
@@ -1489,6 +1564,9 @@ impl Player {
     }
 
     pub fn set_repeat(&self, r: Repeat) {
+        if self.gated(UserAction::Other) {
+            return;
+        }
         let mut inner = self.lock();
         inner.queue.set_repeat(r);
         inner.state.repeat = r;
@@ -1502,6 +1580,9 @@ impl Player {
     }
 
     pub fn set_shuffle(&self, on: bool) {
+        if self.gated(UserAction::Other) {
+            return;
+        }
         let mut inner = self.lock();
         inner.queue.set_shuffle(on);
         inner.state.shuffle = on;
@@ -1528,7 +1609,7 @@ impl Player {
     fn check_autoplay(&self) {
         let request = {
             let mut inner = self.lock();
-            if inner.preview.is_some() {
+            if inner.preview.is_some() || inner.guide.is_some() {
                 return;
             }
             let facts = inner.autoplay_facts(&self.db);
@@ -1593,6 +1674,9 @@ impl Player {
     }
 
     pub fn jump(&self, uid: u64) {
+        if self.gated(UserAction::Jump(uid)) {
+            return;
+        }
         self.record_end(false);
         // The item the user picks is tried even if marked.
         self.flush_skips(false);
@@ -1783,6 +1867,7 @@ impl Player {
                         inner.state.live = false;
                         inner.live_ids.remove(&id);
                         inner.set_position(0);
+                        inner.asked_ms = Some(0);
                     }
                     inner.state.track_id = Some(id.clone());
                     if duration_ms > 0 {
@@ -1815,6 +1900,10 @@ impl Player {
                 inner.listens.position(&id, ms);
                 if inner.state.track_id.as_ref().map(|t| t.as_str()) == Some(id.as_str()) {
                     inner.set_position(ms);
+                    // The engine first repeats what it was asked for.
+                    if inner.asked_ms.is_some_and(|asked| asked != ms) {
+                        inner.asked_ms = None;
+                    }
                     // The UI extrapolates while playing; this only corrects drift.
                     if inner.last_emit.elapsed() >= STATE_EVERY {
                         self.emit_state(&mut inner);
@@ -1919,6 +2008,10 @@ impl Player {
                 }
                 let listened = self.lock().listens.end(&id, None);
                 self.log_listens(listened.into_iter().collect());
+                if self.is_guided() {
+                    self.guided_failed();
+                    return;
+                }
                 (self.sink)(PlayerEvent::Error(trf!(
                     "Playback error: {message}",
                     "Помилка відтворення: {message}",
@@ -2004,7 +2097,7 @@ impl Player {
             let mut inner = self.lock();
             // A preview must not overwrite the saved queue or position, so a crash during it
             // brings the old queue back. `queue_dirty` stays set for after it.
-            if inner.preview.is_some() {
+            if inner.preview.is_some() || inner.guide.is_some() {
                 return;
             }
             let position_ms = inner.kept_position();
@@ -2147,8 +2240,9 @@ impl Player {
             }
             SleepAction::Restore => self.engine.set_fader(1.0, RESTORE_MS),
             // The fader stays down until the next Play puts it back, so the pause ramp never
-            // blips at full volume. `pause` emits the state without a timer.
-            SleepAction::Pause | SleepAction::PauseNow => self.pause(),
+            // blips at full volume. `pause` emits the state without a timer. In a room only this
+            // member falls asleep, which the room reads from the state.
+            SleepAction::Pause | SleepAction::PauseNow => self.pause_now(),
             SleepAction::Clear => {
                 let mut inner = self.lock();
                 self.emit_state(&mut inner);
@@ -2199,6 +2293,9 @@ impl Player {
         if let Some(p) = &inner.preview {
             return (p.stash.clone(), false);
         }
+        if let Some(own) = Self::guide_stash(&inner) {
+            return (own, false);
+        }
         (inner.live_snapshot(), is_active(inner.state.status))
     }
 
@@ -2215,6 +2312,9 @@ impl Player {
         if let Some(p) = &inner.preview {
             return (p.stash.clone(), false, inner.played_ago());
         }
+        if let Some(own) = Self::guide_stash(&inner) {
+            return (own, false, inner.played_ago());
+        }
         (inner.live_snapshot(), is_active(inner.state.status), inner.played_ago())
     }
 
@@ -2227,6 +2327,7 @@ impl Player {
         {
             let mut inner = self.lock();
             inner.preview = None;
+            inner.guide = None;
             inner.queue = queue;
             inner.mix = mix;
             inner.autoplay.reset();
@@ -2270,6 +2371,9 @@ impl Player {
     }
 
     fn begin_preview(&self, id: TrackId, from_ms: u64, until_ms: Option<u64>) -> u64 {
+        if self.gated(UserAction::Other) {
+            return self.lock().preview_generation;
+        }
         let (entering, active) = {
             let inner = self.lock();
             (inner.preview.is_none(), is_active(inner.state.status))
@@ -3371,13 +3475,15 @@ mod tests {
         let (_dir, player, events, _streams) = busy_player();
         player.pause();
         events.lock().unwrap().clear();
-        let before = (player.state(), saved(&player), player.queued_ids());
+        // Without the wall clock of the moment it was asked.
+        let state = || PlaybackState { timestamp_ms: 0, ..player.state() };
+        let before = (state(), saved(&player), player.queued_ids());
         player.on_engine(EngineEvent::Output { device: "DAC".into(), rate: 96_000 });
         assert!(matches!(
             events.lock().unwrap().as_slice(),
             [PlayerEvent::Output { device, rate: 96_000 }] if device == "DAC"
         ));
-        assert_eq!((player.state(), saved(&player), player.queued_ids()), before);
+        assert_eq!((state(), saved(&player), player.queued_ids()), before);
     }
 
     #[test]
@@ -3612,4 +3718,5 @@ mod tests {
     include!("player_autoplay_tests.rs");
     include!("player_unplayable_tests.rs");
     include!("player_live_tests.rs");
+    include!("player_guide_tests.rs");
 }

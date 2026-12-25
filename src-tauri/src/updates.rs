@@ -105,6 +105,8 @@ pub async fn update_install(app: AppHandle, state: State<'_, Arc<Session>>) -> C
         // The playback position is saved with the queue, so the new version picks up there.
         || {
             if let Some(p) = state.running_player() {
+                // In a room: the own queue is what comes back after the update.
+                p.guided_end();
                 p.pause();
             }
         },

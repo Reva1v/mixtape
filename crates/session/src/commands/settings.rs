@@ -94,11 +94,13 @@ pub struct Prefs {
     /// When an album or playlist ends, a mix from its last track plays on (spec 013). Needs a
     /// YouTube Music account; without one the queue simply ends.
     pub autoplay: bool,
+    /// Listening rooms are offered (specs/019); off, nothing of them is shown.
+    pub rooms: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { smooth_background: true, crossfade: false, crossfade_sec: 6, mix_fullscreen: false, language: None, auto_update: true, ytdlp_auto_update: true, icon_style: IconStyle::Outline, close_to_tray: true, discord_presence: true, normalize_volume: true, smart_transitions: false, stream_links: StreamLinks::Auto, autoplay: true }
+        Self { smooth_background: true, crossfade: false, crossfade_sec: 6, mix_fullscreen: false, language: None, auto_update: true, ytdlp_auto_update: true, icon_style: IconStyle::Outline, close_to_tray: true, discord_presence: true, normalize_volume: true, smart_transitions: false, stream_links: StreamLinks::Auto, autoplay: true, rooms: true }
     }
 }
 
@@ -158,6 +160,10 @@ pub async fn prefs_set(state: State<'_, Arc<Session>>, prefs: Prefs) -> CmdResul
     blocking(move || {
         settings::set(&st.db, KEY, &prefs)?;
         prefs.apply_playback(&st);
+        #[cfg(feature = "rooms")]
+        if !prefs.rooms && st.room.is_open() {
+            crate::room::leave(&st);
+        }
         crate::discord::set_enabled(&st, prefs.discord_presence);
         Prefs::load(&st).apply_language(&st);
         Ok(())
