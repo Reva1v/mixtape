@@ -1,7 +1,8 @@
 <script lang="ts">
   // Full-screen player: one compact centred column (cover, title, timeline, transport,
-  // volume) over a dark backdrop lit by the cover's colours. With lyrics on, the column
-  // moves to the left half and lyrics take the right half.
+  // volume) over a dark backdrop lit by the cover's colours. With the side panel on, the column
+  // moves to the left half and the panel takes the right one: lyrics or «About the track»
+  // (specs/016), picked by the switch at its top and stacked in one box, so only they cross-fade.
   //
   // The backdrop is the 64 px cover stretched over the window in slowly drifting layers
   // (`CoverBackdrop`). While the queue sheet covers the player, everything under its blur
@@ -11,7 +12,7 @@
   import { player } from "$lib/stores/player.svelte";
   import { unplayableOf } from "$lib/stores/unplayable.svelte";
   import { prefs } from "$lib/stores/prefs.svelte";
-  import { layout } from "$lib/stores/layout.svelte";
+  import { layout, type Side } from "$lib/stores/layout.svelte";
   import { visible } from "$lib/stores/visible.svelte";
   import { router } from "$lib/stores/router.svelte";
   import { menu } from "$lib/stores/overlay.svelte";
@@ -36,6 +37,7 @@
   import IconQueue from "~icons/solar/playlist-minimalistic-linear";
   import QueuePanel from "$lib/ui/QueuePanel.svelte";
   import LyricsPanel from "$lib/ui/LyricsPanel.svelte";
+  import AboutTrack from "$lib/ui/AboutTrack.svelte";
   import CoverBackdrop from "$lib/ui/CoverBackdrop.svelte";
   import { embedded, toIsland } from "$lib/ipc/embed";
   import IconLeave from "~icons/solar/close-linear";
@@ -53,7 +55,27 @@
   /** The playing track is one YouTube will not play (spec 017): its reason shows under the artists. */
   const grey = $derived(track ? unplayableOf(track) : undefined);
   const bg = $derived(coverUrl(track?.coverKey, 64));
-  const lyrics = $derived(layout.lyrics);
+  const side = $derived(layout.side);
+  // The panel keeps its content while it leaves.
+  let lastSide = $state<Side>(untrack(() => layout.side) ?? "lyrics");
+  $effect.pre(() => {
+    if (side) lastSide = side;
+  });
+  const shown = $derived(side ?? lastSide);
+
+  const SIDES: Side[] = ["lyrics", "about"];
+  let tabs = $state<HTMLElement>();
+  /** Arrows move between the two halves of the switch; the keys stay here, not seeking. */
+  function tabKeys(e: KeyboardEvent) {
+    const at = SIDES.indexOf(shown);
+    const to = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: SIDES.length - 1 }[e.key];
+    if (to === undefined || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const next = SIDES[(to + SIDES.length) % SIDES.length];
+    layout.side = next;
+    tabs?.querySelector<HTMLElement>(`[data-tab="${next}"]`)?.focus();
+  }
 
   // «Z» opens the sleep timer's menu; with no moon button here it opens mid-screen.
   let seenSleep = layout.sleepMenu;
@@ -137,7 +159,7 @@
     <div class="pointer-events-none absolute inset-0 bg-black/70"></div>
     <div
       class="vignette pointer-events-none absolute inset-0"
-      style:--vx={lyrics ? "30%" : "50%"}
+      style:--vx={side ? "30%" : "50%"}
     ></div>
   </div>
 
@@ -182,12 +204,12 @@
   >
     {#if track}
       <!-- Player column -->
-      <!-- The column slides from the centre to the middle of the left half with lyrics on;
+      <!-- The column slides from the centre to the middle of the left half with the panel on;
            only its transform animates. -->
       <section
         data-tauri-drag-region
-        class="absolute inset-0 flex flex-col items-center justify-center px-8 transition-transform duration-[650ms] ease-out-soft"
-        style:transform="translateX({lyrics ? '-25%' : '0'})"
+        class="absolute inset-0 flex flex-col items-center justify-center px-8 transition-transform duration-[650ms] ease-out-soft motion-reduce:transition-none"
+        style:transform="translateX({side ? '-25%' : '0'})"
         in:pop={{ scale: 0.97, y: 18, spring: springs.gentle }}
       >
         <div
@@ -216,7 +238,17 @@
         </div>
 
         <div class="mt-6 text-center" style:width="{coverSize + 40}px">
-          <div class="truncate text-[15px] font-semibold text-ink">{track.title}</div>
+          <!-- A click on the title opens «About the track» beside the player, a second one closes it. -->
+          <button
+            type="button"
+            data-title
+            aria-label={t.related.open}
+            aria-expanded={side === "about"}
+            class="mx-auto block max-w-full truncate rounded-sm text-[15px] font-semibold text-ink hover:underline"
+            onclick={() => layout.toggleSide("about")}
+          >
+            {track.title}
+          </button>
           <div class="mt-0.5 truncate text-[13px] text-ink-2">
             {#each track.artists as a, i (i)}
               {#if i > 0},&nbsp;{/if}
@@ -249,7 +281,7 @@
             type="button"
             aria-label={t.player.lyrics}
             data-tip={t.player.lyrics}
-            class="grid size-7 place-items-center rounded-full transition-colors {lyrics ? 'bg-white/14 text-ink' : 'text-ink-3 hover:text-ink'}"
+            class="grid size-7 place-items-center rounded-full transition-colors {side === 'lyrics' ? 'bg-white/14 text-ink' : 'text-ink-3 hover:text-ink'}"
             onclick={() => layout.toggleLyrics()}
           >
             <IconLyrics class="size-4" />
@@ -266,14 +298,56 @@
         </div>
       </section>
 
-      {#if lyrics}
-        <!-- Lyrics column (US5). -->
+      {#if side}
+        <!-- The side panel: lyrics (US5) or «About the track». One element for both, so it
+             enters and leaves the same way, and the switch never moves. -->
         <section
           data-tauri-drag-region
+          data-side-panel
           class="absolute inset-y-0 right-0 w-1/2 min-w-0 pr-16 pl-4"
           transition:pop={{ x: 48, scale: 1, spring: springs.smooth }}
         >
-          <LyricsPanel trackId={track.id} paused={queueOpen} />
+          <!-- No backdrop blur: the panel fades in, and WebView2 blinks blurred layers. -->
+          <div
+            bind:this={tabs}
+            role="tablist"
+            aria-label={t.related.tabs.label}
+            class="absolute top-[18px] left-1/2 z-20 flex h-8 w-[188px] -translate-x-1/2 rounded-full bg-black/45 p-0.5 ring-1 ring-line"
+          >
+            <span
+              aria-hidden="true"
+              data-pill
+              class="absolute inset-y-0.5 left-0.5 w-[calc(50%-2px)] rounded-full bg-white/14 transition-transform duration-(--spring-smooth-ms) ease-out-soft motion-reduce:transition-none"
+              style:transform="translateX({shown === 'about' ? '100%' : '0'})"
+            ></span>
+            {#each SIDES as s (s)}
+              <button
+                type="button"
+                role="tab"
+                id="side-tab-{s}"
+                data-tab={s}
+                aria-selected={shown === s}
+                aria-controls="side-content"
+                tabindex={shown === s ? 0 : -1}
+                class="relative min-w-0 flex-1 truncate rounded-full px-2 text-[12.5px] font-semibold transition-colors {shown === s ? 'text-ink' : 'text-ink-3 hover:text-ink'}"
+                onclick={() => (layout.side = s)}
+                onkeydown={tabKeys}
+              >
+                {t.related.tabs[s]}
+              </button>
+            {/each}
+          </div>
+          <div id="side-content" role="tabpanel" aria-labelledby="side-tab-{shown}" class="relative h-full min-w-0">
+            {#each [shown] as s (s)}
+              <div class="absolute inset-0" transition:fadeSpring>
+                {#if s === "lyrics"}
+                  <LyricsPanel trackId={track.id} paused={queueOpen} />
+                {:else}
+                  <AboutTrack id={track.id} variant="panel" />
+                {/if}
+              </div>
+            {/each}
+          </div>
         </section>
       {/if}
     {/if}
@@ -366,5 +440,10 @@
   .vignette {
     background: radial-gradient(60% 75% at var(--vx) 50%, transparent 0%, rgb(0 0 0 / 0.55) 70%, rgb(0 0 0 / 0.85) 100%);
     transition: --vx 650ms var(--ease-out-soft);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .vignette {
+      transition: none;
+    }
   }
 </style>

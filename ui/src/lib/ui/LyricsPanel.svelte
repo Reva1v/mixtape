@@ -196,9 +196,10 @@
 
 <div class="relative h-full min-w-0">
   {#if lyrics && !lyrics.instrumental}
-    <!-- Provider and offset. No backdrop blur: the panel fades in, and WebView2 blinks
-         blurred layers whose opacity animates. -->
-    <div class="absolute top-[18px] left-1/2 z-10 flex h-8 -translate-x-1/2 items-center gap-0.5 rounded-lg bg-black/45 px-[3px] text-[12px] text-ink ring-1 ring-line">
+    <!-- Provider and offset, under the panel's switch and centred with it (on the middle of the
+         right half: the panel's paddings are 16 px and 64 px). No backdrop blur: the panel fades
+         in, and WebView2 blinks blurred layers whose opacity animates. -->
+    <div data-lyrics-bar class="absolute top-[58px] left-[calc(50%+24px)] z-10 flex h-8 -translate-x-1/2 items-center gap-0.5 rounded-lg bg-black/45 px-[3px] text-[12px] text-ink ring-1 ring-line">
       <span class="px-2 font-medium tracking-wide">LRCLIB</span>
       {#if lyrics.synced}
         <span class="mx-0.5 h-3.5 w-px bg-white/15"></span>
@@ -306,8 +307,8 @@
     mask-image: linear-gradient(180deg, transparent 0, transparent 7%, #000 22%, #000 78%, transparent 100%);
   }
   .scroller.plain {
-    padding-block: 80px 30vh;
-    mask-image: linear-gradient(180deg, #000 85%, transparent 100%);
+    padding-block: 104px 30vh;
+    mask-image: linear-gradient(180deg, transparent 0, transparent 48px, #000 104px, #000 85%, transparent 100%);
   }
   /* Only opacity changes: dimmed lines, the current one at full white. */
   .line {

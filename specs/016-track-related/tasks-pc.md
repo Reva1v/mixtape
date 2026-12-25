@@ -54,11 +54,11 @@ Files, nobody else's: everything under `ui/src` except `ui/src/lib/ipc/bindings/
 - [X] U05 `lib/ui/relatedActions.ts`, `relatedActions.test.ts`. Tests: `link_track` before any player call; its failure →
   a toast and no player call; two quick clicks → only the last plays; the playing row toggles; a room guest → `play`, not a
   mix; «Включить микс» is the first menu item; the menu has «О треке» and share
-- [ ] U06 `lib/ui/RelatedRows.svelte`, `lib/ui/AboutTrack.svelte`, `AboutTrack.test.ts`: sections, all states, motion by the
+- [X] U06 `lib/ui/RelatedRows.svelte`, `lib/ui/AboutTrack.svelte`, `AboutTrack.test.ts`: sections, all states, motion by the
   plan's table. Tests (server render): order of the seven sections; only the present ones; each state's text; «Повторить»
   only for offline and error; no album → the details' cover is not a button; links are buttons, plain runs are not; the
   queue button has a label
-- [ ] U07 `screens/FullscreenPlayer.svelte`, its test, `lib/ui/LyricsPanel.svelte`: title button, the switch (`role="tablist"`,
+- [X] U07 `screens/FullscreenPlayer.svelte`, its test, `lib/ui/LyricsPanel.svelte`: title button, the switch (`role="tablist"`,
   arrow keys), stacked contents, LRCLIB bar lower. Tests: the title is a button with the label; one tab selected per
   `side`; no panel without `side`; the panel's motion and place are one element for both contents; existing tests pass
 - [ ] U08 `lib/stores/router.svelte.ts`, `App.svelte`, `screens/About.svelte`, `lib/ui/trackMenu.ts`, `trackMenu.test.ts`,
