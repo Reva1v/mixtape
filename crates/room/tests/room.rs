@@ -954,3 +954,198 @@ fn a_guest_without_a_connection_can_pause_and_go_on() {
     r.run(6_000);
     r.assert_together(0);
 }
+
+// ---------- a pause made by the system (plan-phone D2) ----------
+
+fn asks(r: &Room) -> usize {
+    r.air.iter().filter(|a| a.1 && matches!(a.3, Message::Ask { .. })).count()
+}
+
+/// Presses and returns how many requests went to the host.
+fn pressed_asks(r: &mut Room, p: Press) -> usize {
+    let before = asks(r);
+    r.press(0, p);
+    asks(r) - before
+}
+
+fn state_of(r: &Room) -> Playing {
+    r.members[0].deck.see().state
+}
+
+#[test]
+fn aside_stops_one_member_whatever_his_rights_and_asks_nobody() {
+    let mut r = Room::pair(4, 80);
+    assert!(r.members[0].guest.may_control() && r.members[0].guest.can_step_aside());
+    assert_eq!(pressed_asks(&mut r, Press::Aside), 0);
+    assert_eq!(state_of(&r), Playing::Paused, "at once");
+    r.run(5_000);
+    assert_eq!(state_of(&r), Playing::Paused);
+    assert_eq!(r.deck.see().state, Playing::Playing, "the others play on");
+    assert_eq!(r.host.members()[1].state, Listening::Paused);
+    assert!(r.members[0].guest.is_aside());
+    assert_eq!(pressed_asks(&mut r, Press::Back), 0);
+    r.run(6_000);
+    r.assert_together(0);
+    assert!(!r.members[0].guest.is_aside());
+    assert_eq!(r.notes.iter().filter(|n| matches!(n, Note::Paused(_) | Note::Resumed(_))).count(), 0);
+}
+
+#[test]
+fn aside_twice_and_back_twice_are_one_each() {
+    let mut r = Room::pair(4, 80);
+    r.press(0, Press::Aside);
+    r.press(0, Press::Aside);
+    assert!(r.members[0].guest.can_step_aside(), "still his to take");
+    r.run(2_000);
+    r.press(0, Press::Back);
+    r.press(0, Press::Back);
+    r.run(6_000);
+    r.assert_together(0);
+}
+
+#[test]
+fn aside_holds_while_loading() {
+    let mut r = Room::pair(4, 80);
+    {
+        // The guest's player is still opening its track.
+        let mut s = r.members[0].deck.0.borrow_mut();
+        s.state = Playing::Loading;
+        s.silent = 700;
+    }
+    r.press(0, Press::Aside);
+    assert_eq!(state_of(&r), Playing::Paused);
+    r.run(5_000);
+    assert_eq!(state_of(&r), Playing::Paused);
+    r.press(0, Press::Back);
+    r.run(6_000);
+    r.assert_together(0);
+}
+
+#[test]
+fn aside_and_back_while_away_need_no_host() {
+    let mut r = Room::pair(4, 80);
+    r.cut(0);
+    r.press(0, Press::Aside);
+    assert_eq!(state_of(&r), Playing::Paused);
+    r.run(2_000);
+    r.press(0, Press::Back);
+    r.run(1_000);
+    assert!(matches!(state_of(&r), Playing::Loading | Playing::Playing), "goes on alone");
+    // Aside across the return: still stopped after it, until the system gives the sound back.
+    r.press(0, Press::Aside);
+    r.connect(0);
+    r.run(5_000);
+    assert_eq!(state_of(&r), Playing::Paused);
+    r.press(0, Press::Back);
+    r.run(6_000);
+    r.assert_together(0);
+}
+
+#[test]
+fn aside_with_a_track_that_cannot_play_here() {
+    let mut r = Room::pair(4, 80);
+    r.members[0].deck.0.borrow_mut().broken.insert(yt(2));
+    r.deck.next();
+    r.run(5_000);
+    assert_eq!(state_of(&r), Playing::Failed);
+    r.press(0, Press::Aside);
+    r.run(2_000);
+    assert_eq!(r.host.members()[1].state, Listening::Paused);
+    r.press(0, Press::Back);
+    r.run(3_000);
+    r.deck.next();
+    r.run(6_000);
+    r.assert_together(0);
+}
+
+#[test]
+fn back_in_a_room_paused_meanwhile_starts_nothing_and_asks_nobody() {
+    let mut r = Room::pair(4, 80);
+    r.press(0, Press::Aside);
+    r.run(1_000);
+    r.deck.set(Playing::Paused);
+    r.run(3_000);
+    assert_eq!(pressed_asks(&mut r, Press::Back), 0);
+    r.run(5_000);
+    assert_eq!(state_of(&r), Playing::Paused);
+    assert_eq!(r.deck.see().state, Playing::Paused, "not started for the others");
+    // The room goes on: so does he, without having done anything.
+    r.deck.set(Playing::Playing);
+    r.run(6_000);
+    r.assert_together(0);
+}
+
+#[test]
+fn back_without_aside_does_nothing() {
+    let mut r = Room::pair(4, 80);
+    let loads = r.members[0].deck.0.borrow().loads;
+    r.press(0, Press::Back);
+    assert_eq!(r.members[0].deck.0.borrow().loads, loads);
+    r.assert_together(0);
+    // His own pause is not the system's to end.
+    let out = r.host.set_host_only(true);
+    r.host_out(out);
+    r.run(500);
+    r.press(0, Press::Pause);
+    r.press(0, Press::Aside);
+    assert!(!r.members[0].guest.is_aside() && !r.members[0].guest.can_step_aside());
+    r.press(0, Press::Back);
+    r.run(5_000);
+    assert_eq!(state_of(&r), Playing::Paused);
+}
+
+#[test]
+fn toggle_after_aside_behaves_as_always() {
+    let mut r = Room::pair(4, 80);
+    r.press(0, Press::Aside);
+    r.run(3_000);
+    assert_eq!(pressed_asks(&mut r, Press::Toggle), 0, "his own pause ends by itself");
+    assert!(!r.members[0].guest.is_aside());
+    r.run(6_000);
+    r.assert_together(0);
+}
+
+#[test]
+fn his_own_pause_during_aside_outlasts_it() {
+    let mut r = Room::pair(4, 80);
+    r.press(0, Press::Aside);
+    assert_eq!(pressed_asks(&mut r, Press::Pause), 1, "with rights it is the room's pause");
+    r.run(3_000);
+    assert_eq!(r.deck.see().state, Playing::Paused);
+    r.press(0, Press::Back);
+    r.run(1_000);
+    r.deck.set(Playing::Playing);
+    r.run(5_000);
+    assert_eq!(state_of(&r), Playing::Paused, "he paused: nothing brings him back");
+}
+
+#[test]
+fn a_track_change_during_aside_is_followed_on_the_way_back() {
+    let mut r = Room::pair(4, 80);
+    r.press(0, Press::Aside);
+    let loads = r.members[0].deck.0.borrow().loads;
+    r.deck.next();
+    r.run(5_000);
+    assert_eq!(r.members[0].deck.0.borrow().loads, loads, "nothing is opened meanwhile");
+    r.press(0, Press::Back);
+    r.run(6_000);
+    assert_eq!(r.members[0].deck.see().item, Some(2));
+    r.assert_together(0);
+}
+
+#[test]
+fn a_kept_pause_is_not_ended_by_back_and_nobody_steps_aside_before_admission() {
+    let mut r = Room::pair(4, 80);
+    r.press(0, Press::Aside);
+    r.members[0].guest.keep_pause();
+    r.press(0, Press::Back);
+    r.run(5_000);
+    assert_eq!(state_of(&r), Playing::Paused);
+
+    let mut r = Room::new(3);
+    let a = r.join("Anna", 50, Deck::guest(700, 120));
+    r.run(1_000);
+    assert!(!r.members[a].guest.can_step_aside());
+    r.press(a, Press::Aside);
+    assert!(!r.members[a].guest.is_aside());
+}

@@ -63,6 +63,12 @@ pub enum Press {
     /// Add and go to the first of them.
     PlayTracks(Vec<TrackId>),
     Other,
+    /// The system takes the sound (a call, another app): this member only stops, whatever his
+    /// rights, and nobody is asked.
+    Aside,
+    /// The system gives the sound back: his own pause of [`Press::Aside`] ends and he returns
+    /// to the common place. Nobody is asked, so a room paused meanwhile stays paused.
+    Back,
 }
 
 pub struct Guest {
@@ -84,6 +90,8 @@ pub struct Guest {
     lost_at: Option<u64>,
     /// He stopped it for himself.
     own_pause: bool,
+    /// The system did it for him: only then [`Press::Back`] ends it.
+    aside: bool,
     /// The sound ran since the last command to play.
     ran: bool,
     status: Option<Listening>,
@@ -115,6 +123,7 @@ impl Guest {
             since: now,
             lost_at: None,
             own_pause: false,
+            aside: false,
             ran: false,
             status: None,
             status_at: 0,
@@ -181,6 +190,24 @@ impl Guest {
     #[must_use]
     pub fn is_unavailable(&self) -> bool {
         self.status == Some(Listening::Unavailable)
+    }
+
+    /// The system stopped him ([`Press::Aside`]) and he has not said otherwise.
+    #[must_use]
+    pub fn is_aside(&self) -> bool {
+        self.aside
+    }
+
+    /// Whether the system's pause is his alone to take: he listens to a room that plays.
+    #[must_use]
+    pub fn can_step_aside(&self) -> bool {
+        self.aside || (self.admitted && !self.own_pause && self.plan.as_ref().is_some_and(|p| p.playing))
+    }
+
+    /// The pause of the system became his own (the sleep timer ran out meanwhile): nothing
+    /// brings him back but himself.
+    pub fn keep_pause(&mut self) {
+        self.aside = false;
     }
 
     // ---------- the connection ----------
@@ -464,6 +491,13 @@ impl Guest {
     }
 
     pub fn press(&mut self, now: u64, press: Press, deck: &dyn GuestDeck) -> Vec<Out> {
+        match press {
+            Press::Aside => return self.step_aside(now, deck),
+            Press::Back => return self.come_back(now, deck),
+            // His own word about playing or pausing: the system's pause is over.
+            Press::Toggle | Press::Play | Press::Pause => self.aside = false,
+            _ => {}
+        }
         let spot = deck.spot();
         let playing = self.plan.as_ref().is_some_and(|p| p.playing);
         let press = match press {
@@ -492,12 +526,7 @@ impl Guest {
             };
         };
         let action = match press {
-            Press::Pause if own => {
-                self.own_pause = true;
-                self.ran = false;
-                deck.pause();
-                return self.report(now.max(self.status_at.saturating_add(STATUS_EVERY_MS)), &deck.spot());
-            }
+            Press::Pause if own => return self.pause_alone(now, deck),
             Press::Add { tracks, next } => return self.add(&tracks, next, deck).into_iter().collect(),
             Press::PlayTracks(tracks) => {
                 let Some(add) = self.add(&tracks, !own, deck) else {
@@ -508,6 +537,8 @@ impl Guest {
                 return vec![add];
             }
             Press::Other => return vec![Out::Note(Note::NotHere)],
+            // Handled above.
+            Press::Aside | Press::Back => return Vec::new(),
             _ if own => return vec![Out::Note(Note::HostOnly)],
             Press::Play | Press::Toggle => Action::Play { item },
             Press::Pause => Action::Pause { item },
@@ -519,6 +550,41 @@ impl Guest {
             Press::Place(item, after) => Action::Move { item, after },
         };
         vec![self.ask(action)]
+    }
+
+    /// Stops for himself; the others hear of it at once.
+    fn pause_alone(&mut self, now: u64, deck: &dyn GuestDeck) -> Vec<Out> {
+        self.own_pause = true;
+        self.ran = false;
+        deck.pause();
+        self.report(now.max(self.status_at.saturating_add(STATUS_EVERY_MS)), &deck.spot())
+    }
+
+    fn step_aside(&mut self, now: u64, deck: &dyn GuestDeck) -> Vec<Out> {
+        // Not let in, the player is his own; stopped already, his own pause stays his.
+        if !self.admitted || self.own_pause {
+            return Vec::new();
+        }
+        self.aside = true;
+        self.pause_alone(now, deck)
+    }
+
+    fn come_back(&mut self, now: u64, deck: &dyn GuestDeck) -> Vec<Out> {
+        if !std::mem::take(&mut self.aside) {
+            return Vec::new();
+        }
+        self.own_pause = false;
+        self.ran = false;
+        if self.is_away() {
+            // Without the host he goes on as the room did when last heard of.
+            if self.plan.as_ref().is_some_and(|p| p.playing) {
+                deck.play();
+            }
+            return vec![Out::Changed];
+        }
+        let mut out = self.tick(now, deck);
+        out.push(Out::Changed);
+        out
     }
 
     /// `None` when none of the tracks can be played by the others.
