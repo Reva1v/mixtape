@@ -17,7 +17,7 @@ Files, nobody else's: `crates/sync/src/{related.rs,lib.rs}`, `crates/win/src/lib
 `src-tauri/capabilities/default.json`, `ui/src/lib/ipc/bindings/*` (generated).
 Checks: `cargo test` and `cargo clippy --all-targets -- -D warnings` with `-p mixtape-sync -p mixtape-win -p mixtape-session`.
 
-- [ ] R01 `crates/sync/src/related.rs`, `lib.rs`: view types and `to_page`, moved from the phone; pairs become `CoverJob`.
+- [X] R01 `crates/sync/src/related.rs`, `lib.rs`: view types and `to_page`, moved from the phone; pairs become `CoverJob`.
   Tests: the phone's mapping tests; no thumbnail and an empty URL → no key, no job; details without an album use the
   current track's key; no-break spaces; the empty page; absent fields are left out of the JSON
 - [ ] R02 `related.rs`: `RelatedCache`. Tests: miss → `Ask`; hit returns page and cover jobs; another language is a miss;
