@@ -7,5 +7,6 @@ These override [spec.md](spec.md) and [design.md](design.md) where they differ; 
 - Transport: direct P2P, no own server (design.md recommended a relay). Accepted with it: members see each other's IP;
   public relays are only for connections that cannot be made directly and are not meant for production load.
 - Control: everyone by default, the host can keep it to themselves; everyone can add tracks.
-- Still to settle in clarify/plan: amendment of constitution V (several users), invite link without a web page or with a
+- 2026-12-25: the amendment of constitution V is approved and in force (PC and phone, version 2.0.0); preparing the spike is approved.
+- Still to settle in clarify/plan: invite link without a web page or with a
   static one, PC and phone together or PC first, a P2P spike (NAT success, Android build, dependency size) before the rest.
