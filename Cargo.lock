@@ -3925,7 +3925,7 @@ dependencies = [
 
 [[package]]
 name = "mixbench"
-version = "0.14.2"
+version = "0.15.0"
 dependencies = [
  "mixtape-audio",
  "serde",
@@ -3934,7 +3934,7 @@ dependencies = [
 
 [[package]]
 name = "mixtape"
-version = "0.14.2"
+version = "0.15.0"
 dependencies = [
  "mixtape-core",
  "mixtape-library",
@@ -3958,7 +3958,7 @@ dependencies = [
 
 [[package]]
 name = "mixtape-artwork"
-version = "0.14.2"
+version = "0.15.0"
 dependencies = [
  "fast_image_resize",
  "image",
@@ -3970,7 +3970,7 @@ dependencies = [
 
 [[package]]
 name = "mixtape-audio"
-version = "0.14.2"
+version = "0.15.0"
 dependencies = [
  "cpal",
  "crossbeam-channel",
@@ -3989,7 +3989,7 @@ dependencies = [
 
 [[package]]
 name = "mixtape-core"
-version = "0.14.2"
+version = "0.15.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3999,7 +3999,7 @@ dependencies = [
 
 [[package]]
 name = "mixtape-headphones"
-version = "0.14.2"
+version = "0.15.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4007,7 +4007,7 @@ dependencies = [
 
 [[package]]
 name = "mixtape-library"
-version = "0.14.2"
+version = "0.15.0"
 dependencies = [
  "dirs 7.0.0",
  "fastrand",
@@ -4025,7 +4025,7 @@ dependencies = [
 
 [[package]]
 name = "mixtape-player"
-version = "0.14.2"
+version = "0.15.0"
 dependencies = [
  "fastrand",
  "mixtape-audio",
@@ -4040,7 +4040,7 @@ dependencies = [
 
 [[package]]
 name = "mixtape-recognize"
-version = "0.14.2"
+version = "0.15.0"
 dependencies = [
  "base64 0.22.1",
  "crc32fast",
@@ -4055,7 +4055,7 @@ dependencies = [
 
 [[package]]
 name = "mixtape-room"
-version = "0.14.2"
+version = "0.15.0"
 dependencies = [
  "base64 0.22.1",
  "mixtape-core",
@@ -4066,7 +4066,7 @@ dependencies = [
 
 [[package]]
 name = "mixtape-room-link"
-version = "0.14.2"
+version = "0.15.0"
 dependencies = [
  "iroh",
  "tokio",
@@ -4075,7 +4075,7 @@ dependencies = [
 
 [[package]]
 name = "mixtape-session"
-version = "0.14.2"
+version = "0.15.0"
 dependencies = [
  "getrandom 0.4.3",
  "if-addrs",
@@ -4107,7 +4107,7 @@ dependencies = [
 
 [[package]]
 name = "mixtape-sync"
-version = "0.14.2"
+version = "0.15.0"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
@@ -4139,7 +4139,7 @@ dependencies = [
 
 [[package]]
 name = "mixtape-win"
-version = "0.14.2"
+version = "0.15.0"
 dependencies = [
  "mixtape-core",
  "thiserror 2.0.21",
@@ -4149,7 +4149,7 @@ dependencies = [
 
 [[package]]
 name = "mixtape-yt"
-version = "0.14.2"
+version = "0.15.0"
 dependencies = [
  "fastrand",
  "mixtape-core",
