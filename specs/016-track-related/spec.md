@@ -143,17 +143,70 @@ The phone (mixtape-android 027) calls one method, `InnerTube::related(&TrackId)`
 - **SC-002**: The live probe (`related_probe`) prints all 7 sections for «Танец злобного гения» in ru/uk/en.
 - **SC-003**: The phone's 027 builds on tag `v0.11.0-android.20` without its own YouTube parsing.
 
-## Follow-up: the PC (not in this feature)
+## The PC (added 2026-12-25)
 
-Owner: «для компьютера тоже запиши, но сделаем потом… придумаем, как это правильно реализовать и где это показывать».
-Planner's proposal, to be decided with the owner:
+Owner's decision (2026-12-25): «В полноэкранном плеере справа, на месте текста песни: переключатель «Текст / О треке».
+Открывается кликом по названию, как на телефоне. Ещё пункт «О треке» в меню любой песни: он открывает то же самое
+отдельной страницей.» FR-007 above covered the data layer only. Behaviour and words follow the phone
+(`../mixtape-android/specs/027-track-related`) unless said otherwise. Plan: [plan-pc.md](plan-pc.md), tasks:
+[tasks-pc.md](tasks-pc.md). **Decision** marks what the planner chose.
 
-- **Where**: the PC's now-playing area has no full-screen title to tap. Two candidates: (a) a third tab «О треке» next
-  to «Текст» and «Очередь» in the right-hand panel (the panel is narrow: sections become one column, carousels become
-  2-row grids with a «Ещё» link); (b) a click on the title in the player bar opens a full page in the main area, like an
-  album page, with the same seven sections laid out as the home feed's shelves. (b) reuses the home shelf components
-  and has room for the carousels; (a) keeps the music visible. Recommendation: (b), plus «О треке» in the track context
-  menu of every list.
-- **What**: the same `InnerTube::related`; a `session` command with a per-session cache keyed by video id; the queue
-  button = «Добавить в очередь»; links open in the default browser.
-- **Not now**: no code, no tasks; a new spec when the owner picks the place.
+### User Story 3 - About the playing track, beside the player (P1)
+
+1. **Given** the full-screen player, **When** the title is clicked, **Then** the player column slides left and the panel
+   enters on the right exactly as the lyrics do, with the switch «Текст / О треке» on «О треке». A second click closes it.
+2. **Given** the panel is open, **When** the other half of the switch is picked, **Then** only the content cross-fades and
+   the switch's pill slides; the panel, the switch and the player column stay where they are.
+3. **Given** the panel is open on «О треке», **When** the lyrics button or «T» is pressed, **Then** it turns to the
+   lyrics; pressed on the lyrics, it closes the panel (as today).
+4. **Given** the panel is open, **When** the track changes, **Then** it shows the new track from the top.
+5. The seven sections, their order, numbers, badges and fallback lines are the phone's. An empty section has no heading.
+
+### User Story 4 - About any song, as a page (P1)
+
+1. **Given** the menu of any song, **Then** «О треке» stands after «Перейти к исполнителю»; «Включить микс» stays first.
+2. **When** chosen, **Then** a page opens in the main area (the full-screen player closes, as for album and artist): cover,
+   title, artist, «Play» and «Включить микс», then the same sections. Back returns to the previous page and its scroll.
+3. The page belongs to its song: it does not follow the playing track.
+
+### User Story 5 - Everything can be used (P1)
+
+1. A song row plays the song and its mix follows; without an account or a mix the song still plays and the existing
+   toast says why. The row of the playing song pauses and resumes.
+2. The row's button adds the song to the queue. Right-click: «Включить микс» first, then play next, queue, playlist,
+   «О треке», share.
+3. Playlist, album and artist cards, the «more from» header and the details' cover open the existing pages.
+4. Source links open in the default browser; only `http://` and `https://`.
+
+### Edge cases (PC)
+
+- **Loading**: a skeleton, shown only after 150 ms. **Offline**: «Нет соединения» + «Повторить», and it reloads by itself
+  when the network returns; a page read earlier in the session still shows. **Other error**: its text + «Повторить».
+- **Nothing known**: one calm line. **Own file, SoundCloud, Bandcamp** (not a YouTube id): a calm line, no request; in the
+  menu the item is disabled, like «Перейти к альбому» without an album (**Decision**).
+- A late answer for a track no longer shown is dropped. Two quick clicks on rows: the last one plays.
+- The interface language changes: headings at once, YouTube's data is read again.
+- A broadcast is a normal YouTube id: the page shows what YouTube gives. A guest in a room: a row click is an ordinary
+  play request, never a mix.
+- 940×600 window and the island's frame (900×600, less on a small monitor): one column, carousels scroll sideways, the
+  switch clears the caption buttons and the island's close button; long titles end with an ellipsis.
+- Closing and reopening the full-screen player opens it without the panel, as today with lyrics.
+
+### Requirements (PC)
+
+- **FR-P01**: The view types, the mapping, the cache and the link check live once, in `mixtape-sync`; the phone moves to
+  them with its next core tag.
+- **FR-P02**: Commands `track_related` and `open_url`; nothing is written to the database by reading a page.
+- **FR-P03**: Works signed out; at most 20 pages are kept per run by (track, language); errors are not kept.
+- **FR-P04**: Every state change is animated, nothing on screen jumps; the panel moves the same way whichever of the two
+  contents it opens with. With reduced motion only fades remain.
+- **FR-P05**: Everything is reachable by keyboard; the title is a real button.
+- **FR-P06**: en, uk, ru texts with plural forms; no hard-coded words.
+- **FR-P07**: `?mock` scenes show every state.
+- **FR-P08**: The island gets the feature with the same UI build and two permission lines in its capability file.
+
+### Success criteria (PC)
+
+- **SC-P01**: On «Танец злобного гения», «Levitating» and a fan video, sections and numbers match YouTube Music.
+- **SC-P02**: Reopening a page in the same run sends no YouTube request and shows no skeleton.
+- **SC-P03**: Switching Text / About ten times moves neither the switch nor the player column by a pixel.

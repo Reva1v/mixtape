@@ -11,6 +11,8 @@ import { playlistPicker } from "$lib/stores/playlistPicker.svelte";
 import { selection } from "$lib/stores/selection.svelte";
 import { selectionActions } from "$lib/stores/selectionActions.svelte";
 import { Fixed } from "$lib/stores/paged.svelte";
+import { layout } from "$lib/stores/layout.svelte";
+import { router } from "$lib/stores/router.svelte";
 import { UNDO_MS, canRemove, removeFromLibrary, selectionMenu, trackMenu, versionSwitch } from "./trackMenu";
 
 vi.mock("$lib/ipc", async (original) => ({
@@ -346,5 +348,35 @@ describe("a live broadcast's menu", () => {
 
   it("keeps «Remove» for a track that has a file", () => {
     expect(item(trackMenu(track({ state: "downloaded" }), { live: true }), t.track.remove)).toBeDefined();
+  });
+});
+
+describe("«About the track» in a song's menu (specs/016)", () => {
+  const labels = (menu: MenuItem[]) => items(menu).map((i) => i.label);
+  const about = (menu: MenuItem[]) => item(menu, t.related.title)!;
+
+  it("follows «Go to artist», with «Start mix» still first", () => {
+    const all = labels(trackMenu(track()));
+    expect(all[0]).toBe(t.track.mix);
+    expect(all[all.indexOf(t.track.openArtist) + 1]).toBe(t.related.title);
+  });
+
+  it("is disabled for a file, SoundCloud and Bandcamp", () => {
+    for (const id of ["local0000000001", "sc0123456789abcdef", "bc0123456789abcdef"])
+      expect(about(trackMenu(track({ id }))).disabled).toBe(true);
+    expect(about(trackMenu(track())).disabled).toBe(false);
+  });
+
+  it("is offered for a broadcast and for a track YouTube will not play", () => {
+    expect(about(trackMenu(track(), { live: true })).disabled).toBe(false);
+    expect(about(trackMenu(track({ unplayable: { kind: "region", reason: "no" } }))).disabled).toBe(false);
+  });
+
+  it("closes the full-screen player and opens the song's page", () => {
+    layout.fullscreen = true;
+    about(trackMenu(track({ artists: [{ name: "One" }, { name: "Two" }], coverKey: "k" }))).action();
+    expect(layout.fullscreen).toBe(false);
+    expect(router.current).toEqual({ name: "about", id: "aaaaaaaaaaa", title: "Song", artist: "One, Two", coverKey: "k" });
+    router.current = { name: "home" };
   });
 });

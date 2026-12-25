@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { render } from "svelte/server";
 import SleepTimer from "./SleepTimer.svelte";
 import MiniPlayer from "./MiniPlayer.svelte";
@@ -62,27 +62,29 @@ describe("the sleep timer button", () => {
 });
 
 describe("the «⋯» menu of the player bar", () => {
-  const items = (openSleep = () => {}) =>
-    playerMoreMenu(openSleep).filter((i) => i !== "separator");
+  const items = () => playerMoreMenu().filter((i) => i !== "separator");
+  const item = (label: string) => items().find((i) => i.label === label)!;
 
-  it("holds the sleep timer, the full-screen player and the mini player", () => {
+  it("holds the equalizer, the sleep timer, the two other players and its own setup", () => {
     expect(items().map((i) => i.label)).toEqual([
+      t.eq.title,
       t.sleep.title,
       t.player.fullscreen,
       t.tray.miniPlayer,
+      t.bar.edit,
     ]);
   });
 
   it("names the hotkeys the app really has", () => {
     const known = shortcuts().flatMap((g) => g.items.map(([keys]) => keys));
-    for (const item of items()) expect(known).toContain(item.keys);
+    for (const i of items().slice(0, -1)) expect(known).toContain(i.keys);
   });
 
   it("opens the timer's menu and the full-screen player", () => {
-    const openSleep = vi.fn();
-    items(openSleep)[0].action();
-    expect(openSleep).toHaveBeenCalledOnce();
-    items()[1].action();
+    item(t.sleep.title).action();
+    expect(menu).toMatchObject({ open: true, docked: true });
+    menu.close();
+    item(t.player.fullscreen).action();
     expect(layout.fullscreen).toBe(true);
     layout.fullscreen = false;
   });
@@ -100,9 +102,9 @@ describe("the «⋯» menu of the player bar", () => {
 
   it("greys the full-screen player with no track", () => {
     player.track = null;
-    expect(items()[1].disabled).toBe(true);
+    expect(item(t.player.fullscreen).disabled).toBe(true);
     player.track = { id: "aaaaaaaaaaa" } as never;
-    expect(items()[1].disabled).toBe(false);
+    expect(item(t.player.fullscreen).disabled).toBe(false);
     player.track = null;
   });
 });

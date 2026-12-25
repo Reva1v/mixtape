@@ -292,6 +292,10 @@
         </div>
       {/snippet}
       {@render row(t.eq.title, t.eq.hint, eqControls, IconEq)}
+      {#snippet fullscreenEqSwitch()}
+        <Switch checked={p.fullscreenEq} label={t.eq.fullscreenButton} onchange={(v) => prefs.update({ fullscreenEq: v })} />
+      {/snippet}
+      {@render row(t.eq.fullscreenButton, t.eq.fullscreenButtonHint, fullscreenEqSwitch, IconFullscreen)}
       {#if room.available}
         {#snippet roomSwitch()}
           <Switch checked={(p as { rooms?: boolean }).rooms !== false} label={t.room.settingTitle} onchange={(v) => void room.setEnabled(v)} />

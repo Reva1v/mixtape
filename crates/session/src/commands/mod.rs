@@ -15,6 +15,7 @@ pub mod lyrics;
 pub mod player;
 pub mod recent;
 pub mod recognize;
+pub mod related;
 pub mod settings;
 pub mod spotify;
 pub mod stats;

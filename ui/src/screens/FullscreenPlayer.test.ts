@@ -106,3 +106,83 @@ describe("the full-screen player while a live broadcast plays", () => {
     player.track = null;
   });
 });
+
+describe("the panel beside the full-screen player (specs/016)", () => {
+  /** The opening tag that carries `mark`. */
+  const tagWith = (out: string, mark: string) => {
+    const at = out.indexOf(mark);
+    return at < 0 ? null : out.slice(out.lastIndexOf("<", at), out.indexOf(">", at) + 1);
+  };
+  const count = (out: string, mark: string) => out.split(mark).length - 1;
+  const rendered = async (side: "lyrics" | "about" | null) => {
+    const { player } = await import("$lib/stores/player.svelte");
+    const { layout } = await import("$lib/stores/layout.svelte");
+    player.track = { id: "aaaaaaaaaaa", title: "Song", artists: [], durationMs: 1000, state: "remote", liked: false, myPlays: 0 } as never;
+    layout.side = side;
+    const out = html(false);
+    layout.side = null;
+    player.track = null;
+    return out;
+  };
+
+  it("has the title as a button with a label", async () => {
+    const tag = tagWith(await rendered(null), "data-title")!;
+    expect(tag).toMatch(/^<button type="button"/);
+    expect(tag).toContain(`aria-label="${t.related.open}"`);
+    expect(tag).toContain('aria-expanded="false"');
+    expect(tagWith(await rendered("about"), "data-title")).toContain('aria-expanded="true"');
+  });
+
+  it("is not there without a side", async () => {
+    const out = await rendered(null);
+    expect(out).not.toContain("data-side-panel");
+    expect(out).not.toContain('role="tablist"');
+  });
+
+  it("selects one tab per side", async () => {
+    for (const side of ["lyrics", "about"] as const) {
+      const out = await rendered(side);
+      expect(count(out, 'role="tab"')).toBe(2);
+      expect(count(out, 'aria-selected="true"')).toBe(1);
+      expect(tagWith(out, `data-tab="${side}"`)).toContain('aria-selected="true"');
+      expect(tagWith(out, `data-tab="${side}"`)).toContain('tabindex="0"');
+      expect(out).toContain(t.related.tabs.about);
+    }
+  });
+
+  it("has the equalizer's button only when asked for in the settings", async () => {
+    const { prefs } = await import("$lib/stores/prefs.svelte");
+    expect(await rendered(null)).not.toContain("data-eq-button");
+    prefs.value.fullscreenEq = true;
+    expect(await rendered(null)).toContain("data-eq-button");
+    expect(count(await rendered("lyrics"), 'role="tab"')).toBe(3);
+    prefs.value.fullscreenEq = false;
+  });
+
+  it("holds the equalizer too, with a tab of its own, even without the button", async () => {
+    const { eq } = await import("$lib/stores/eq.svelte");
+    vi.spyOn(eq, "load").mockResolvedValue(undefined as never);
+    eq.open = true;
+    const out = await rendered("about");
+    eq.open = false;
+    expect(tagWith(out, "data-eq-panel")).toContain("data-side");
+    expect(tagWith(out, 'data-tab="eq"')).toContain('aria-selected="true"');
+    expect(out).not.toContain('data-about="panel"');
+    expect(out).not.toContain("data-eq-button");
+    expect(tagWith(out, "data-title")).toContain('aria-expanded="false"');
+  });
+
+  it("is one element in one place for both contents, moving as the lyrics did", async () => {
+    const lyrics = await rendered("lyrics");
+    const about = await rendered("about");
+    for (const out of [lyrics, about]) {
+      expect(count(out, "data-side-panel")).toBe(1);
+      expect(out.indexOf("data-side-panel")).toBeLessThan(out.indexOf('role="tablist"'));
+    }
+    expect(tagWith(about, "data-side-panel")).toBe(tagWith(lyrics, "data-side-panel"));
+    expect(tagWith(about, 'role="tablist"')).toBe(tagWith(lyrics, 'role="tablist"'));
+    expect(about).toContain('data-about="panel"');
+    expect(lyrics).not.toContain('data-about="panel"');
+    expect(playerSource).toMatch(/data-side-panel[\s\S]{0,200}transition:pop=\{\{ x: 48, scale: 1, spring: springs\.smooth \}\}/);
+  });
+});

@@ -62,4 +62,13 @@ autoplay: boolean,
 /**
  * Listening rooms are offered (specs/019); off, nothing of them is shown.
  */
-rooms: boolean, };
+rooms: boolean, 
+/**
+ * The full-screen player has a button for the equalizer.
+ */
+fullscreenEq: boolean, 
+/**
+ * The player bar's buttons the listener moved: action → in the bar (else behind «⋯»).
+ * Only the differences from the defaults, which the interface knows.
+ */
+bar: { [key in string]: boolean }, };
