@@ -48,10 +48,10 @@ Files, nobody else's: everything under `ui/src` except `ui/src/lib/ipc/bindings/
 - [X] U03 `lib/stores/related.svelte.ts`, `related.test.ts`: `RelatedView`. Tests: a late answer of the previous track is
   dropped, also when it is an error; the same id and language does not ask twice; a new language does; `retry` after an
   error; the network's return reloads only from `offline`; a non-YouTube id never calls the core
-- [ ] U04 `lib/stores/layout.svelte.ts`, `hotkeys.ts` if needed, `layout.test.ts`: `side`, `toggleSide(kind)`, `toggleLyrics()` =
+- [X] U04 `lib/stores/layout.svelte.ts`, `hotkeys.ts` if needed, `layout.test.ts`: `side`, `toggleSide(kind)`, `toggleLyrics()` =
   `toggleSide("lyrics")`; `lyrics` is removed. Tests: opens the player with that side when closed; the other kind switches,
   the same kind closes; opening the player resets it; «T» from «О треке» goes to the lyrics
-- [ ] U05 `lib/ui/relatedActions.ts`, `relatedActions.test.ts`. Tests: `link_track` before any player call; its failure →
+- [X] U05 `lib/ui/relatedActions.ts`, `relatedActions.test.ts`. Tests: `link_track` before any player call; its failure →
   a toast and no player call; two quick clicks → only the last plays; the playing row toggles; a room guest → `play`, not a
   mix; «Включить микс» is the first menu item; the menu has «О треке» and share
 - [ ] U06 `lib/ui/RelatedRows.svelte`, `lib/ui/AboutTrack.svelte`, `AboutTrack.test.ts`: sections, all states, motion by the

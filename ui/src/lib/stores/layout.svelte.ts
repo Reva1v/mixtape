@@ -3,11 +3,15 @@
 
 import { isNarrow } from "./narrow";
 
+/** What stands beside the full-screen player: one place, one of the two. */
+export type Side = "lyrics" | "about";
+
 class Layout {
   scrollEl = $state<HTMLElement | undefined>();
   drawer = $state<"queue" | null>(null);
-  /** Lyrics beside the full-screen player (US5); hidden whenever the player opens. */
-  lyrics = $state(false);
+  /** The panel beside the full-screen player: lyrics (US5) or «About the track» (specs/016);
+   * closed whenever the player opens. */
+  side = $state<Side | null>(null);
   #fullscreen = $state(false);
   /** Bumped to ask the search screen to focus its input. */
   searchFocus = $state(0);
@@ -32,7 +36,7 @@ class Layout {
     return this.#fullscreen;
   }
   set fullscreen(v: boolean) {
-    if (v && !this.#fullscreen) this.lyrics = false;
+    if (v && !this.#fullscreen) this.side = null;
     this.#fullscreen = v;
   }
 
@@ -40,12 +44,17 @@ class Layout {
     this.drawer = this.drawer === panel ? null : panel;
   }
 
-  /** Opens the full-screen player with lyrics, or toggles them when it is open. */
-  toggleLyrics() {
+  /** Opens the full-screen player with that panel; when it is open, the same panel closes and
+   * the other one takes its place. */
+  toggleSide(kind: Side) {
     if (!this.fullscreen) {
       this.fullscreen = true;
-      this.lyrics = true;
-    } else this.lyrics = !this.lyrics;
+      this.side = kind;
+    } else this.side = this.side === kind ? null : kind;
+  }
+
+  toggleLyrics() {
+    this.toggleSide("lyrics");
   }
 }
 

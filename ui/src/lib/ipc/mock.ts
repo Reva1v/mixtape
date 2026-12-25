@@ -1017,7 +1017,7 @@ switch (scene) {
     break;
   case "fullscreen":
     layout.fullscreen = true;
-    layout.lyrics = true;
+    layout.side = "lyrics";
     break;
 }
 
