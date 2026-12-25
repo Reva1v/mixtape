@@ -27,13 +27,13 @@ Checks: `cargo test` and `cargo clippy --all-targets -- -D warnings` with `-p mi
   `mixtape:`, spaces, control characters, nothing after `//`, `HTTPS://` accepted)
 - [X] R04 `crates/win/src/lib.rs`: `open_url` accepts `http://` and `https://` in any case, through a pure check. Tests on the
   check only, never opening a browser: both schemes, upper case, `file:`, empty, a path to an `.exe`
-- [ ] R05 `commands/catalog.rs`: `cover_sink` becomes `pub(crate)`. `commands/{related.rs,mod.rs}`: `track_related`, `open_url`
+- [X] R05 `commands/catalog.rs`: `cover_sink` becomes `pub(crate)`. `commands/{related.rs,mod.rs}`: `track_related`, `open_url`
   by the plan, the flow behind a seam (the read and the cover start passed in). Tests: `NotYoutube` → empty page, the read
   never called; `Ask` → read once, second call from the cache; an error is returned and the next call reads again; covers
   are asked for on a hit too; the cache key uses the language taken before the read; `open_url` with a bad link → `invalid`
-- [ ] R06 Register both commands: `crates/session/src/lib.rs`, `build.rs`, `src-tauri/capabilities/default.json`. Test in
+- [X] R06 Register both commands: `crates/session/src/lib.rs`, `build.rs`, `src-tauri/capabilities/default.json`. Test in
   `related.rs`, as `eq.rs` does: handler, command list and capabilities agree
-- [ ] R07 Run the tests to regenerate the bindings; the diff against P01 is comments at most, otherwise tell the orchestrator
+- [X] R07 Run the tests to regenerate the bindings; the diff against P01 is comments at most, otherwise tell the orchestrator
 
 ## Set U: interface
 

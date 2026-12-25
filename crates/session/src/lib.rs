@@ -203,6 +203,8 @@ pub fn plugin(host: Arc<dyn Host>) -> TauriPlugin<Wry> {
             commands::eq::eq_credit_open,
             commands::headphones::headphones_search,
             commands::headphones::headphones_profiles,
+            commands::related::track_related,
+            commands::related::open_url,
         ])
         .build()
 }

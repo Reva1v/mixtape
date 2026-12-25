@@ -134,6 +134,8 @@ const COMMANDS: &[&str] = &[
     "eq_credit_open",
     "headphones_search",
     "headphones_profiles",
+    "track_related",
+    "open_url",
 ];
 
 fn main() {
