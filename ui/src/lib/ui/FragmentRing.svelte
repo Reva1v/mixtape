@@ -4,7 +4,7 @@
   // player is on this card's track, so a card under a fly-out never shows the next one's time.
   import { t } from "$lib/i18n";
   import { player, followProgress } from "$lib/stores/player.svelte";
-  import { fragmentWindow, fragmentProgress } from "$lib/stores/discoverDeck";
+  import { cardLength, fragmentWindow, fragmentProgress } from "$lib/stores/discoverDeck";
   import type { PreviewState } from "$lib/ipc/discover";
   import IconPlay from "~icons/solar/play-bold";
   import IconPause from "~icons/solar/pause-bold";
@@ -21,13 +21,14 @@
   const R = 26;
   const C = 2 * Math.PI * R;
   const mine = $derived(player.currentId === trackId);
-  const lengthMs = $derived(fragmentWindow(durationMs).lengthMs);
+  const trackMs = $derived(cardLength(mine, player.state.durationMs, durationMs));
+  const lengthMs = $derived(fragmentWindow(trackMs).lengthMs);
 
   let progress = $state(0);
   $effect(() => {
     if (preview === "ended") return void (progress = 1);
     if (!mine || preview !== "playing") return void (progress = 0);
-    return followProgress(C, (ms) => (progress = fragmentProgress(ms, durationMs)), true, 250);
+    return followProgress(C, (ms) => (progress = fragmentProgress(ms, trackMs)), true, 250);
   });
 
   const left = $derived(Math.ceil(((1 - progress) * lengthMs) / 1000));

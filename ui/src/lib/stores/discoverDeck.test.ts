@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   canUndo,
+  cardLength,
   fragmentProgress,
   fragmentWindow,
   currentCard,
@@ -654,5 +655,13 @@ describe("fragmentProgress", () => {
     expect(fragmentProgress(10_000, 200_000)).toBe(0);
     expect(fragmentProgress(75_000, 200_000)).toBe(0.5);
     expect(fragmentProgress(190_000, 200_000)).toBe(1);
+  });
+
+  it("counts a card without a length by the player's", () => {
+    // Seen live: the clock stood at 0:00 while the fragment played.
+    expect(cardLength(true, 151_661, 0)).toBe(151_661);
+    expect(fragmentProgress(60_000, cardLength(true, 151_661, 0))).toBe(0.5);
+    expect(cardLength(false, 90_000, 200_000)).toBe(200_000);
+    expect(cardLength(true, 0, 200_000)).toBe(200_000);
   });
 });

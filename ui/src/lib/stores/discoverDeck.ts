@@ -435,6 +435,14 @@ export function fragmentWindow(durationMs: number): { startMs: number; lengthMs:
   return { startMs, lengthMs: 30_000 };
 }
 
+/**
+ * The length the fragment is counted by: the player's once it plays this card, else the card's.
+ * Popular songs come without one (0), and the core cuts their fragment by the real length.
+ */
+export function cardLength(mine: boolean, playerMs: number, cardMs: number): number {
+  return (mine && playerMs) || cardMs;
+}
+
 /** How far into its fragment the player is, 0..1, for a position in the whole track. */
 export function fragmentProgress(positionMs: number, durationMs: number): number {
   const { startMs, lengthMs } = fragmentWindow(durationMs);
