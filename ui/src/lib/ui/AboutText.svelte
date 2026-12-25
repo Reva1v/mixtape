@@ -1,24 +1,24 @@
 <script lang="ts">
-  // «About the artist»: the first lines, the last one fading, «More» opens the rest. The box's height
+  // «About the artist»: five lines, the last one fading, «More» opens the rest. The box's height
   // moves on a spring; it is the last section, so only the source line under it moves with it.
   import { t } from "$lib/i18n";
   import { fadeSpring, pressable } from "$lib/motion";
   import IconDown from "~icons/solar/alt-arrow-down-linear";
   import IconUp from "~icons/solar/alt-arrow-up-linear";
 
-  let { text, lines = 5 }: { text: string; /** Shown before «More». */ lines?: number } = $props();
+  let { text }: { text: string } = $props();
   const tr = $derived(t.related);
 
-  /** A line is 21 px. */
-  const SHUT = $derived(lines * 21);
+  /** Five lines of 21 px. */
+  const SHUT = 105;
   let open = $state(false);
   /** The height of the whole text, 0 until measured. */
   let full = $state(0);
-  /** It does not fit. */
+  /** It does not fit five lines. */
   const cut = $derived(full > SHUT + 1);
 
   // A fade at the foot and not a line clamp: a clamp's «…» lands alone on an empty line when the
-  // last line is the gap between two paragraphs.
+  // fifth line is the gap between two paragraphs.
   const measure = (p: HTMLElement) => {
     const read = () => (full = p.offsetHeight);
     read();

@@ -715,7 +715,7 @@ mockIPC(
       case "app_ready":
         return null;
       case "prefs_get":
-        return { smoothBackground: true, crossfade: false, crossfadeSec: 6, mixFullscreen: false, autoUpdate: true, ytdlpAutoUpdate: true, iconStyle: "outline", language: lang, closeToTray: true, discordPresence: true, normalizeVolume: true, smartTransitions: false, streamLinks: "auto", autoplay: true, rooms: roomScene !== "off" };
+        return { smoothBackground: true, crossfade: false, crossfadeSec: 6, mixFullscreen: false, autoUpdate: true, ytdlpAutoUpdate: true, iconStyle: "outline", language: lang, closeToTray: true, discordPresence: true, normalizeVolume: true, smartTransitions: false, streamLinks: "auto", autoplay: true, rooms: roomScene !== "off", fullscreenEq: params.has("eqbutton") };
       case "prefs_set":
         streamMode = (a.prefs as { streamLinks?: StreamLinksStatus["mode"] } | undefined)?.streamLinks ?? "auto";
         return null;

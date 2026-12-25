@@ -150,6 +150,28 @@ describe("the panel beside the full-screen player (specs/016)", () => {
     }
   });
 
+  it("has the equalizer's button only when asked for in the settings", async () => {
+    const { prefs } = await import("$lib/stores/prefs.svelte");
+    expect(await rendered(null)).not.toContain("data-eq-button");
+    prefs.value.fullscreenEq = true;
+    expect(await rendered(null)).toContain("data-eq-button");
+    expect(count(await rendered("lyrics"), 'role="tab"')).toBe(3);
+    prefs.value.fullscreenEq = false;
+  });
+
+  it("holds the equalizer too, with a tab of its own, even without the button", async () => {
+    const { eq } = await import("$lib/stores/eq.svelte");
+    vi.spyOn(eq, "load").mockResolvedValue(undefined as never);
+    eq.open = true;
+    const out = await rendered("about");
+    eq.open = false;
+    expect(tagWith(out, "data-eq-panel")).toContain("data-side");
+    expect(tagWith(out, 'data-tab="eq"')).toContain('aria-selected="true"');
+    expect(out).not.toContain('data-about="panel"');
+    expect(out).not.toContain("data-eq-button");
+    expect(tagWith(out, "data-title")).toContain('aria-expanded="false"');
+  });
+
   it("is one element in one place for both contents, moving as the lyrics did", async () => {
     const lyrics = await rendered("lyrics");
     const about = await rendered("about");

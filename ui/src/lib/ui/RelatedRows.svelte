@@ -13,30 +13,14 @@
   import { playRow, queueRow, relatedMenu } from "./relatedActions";
   import IconQueue from "~icons/solar/list-arrow-down-linear";
 
-  interface Props {
-    rows: RelatedRow[];
-    /** The rail's side padding. */
-    class?: string;
-    /** On the page: thirds of the width, filled row by row first, so a short list leaves no hole
-     * beside it. A column never gets narrower than 300 px; past that the rail scrolls. */
-    fill?: boolean;
-  }
-  let { rows, class: cls = "", fill = false }: Props = $props();
-  const lines = $derived(Math.min(4, fill ? Math.ceil(rows.length / 3) : rows.length));
-  const column = $derived(
-    fill
-      ? "min(100% - 40px, max(300px, (100% - 32px) / 3))"
-      : rows.length > 4
-        ? "min(320px, calc(100% - 40px))"
-        : "min(420px, 100%)",
-  );
+  let { rows, class: cls = "" }: { rows: RelatedRow[]; /** The rail's side padding. */ class?: string } = $props();
   const tr = $derived(t.related);
 </script>
 
 <div
-  class="no-scrollbar grid snap-x grid-flow-col gap-x-[16px] gap-y-1 overflow-x-auto pb-1 {cls}"
-  style:grid-template-rows="repeat({lines}, 56px)"
-  style:grid-auto-columns={column}
+  class="no-scrollbar grid snap-x grid-flow-col gap-x-4 gap-y-1 overflow-x-auto pb-1 {cls}"
+  style:grid-template-rows="repeat({Math.min(4, rows.length)}, 56px)"
+  style:grid-auto-columns={rows.length > 4 ? "min(320px, calc(100% - 40px))" : "min(420px, 100%)"}
   data-rows
   {@attach dragScroll()}
 >

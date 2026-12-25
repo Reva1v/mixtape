@@ -197,9 +197,9 @@
 <div class="relative h-full min-w-0">
   {#if lyrics && !lyrics.instrumental}
     <!-- Provider and offset, under the panel's switch and centred with it (on the middle of the
-         right half: the panel's paddings are 16 px and 64 px). No backdrop blur: the panel fades
+         right half: the panel's paddings are 1rem and 4rem). No backdrop blur: the panel fades
          in, and WebView2 blinks blurred layers whose opacity animates. -->
-    <div data-lyrics-bar class="absolute top-[58px] left-[calc(50%+24px)] z-10 flex h-8 -translate-x-1/2 items-center gap-0.5 rounded-lg bg-black/45 px-[3px] text-[12px] text-ink ring-1 ring-line">
+    <div data-lyrics-bar class="absolute top-[58px] left-[calc(50%+1.5rem)] z-10 flex h-8 -translate-x-1/2 items-center gap-0.5 rounded-lg bg-black/45 px-[3px] text-[12px] text-ink ring-1 ring-line">
       <span class="px-2 font-medium tracking-wide">LRCLIB</span>
       {#if lyrics.synced}
         <span class="mx-0.5 h-3.5 w-px bg-white/15"></span>

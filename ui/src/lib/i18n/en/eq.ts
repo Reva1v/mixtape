@@ -6,6 +6,8 @@ export const eq = {
     title: "Equalizer",
     close: "Close",
     hint: "Your own curve, presets and headphone correction",
+    fullscreenButton: "Show the equalizer button in full screen",
+    fullscreenButtonHint: "Next to the volume. Without it, the E key opens the equalizer there.",
     open: "Open",
     turnOn: "Turn the equalizer on",
     expert: "Expert view",

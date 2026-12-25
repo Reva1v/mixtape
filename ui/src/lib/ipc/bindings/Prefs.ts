@@ -62,4 +62,8 @@ autoplay: boolean,
 /**
  * Listening rooms are offered (specs/019); off, nothing of them is shown.
  */
-rooms: boolean, };
+rooms: boolean, 
+/**
+ * The full-screen player has a button for the equalizer.
+ */
+fullscreenEq: boolean, };

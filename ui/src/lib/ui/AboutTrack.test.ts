@@ -81,29 +81,6 @@ describe("the sections of «About the track»", () => {
   });
 });
 
-describe("the page's columns", () => {
-  const asideOf = (out: string) => (out.includes("data-aside") ? sectionsOf(out.slice(out.indexOf("data-aside"))) : null);
-
-  it("put the song and its artist beside the lists, only on the page", () => {
-    expect(asideOf(html("ready", full(), "page"))).toEqual(["details", "about"]);
-    expect(asideOf(html("ready", full(), "panel"))).toBeNull();
-  });
-
-  it("are one when a side would be empty", () => {
-    const lists = { ...full(), details: undefined, about: undefined };
-    expect(asideOf(html("ready", lists, "page"))).toBeNull();
-    const only = { similar: [], playlists: [], versions: [], artists: [], details: full().details };
-    expect(asideOf(html("ready", only, "page"))).toBeNull();
-    expect(sectionsOf(html("ready", only, "page"))).toEqual(["details"]);
-  });
-
-  it("fill the width row by row, so a short list is not one tall column", () => {
-    const six = { ...full(), versions: Array.from({ length: 6 }, (_, i) => ({ ...full().versions[0], id: `cccccccccc${i}` })) };
-    expect(html("ready", six, "page")).toContain("repeat(2, 56px)");
-    expect(html("ready", six, "panel")).toContain("repeat(4, 56px)");
-  });
-});
-
 describe("the states of «About the track»", () => {
   it("say each in its own words", () => {
     expect(html("loading")).toContain(`aria-label="${t.catalog.loading}"`);

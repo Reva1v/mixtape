@@ -53,9 +53,18 @@
   import IconForward from "~icons/solar/alt-arrow-right-linear";
   import IconLeave from "~icons/solar/close-circle-linear";
 
-  /** In the island the equalizer is a page of the content area; over the full-screen player it
-   * floats there too. */
-  const eqAsPage = $derived(embedded && !(layout.fullscreen && player.track));
+  /** The full-screen player shows the equalizer itself, beside the cover. */
+  const eqInPlayer = $derived(layout.fullscreen && !!player.track);
+  /** In the island the equalizer is a page of the content area. */
+  const eqAsPage = $derived(embedded && !eqInPlayer);
+
+  // It belongs to the player it was opened beside, so it closes with it.
+  let wasFullscreen = false;
+  $effect.pre(() => {
+    const now = layout.fullscreen;
+    if (wasFullscreen && !now) untrack(() => (eq.open = false));
+    wasFullscreen = now;
+  });
 
   // The room panel stands where the equalizer does: opening one closes the other.
   $effect(() => {
@@ -305,7 +314,7 @@
   <FullscreenPlayer />
 {/if}
 
-{#if eq.open && !layout.mini && !eqAsPage}
+{#if eq.open && !layout.mini && !eqAsPage && !eqInPlayer}
   <EqPanel />
 {/if}
 {#if room.open && !layout.mini}

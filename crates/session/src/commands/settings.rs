@@ -96,11 +96,13 @@ pub struct Prefs {
     pub autoplay: bool,
     /// Listening rooms are offered (specs/019); off, nothing of them is shown.
     pub rooms: bool,
+    /// The full-screen player has a button for the equalizer.
+    pub fullscreen_eq: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { smooth_background: true, crossfade: false, crossfade_sec: 6, mix_fullscreen: false, language: None, auto_update: true, ytdlp_auto_update: true, icon_style: IconStyle::Outline, close_to_tray: true, discord_presence: true, normalize_volume: true, smart_transitions: false, stream_links: StreamLinks::Auto, autoplay: true, rooms: true }
+        Self { smooth_background: true, crossfade: false, crossfade_sec: 6, mix_fullscreen: false, language: None, auto_update: true, ytdlp_auto_update: true, icon_style: IconStyle::Outline, close_to_tray: true, discord_presence: true, normalize_volume: true, smart_transitions: false, stream_links: StreamLinks::Auto, autoplay: true, rooms: true, fullscreen_eq: false }
     }
 }
 

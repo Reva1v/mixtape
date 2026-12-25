@@ -78,8 +78,10 @@ pub fn web_url(url: &str) -> Option<&str>;
 - `ui/src/lib/ui/AboutTrack.svelte` — `{ id, variant: "panel" | "page" }`: the sections and all states, used by both places.
 - `ui/src/lib/ui/RelatedRows.svelte` — Home's row carousel: `grid-rows-4 grid-flow-col`, columns `min(320px, 100% - 40px)`.
 - `ui/src/screens/About.svelte` — `CollectionHeader` over `AboutTrack variant="page"`.
-  Owner, 2026-12-25: no empty half on a wide page. Rows fill thirds, six cards fill a line, details and the artist stand in a
-  sticky column on the right from 1180 px of page width; below that everything is one column in YouTube's order.
+  Owner, 2026-12-26: a common page left half the window empty, so it looks as the full-screen player with the panel open: the
+  cover's backdrop, the song on the left standing still, the lists on the right. Under 760 px the song is a header on top.
+- The equalizer beside the player (owner, 2026-12-26): a third tab of the side panel instead of the floating window; its button
+  is a setting, `Prefs.fullscreen_eq`, off by default; «E» opens it anyway. `ui/src/lib/ui/playerSide.ts` holds the rule.
 - Route `{ name: "about"; id: string; title: string; artist: string; coverKey?: string }`.
 
 Cards: the existing `Card` with `dragScroll`, 144 px wide in the panel, 176 px on the page.

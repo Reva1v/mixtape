@@ -10,6 +10,7 @@
   import { router } from "$lib/stores/router.svelte";
   import { menu } from "$lib/stores/overlay.svelte";
   import { eq } from "$lib/stores/eq.svelte";
+  import { playerSide } from "./playerSide";
   import { room } from "$lib/stores/room.svelte";
   import { t } from "$lib/i18n";
   import { pressable } from "$lib/motion";
@@ -270,7 +271,7 @@
     <!-- The island has no use for the rest of «⋯», so there the timer stays a button. -->
     {#if compact}<SleepTimer class="@max-[460px]:hidden" />{/if}
     {@render capsuleButton(t.eq.title, IconEq, eq.settings.on, () => (eq.open = !eq.open), false, compact ? "@max-[460px]:hidden" : "")}
-    {@render capsuleButton(t.player.lyrics, IconLyrics, false, () => layout.toggleLyrics(), !track)}
+    {@render capsuleButton(t.player.lyrics, IconLyrics, false, () => playerSide.toggle("lyrics"), !track)}
     <ContinueButton class={compact ? "@max-[460px]:hidden" : ""} />
     {@render capsuleButton(t.player.queue, IconQueue, layout.drawer === "queue", () => layout.toggleDrawer("queue"))}
     {#if !compact}<PlayerMore />{/if}

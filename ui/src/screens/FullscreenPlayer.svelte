@@ -1,8 +1,8 @@
 <script lang="ts">
   // Full-screen player: one compact centred column (cover, title, timeline, transport,
   // volume) over a dark backdrop lit by the cover's colours. With the side panel on, the column
-  // moves to the left half and the panel takes the right one: lyrics or «About the track»
-  // (specs/016), picked by the switch at its top and stacked in one box, so only they cross-fade.
+  // moves to the left half and the panel takes the right one: lyrics, «About the track»
+  // (specs/016) or the equalizer, picked by the switch at its top and stacked in one box, so only they cross-fade.
   //
   // The backdrop is the 64 px cover stretched over the window in slowly drifting layers
   // (`CoverBackdrop`). While the queue sheet covers the player, everything under its blur
@@ -12,7 +12,7 @@
   import { player } from "$lib/stores/player.svelte";
   import { unplayableOf } from "$lib/stores/unplayable.svelte";
   import { prefs } from "$lib/stores/prefs.svelte";
-  import { layout, type Side } from "$lib/stores/layout.svelte";
+  import { layout } from "$lib/stores/layout.svelte";
   import { visible } from "$lib/stores/visible.svelte";
   import { router } from "$lib/stores/router.svelte";
   import { menu } from "$lib/stores/overlay.svelte";
@@ -26,6 +26,8 @@
   import Timeline from "$lib/ui/Timeline.svelte";
   import Volume from "$lib/ui/Volume.svelte";
   import { eq } from "$lib/stores/eq.svelte";
+  import EqPanel from "$lib/ui/eq/EqPanel.svelte";
+  import { playerSide, type PlayerSide } from "$lib/ui/playerSide";
   import IconEq from "~icons/solar/tuning-linear";
   import { openSleepMenu, sleepItemLabel } from "$lib/ui/sleepActions";
   import IconMoon from "~icons/solar/moon-sleep-linear";
@@ -55,17 +57,21 @@
   /** The playing track is one YouTube will not play (spec 017): its reason shows under the artists. */
   const grey = $derived(track ? unplayableOf(track) : undefined);
   const bg = $derived(coverUrl(track?.coverKey, 64));
-  const side = $derived(layout.side);
+  const side = $derived(playerSide.current);
   // The panel keeps its content while it leaves.
-  let lastSide = $state<Side>(untrack(() => layout.side) ?? "lyrics");
+  let lastSide = $state<PlayerSide>(untrack(() => playerSide.current) ?? "lyrics");
   $effect.pre(() => {
     if (side) lastSide = side;
   });
   const shown = $derived(side ?? lastSide);
 
-  const SIDES: Side[] = ["lyrics", "about"];
+  /** The equalizer has a tab with its button on, and while it is open (the «E» key). */
+  const SIDES = $derived<PlayerSide[]>(
+    prefs.value.fullscreenEq || shown === "eq" ? ["lyrics", "about", "eq"] : ["lyrics", "about"],
+  );
+  const tabName = (s: PlayerSide) => (s === "eq" ? t.eq.title : t.related.tabs[s]);
   let tabs = $state<HTMLElement>();
-  /** Arrows move between the two halves of the switch; the keys stay here, not seeking. */
+  /** Arrows move between the tabs of the switch; the keys stay here, not seeking. */
   function tabKeys(e: KeyboardEvent) {
     const at = SIDES.indexOf(shown);
     const to = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: SIDES.length - 1 }[e.key];
@@ -73,7 +79,7 @@
     e.preventDefault();
     e.stopPropagation();
     const next = SIDES[(to + SIDES.length) % SIDES.length];
-    layout.side = next;
+    playerSide.pick(next);
     tabs?.querySelector<HTMLElement>(`[data-tab="${next}"]`)?.focus();
   }
 
@@ -245,7 +251,7 @@
             aria-label={t.related.open}
             aria-expanded={side === "about"}
             class="mx-auto block max-w-full truncate rounded-sm text-[15px] font-semibold text-ink hover:underline"
-            onclick={() => layout.toggleSide("about")}
+            onclick={() => playerSide.toggle("about")}
           >
             {track.title}
           </button>
@@ -266,7 +272,7 @@
 
         <div class="mt-6 flex items-center gap-3">
           <Volume class="w-40" />
-          <button
+          {#if prefs.value.fullscreenEq}<button
             type="button"
             aria-label={t.eq.title}
             data-tip={t.eq.title}
@@ -275,14 +281,14 @@
             onclick={() => (eq.open = !eq.open)}
           >
             <IconEq class="size-4" />
-          </button>
+          </button>{/if}
           <ContinueButton class="size-7 rounded-full" icon="size-4" />
           <button
             type="button"
             aria-label={t.player.lyrics}
             data-tip={t.player.lyrics}
             class="grid size-7 place-items-center rounded-full transition-colors {side === 'lyrics' ? 'bg-white/14 text-ink' : 'text-ink-3 hover:text-ink'}"
-            onclick={() => layout.toggleLyrics()}
+            onclick={() => playerSide.toggle("lyrics")}
           >
             <IconLyrics class="size-4" />
           </button>
@@ -299,7 +305,7 @@
       </section>
 
       {#if side}
-        <!-- The side panel: lyrics (US5) or «About the track». One element for both, so it
+        <!-- The side panel: lyrics (US5), «About the track» or the equalizer. One element for all, so it
              enters and leaves the same way, and the switch never moves. -->
         <section
           data-tauri-drag-region
@@ -312,13 +318,14 @@
             bind:this={tabs}
             role="tablist"
             aria-label={t.related.tabs.label}
-            class="absolute top-[18px] left-1/2 z-20 flex h-8 w-[188px] -translate-x-1/2 rounded-full bg-black/45 p-0.5 ring-1 ring-line"
+            class="absolute top-[18px] left-1/2 z-20 flex h-8 -translate-x-1/2 rounded-full bg-black/45 p-0.5 ring-1 ring-line transition-[width] duration-(--spring-smooth-ms) ease-out-soft motion-reduce:transition-none"
+            style:width="{SIDES.length * 94}px"
           >
             <span
               aria-hidden="true"
               data-pill
-              class="absolute inset-y-0.5 left-0.5 w-[calc(50%-2px)] rounded-full bg-white/14 transition-transform duration-(--spring-smooth-ms) ease-out-soft motion-reduce:transition-none"
-              style:transform="translateX({shown === 'about' ? '100%' : '0'})"
+              class="absolute inset-y-0.5 left-0.5 w-[92px] rounded-full bg-white/14 transition-transform duration-(--spring-smooth-ms) ease-out-soft motion-reduce:transition-none"
+              style:transform="translateX({SIDES.indexOf(shown) * 100}%)"
             ></span>
             {#each SIDES as s (s)}
               <button
@@ -330,10 +337,10 @@
                 aria-controls="side-content"
                 tabindex={shown === s ? 0 : -1}
                 class="relative min-w-0 flex-1 truncate rounded-full px-2 text-[12.5px] font-semibold transition-colors {shown === s ? 'text-ink' : 'text-ink-3 hover:text-ink'}"
-                onclick={() => (layout.side = s)}
+                onclick={() => playerSide.pick(s)}
                 onkeydown={tabKeys}
               >
-                {t.related.tabs[s]}
+                {tabName(s)}
               </button>
             {/each}
           </div>
@@ -342,6 +349,8 @@
               <div class="absolute inset-0" transition:fadeSpring>
                 {#if s === "lyrics"}
                   <LyricsPanel trackId={track.id} paused={queueOpen} />
+                {:else if s === "eq"}
+                  <EqPanel side />
                 {:else}
                   <AboutTrack id={track.id} variant="panel" />
                 {/if}
