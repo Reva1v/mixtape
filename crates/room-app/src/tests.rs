@@ -1,7 +1,17 @@
 //! Two players in one process, a real link between them on 127.0.0.1. No device, no internet:
 //! tracks are remote and their streams never open, so an item only ever reaches «loading».
 
+use super::check as room_check;
 use super::*;
+use actor::{Role, Stage};
+use deck::Deck;
+use mixtape_core::TrackId;
+use mixtape_room::guest::Guest;
+use mixtape_room::host::Host;
+use mixtape_room::invite::Invite;
+use mixtape_room::wire;
+use mixtape_room_link as link;
+use std::sync::Arc;
 use mixtape_library::Db;
 use mixtape_library::repo::{self, TrackMeta};
 use mixtape_player::{Opened, Player, QueueContext, Status, StreamProvider};
@@ -220,7 +230,7 @@ async fn a_guest_who_was_not_let_in_keeps_everything() {
 async fn giving_the_queue_back_elsewhere_ends_the_room() {
     let p = admitted().await;
     // A hand-off to the island.
-    crate::state::hand_out(&p.guest.player);
+    p.guest.player.guided_end();
     until("he left", || p.guest.stage.closed.load(Ordering::SeqCst)).await;
     until("the host sees it", || p.host.stage.last().members.len() == 1).await;
 }
@@ -259,9 +269,9 @@ fn an_opening_that_was_given_up_is_not_taken() {
 fn the_invitation_can_be_read_back_and_says_whose_it_is() {
     let invite = Invite { host_key: [5; 32], secret: [6; 16], relay: None, host_name: Some("Іван".into()) };
     let text = text::invitation(&invite.link().unwrap());
-    assert_eq!(room_check(text.clone()).unwrap().host_name.as_deref(), Some("Іван"));
+    assert_eq!(room_check(&text).unwrap().host_name.as_deref(), Some("Іван"));
     for bad in ["", "привет", &text[..text.len() / 2]] {
-        assert_eq!(room_check(bad.to_owned()).unwrap_err().kind, ErrorKind::Invalid);
+        assert_eq!(room_check(bad).unwrap_err().kind, ErrorKind::Invalid);
     }
 }
 

@@ -4065,6 +4065,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "mixtape-room-app"
+version = "0.15.0"
+dependencies = [
+ "mixtape-audio",
+ "mixtape-core",
+ "mixtape-library",
+ "mixtape-player",
+ "mixtape-room",
+ "mixtape-room-link",
+ "mixtape-sync",
+ "serde",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "ts-rs",
+]
+
+[[package]]
 name = "mixtape-room-link"
 version = "0.15.0"
 dependencies = [
@@ -4087,6 +4105,7 @@ dependencies = [
  "mixtape-player",
  "mixtape-recognize",
  "mixtape-room",
+ "mixtape-room-app",
  "mixtape-room-link",
  "mixtape-sync",
  "mixtape-win",

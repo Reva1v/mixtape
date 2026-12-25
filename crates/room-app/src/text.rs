@@ -18,7 +18,7 @@ pub fn note(n: &Note) -> String {
         Note::Skipped(who) => trf!("{who}: next track", "{who}: наступний трек", "{who}: следующий трек"),
         Note::Picked(who) => trf!("{who}: another track", "{who}: інший трек", "{who}: другой трек"),
         Note::Added(who, n) => {
-            let tracks = crate::events::tracks_word(*n);
+            let tracks = mixtape_core::l10n::tracks_word(*n);
             trf!("{who}: {tracks} added to the queue", "{who}: у чергу додано {tracks}", "{who}: в очередь добавлено {tracks}")
         }
         Note::HostOnly => tr("Only the host controls this room", "У цій кімнаті керує лише господар", "В этой комнате управляет только хозяин").into(),

@@ -1,0 +1,27 @@
+[package]
+name = "mixtape-room-app"
+description = "A listening room around the real player: its thread, links, texts and view, shared by the PC app and the phone"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.91"
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+mixtape-core.workspace = true
+mixtape-library.workspace = true
+mixtape-player.workspace = true
+mixtape-sync.workspace = true
+mixtape-room.workspace = true
+mixtape-room-link.workspace = true
+serde.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+ts-rs.workspace = true
+
+[dev-dependencies]
+mixtape-audio = { workspace = true, features = ["no-device"] }
+tempfile = "3"
+
+[lints]
+workspace = true

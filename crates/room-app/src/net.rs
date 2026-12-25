@@ -39,7 +39,7 @@ impl Outbox {
 }
 
 /// Runs a link until it ends: `conn` names it to the room.
-pub(super) fn attach(conn: u32, link: Link, inbox: &Inbox) {
+pub fn attach(conn: u32, link: Link, inbox: &Inbox) {
     let key = link.peer();
     let is_relay = |k: Option<mixtape_room_link::PathState>| k.is_some_and(|p| p.kind == PathKind::Relay);
     let mut relay = is_relay(link.path());
@@ -98,7 +98,7 @@ pub(super) fn attach(conn: u32, link: Link, inbox: &Inbox) {
 }
 
 /// Lets connections in until `over`.
-pub(super) async fn serve(host: Host, inbox: Inbox, mut over: watch::Receiver<bool>) {
+pub async fn serve(host: Host, inbox: Inbox, mut over: watch::Receiver<bool>) {
     let next = Arc::new(AtomicU32::new(1));
     let doors = Arc::new(tokio::sync::Semaphore::new(DOORS));
     loop {
@@ -125,14 +125,14 @@ pub(super) async fn serve(host: Host, inbox: Inbox, mut over: watch::Receiver<bo
 
 /// Where the host is.
 #[derive(Clone)]
-pub(super) struct Address {
+pub struct Address {
     pub key: [u8; 32],
     pub relay: Option<String>,
     /// Tests on one machine.
     pub local: Option<std::net::SocketAddr>,
 }
 
-pub(super) async fn dial(guest: &Guest, to: &Address, hello: &[u8]) -> Result<Link, mixtape_room_link::LinkError> {
+pub async fn dial(guest: &Guest, to: &Address, hello: &[u8]) -> Result<Link, mixtape_room_link::LinkError> {
     match to.local {
         Some(at) => guest.connect_local(&to.key, at, hello, CONNECT).await,
         None => guest.connect(&to.key, to.relay.as_deref(), hello, CONNECT).await,
@@ -140,7 +140,7 @@ pub(super) async fn dial(guest: &Guest, to: &Address, hello: &[u8]) -> Result<Li
 }
 
 /// Keeps a guest connected: dials again each time `again` says so, until `over`.
-pub(super) async fn stay(
+pub async fn stay(
     guest: Guest,
     to: Address,
     hello: Vec<u8>,
