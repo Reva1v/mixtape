@@ -67,7 +67,7 @@ Files, nobody else's: everything under `ui/src` except `ui/src/lib/ipc/bindings/
   goes to the route; the header renders without a request, also without a cover or artist
 - [X] U09 `lib/ipc/mockRelated.ts`, `mock.ts`, `mockRelated.test.ts`: both commands, scenes and `about=` states; `link_track` answers
   with the asked row's title. Tests: every state gives the shape or error it names; `offline` succeeds the second time
-- [ ] U10 Look at every scene in a headless browser: 1280×800, 940×600 and 900×600 with the island look; en, uk, ru; reduced
+- [X] U10 Look at every scene in a headless browser: 1280×800, 940×600 and 900×600 with the island look; en, uk, ru; reduced
   motion. Compare the switch's and the column's boxes before and after switching (SC-P03); fix what jumps, overlaps or
   is cut. Report the screenshots' paths
 
