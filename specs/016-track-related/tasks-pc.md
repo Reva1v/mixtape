@@ -25,7 +25,7 @@ Checks: `cargo test` and `cargo clippy --all-targets -- -D warnings` with `-p mi
   `NotYoutube` even if kept; an 11-character id starting with `local` → `NotYoutube`
 - [X] R03 `related.rs`: `web_url`. Tests: the phone's accepted and refused lists (`javascript:`, `file:`, `intent:`,
   `mixtape:`, spaces, control characters, nothing after `//`, `HTTPS://` accepted)
-- [ ] R04 `crates/win/src/lib.rs`: `open_url` accepts `http://` and `https://` in any case, through a pure check. Tests on the
+- [X] R04 `crates/win/src/lib.rs`: `open_url` accepts `http://` and `https://` in any case, through a pure check. Tests on the
   check only, never opening a browser: both schemes, upper case, `file:`, empty, a path to an `.exe`
 - [ ] R05 `commands/catalog.rs`: `cover_sink` becomes `pub(crate)`. `commands/{related.rs,mod.rs}`: `track_related`, `open_url`
   by the plan, the flow behind a seam (the read and the cover start passed in). Tests: `NotYoutube` → empty page, the read
