@@ -9,5 +9,5 @@
 - [X] T07 Interface: menu item, panel, join form, notice, requests, names in the queue, setting, texts ru/uk/en, tests
 - [X] T08 Two players over a real link on one machine, no sound; then through n0 (`a_room_through_the_public_service`, ignored
   by default)
-- [ ] T09 All gates; build without the feature; island builds
+- [X] T09 All gates; build without the feature; island builds
 - [ ] T10 Release, notes; **owner** listens with the friend

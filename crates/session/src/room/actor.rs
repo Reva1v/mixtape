@@ -84,8 +84,8 @@ pub trait Stage: Send + Sync + 'static {
 }
 
 pub enum Role {
-    Host { room: Host, invite: String },
-    Guest { room: Guest, host_name: Option<String>, again: Arc<tokio::sync::Notify> },
+    Host { room: Box<Host>, invite: String },
+    Guest { room: Box<Guest>, host_name: Option<String>, again: Arc<tokio::sync::Notify> },
 }
 
 struct Actor {
@@ -113,8 +113,8 @@ pub fn run(role: Role, deck: Deck, stage: Arc<dyn Stage>, inbox: Inbox, rx: Rece
         next_tick: Instant::now(),
     };
     let (ended, answer) = match role {
-        Role::Host { room, invite } => a.host(room, invite, &rx),
-        Role::Guest { room, host_name, again } => a.guest(room, host_name, &again, &rx),
+        Role::Host { room, invite } => a.host(*room, invite, &rx),
+        Role::Guest { room, host_name, again } => a.guest(*room, host_name, &again, &rx),
     };
     // The queued last words are still sent: the writers see their queues end.
     a.outs.clear();

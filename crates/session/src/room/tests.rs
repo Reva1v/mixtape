@@ -113,7 +113,7 @@ async fn pair_over(one_machine: bool) -> Pair {
     let (over, stop) = tokio::sync::watch::channel(false);
     tokio::spawn(net::serve(ep, host.inbox.clone(), stop));
     let (stage, inbox) = (host.stage.clone(), host.inbox.clone());
-    let role = Role::Host { room: Host::new("Ivan".into(), secret), invite: "code".into() };
+    let role = Role::Host { room: Box::new(Host::new("Ivan".into(), secret)), invite: "code".into() };
     std::thread::spawn(move || actor::run(role, deck, stage, inbox, rx, over));
 
     let (guest, rx, deck) = side(100..103);
@@ -127,7 +127,7 @@ async fn pair_over(one_machine: bool) -> Pair {
     net::attach(1, first, &guest.inbox);
     tokio::spawn(net::stay(ep, address.clone(), hello, guest.inbox.clone(), again.clone(), stop));
     let (stage, inbox) = (guest.stage.clone(), guest.inbox.clone());
-    let role = Role::Guest { room, host_name: Some("Ivan".into()), again };
+    let role = Role::Guest { room: Box::new(room), host_name: Some("Ivan".into()), again };
     std::thread::spawn(move || actor::run(role, deck, stage, inbox, rx, over));
     Pair { host, guest, address }
 }

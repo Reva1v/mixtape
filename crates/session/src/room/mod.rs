@@ -355,7 +355,7 @@ async fn open(st: &Arc<Session>, turn: u64, name: &str, deck: Deck) -> CmdResult
     }
     let (over, stop) = tokio::sync::watch::channel(false);
     tauri::async_runtime::spawn(net::serve(host, inbox.clone(), stop));
-    let role = Role::Host { room: Host::new(name, secret), invite: text.clone() };
+    let role = Role::Host { room: Box::new(Host::new(name, secret)), invite: text.clone() };
     {
         let mut s = st.room.lock();
         if s.turn == turn {
@@ -417,7 +417,7 @@ async fn join(st: &Arc<Session>, turn: u64, invite: Invite, name: &str, deck: De
             s.view = RoomView { phase: RoomPhase::Waiting, host_name: host_name.clone(), ..RoomView::default() };
         }
     }
-    spawn(st, turn, Role::Guest { room, host_name, again }, deck, inbox, rx, over)
+    spawn(st, turn, Role::Guest { room: Box::new(room), host_name, again }, deck, inbox, rx, over)
 }
 
 /// Ends or leaves the room, also while it is being opened.

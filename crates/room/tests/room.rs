@@ -180,13 +180,12 @@ impl HostDeck for Deck {
     }
     fn add(&self, tracks: Vec<TrackInfo>, next: bool) -> Vec<u64> {
         let mut s = self.0.borrow_mut();
-        let mut to = if next { s.at.map_or(0, |a| a + 1) } else { s.queue.len() };
+        let to = if next { s.at.map_or(0, |a| a + 1) } else { s.queue.len() };
         let mut items = Vec::new();
-        for t in tracks {
+        for (to, t) in (to..).zip(tracks) {
             let item = s.next_item;
             s.next_item += 1;
             s.queue.insert(to, (item, t));
-            to += 1;
             items.push(item);
         }
         items
