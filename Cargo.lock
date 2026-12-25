@@ -4068,7 +4068,10 @@ dependencies = [
 name = "mixtape-room-link"
 version = "0.15.0"
 dependencies = [
+ "getrandom 0.4.3",
  "iroh",
+ "mixtape-core",
+ "mixtape-room",
  "tokio",
  "tracing",
 ]
