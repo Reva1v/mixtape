@@ -73,10 +73,10 @@ Files, nobody else's: everything under `ui/src` except `ui/src/lib/ipc/bindings/
 
 ## Phase M: merge (orchestrator)
 
-- [ ] M01 Merge R, then U; workspace `cargo test`, `cargo clippy --workspace --all-targets -- -D warnings`, `pnpm -C ui check`,
+- [X] M01 Merge R, then U; workspace `cargo test`, `cargo clippy --workspace --all-targets -- -D warnings`, `pnpm -C ui check`,
   `pnpm -C ui test`, `pnpm -C ui build`
 - [ ] M02 Mutation check of `crates/sync/src/related.rs`, `commands/related.rs`, `related.ts`, `related.svelte.ts`, `relatedActions.ts`
-- [ ] M03 Code review of the merged diff; show the owner the scenes (skill `show-whats-new`), fix his remarks
+- [X] M03 Code review of the merged diff; show the owner the scenes (skill `show-whats-new`), fix his remarks
 - [ ] M04 Island (`../../Droplet-projects/droplet-island`): the two permissions in `src-tauri/capabilities/mixtape-embed.json`, build,
   release with the Mixtape version
 - [ ] M05 Release notes: «О треке» in the full-screen player (click the title) and in every song's menu; the lyrics' LRCLIB
@@ -87,3 +87,12 @@ Files, nobody else's: everything under `ui/src` except `ui/src/lib/ipc/bindings/
 ## Order
 
 P01 → (R01 → R02 → R03 → R05 → R06 → R07; R04 any time) and (U01 → U02 → U03; U04; U05 → U06 → U07, U08 → U09 → U10) → M.
+
+## After the owner's look (2026-12-26)
+
+- [X] A01 The page looks as the full-screen player with the panel open (`screens/About.svelte`)
+- [X] A02 The equalizer beside the player is a third tab of the side panel; its button is a setting, off by default
+- [X] A03 «⋯» ends with «Настроить панель…»: which actions are buttons in the player bar (`lib/ui/barActions.ts`, `Prefs.bar`)
+
+M01, 2026-12-26: clippy clean; 2450 of 2451 Rust tests, the one left (`seek_into_a_missing_region_buffers`, a 100 ms limit) passes alone
+12 times out of 12; 923 interface tests.
