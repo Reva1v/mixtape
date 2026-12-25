@@ -40,6 +40,16 @@ export function sections(page: RelatedPage): SectionKey[] {
   return out;
 }
 
+/** What stands beside the lists on a wide page: about the song itself, not a way to more music. */
+const ASIDE: readonly SectionKey[] = ["details", "about"];
+
+/** The page's two columns. Without anything on one side the other takes the whole width. */
+export function pageColumns(keys: SectionKey[]): { main: SectionKey[]; aside: SectionKey[] } {
+  const main = keys.filter((k) => !ASIDE.includes(k));
+  const aside = keys.filter((k) => ASIDE.includes(k));
+  return main.length ? { main, aside } : { main: aside, aside: [] };
+}
+
 /** The number a plural form is chosen by: a short number («7.7K», «1,2 млн») always takes «many». */
 const formOf = (n: number) => (n >= 1000 ? 1000 : n);
 

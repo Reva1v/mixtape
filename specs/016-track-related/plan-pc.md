@@ -78,6 +78,8 @@ pub fn web_url(url: &str) -> Option<&str>;
 - `ui/src/lib/ui/AboutTrack.svelte` — `{ id, variant: "panel" | "page" }`: the sections and all states, used by both places.
 - `ui/src/lib/ui/RelatedRows.svelte` — Home's row carousel: `grid-rows-4 grid-flow-col`, columns `min(320px, 100% - 40px)`.
 - `ui/src/screens/About.svelte` — `CollectionHeader` over `AboutTrack variant="page"`.
+  Owner, 2026-12-25: no empty half on a wide page. Rows fill thirds, six cards fill a line, details and the artist stand in a
+  sticky column on the right from 1180 px of page width; below that everything is one column in YouTube's order.
 - Route `{ name: "about"; id: string; title: string; artist: string; coverKey?: string }`.
 
 Cards: the existing `Card` with `dragScroll`, 144 px wide in the panel, 176 px on the page.
