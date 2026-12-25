@@ -49,6 +49,7 @@ Streams and downloads from your YouTube Music account, plays offline, and keeps 
 | 💾 **Offline library** | Download a track, album, playlist or a whole discography; tracks you play often are kept automatically. |
 | 🎤 **Synced lyrics** | Line-by-line lyrics from LRCLIB in the full-screen player, with an offset control. |
 | 🎚️ **Equalizer** | A curve with draggable dots over a live spectrum, presets, and corrections for 6,000+ headphones per output. |
+| 👥 **Listen together** | Open a room from «⋯» in the player, send the invitation, let your friend in: the same track at the same moment and one queue for everybody. Up to 4 people; everyone listens through their own YouTube Music. |
 | 🔎 **Search** | Your library and the YouTube Music catalog in one place, with suggestions and recent searches. |
 | ⌨️ **Keyboard and Windows** | Keyboard shortcuts, media keys, the Windows media overlay and taskbar buttons. |
 | 🌐 **Three languages** | English, Ukrainian and Russian, switched in Settings without a restart. |
@@ -103,7 +104,16 @@ The app talks to these services, and only for the feature named:
 | Discord (local Rich Presence, no network from the app) | only with the Discord status turned on and Discord running | title, artist, cover link and time, to your Discord client |
 | Spotify (`open.spotify.com` and its public web API) | importing a Spotify link | the playlist or album id; no account is used |
 | SoundCloud, Bandcamp (through yt-dlp) | importing such a link | the link you pasted |
+| Connection service n0 (iroh) | only while a listening room is open | the network addresses of the members, so that they find each other, and encrypted room messages when a direct connection is impossible |
 | GitHub (`github.com`) | the update check, once a day while it is on in Settings | a request for the latest release |
+
+**Listening rooms** connect members directly, so they see each other's IP address. Members get your room name, the room's queue and the playback position; never audio, files, cookies or your library. Rooms can be turned off in Settings.
+
+### I got an invitation
+
+1. [Install Mixtape](#installation) and open it.
+2. Copy the whole message with the invitation.
+3. In the player press «⋯» → **Listen together** → **Join a room**, paste the message and press **Join**. Your friend lets you in.
 
 ## Building from source
 
