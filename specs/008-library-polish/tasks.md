@@ -83,7 +83,7 @@ Lanes (disjoint files): **A** = `crates/library` + `crates/yt`,
 
 ## Phase 6: Merge and checks (orchestrator)
 
-- [ ] T022 Live probe without sound or windows: `cargo run -p mixtape-sync --example audio_e2e -- .secrets/cookies.txt
+- [X] T022 (2026-12-25: as a guest, the cookies in `.secrets` have expired: 8 clips, 3 paired, 5 left alone because the lengths differ, all right; the installed app has 35 pairs, none more than 15 s apart) Live probe without sound or windows: `cargo run -p mixtape-sync --example audio_e2e -- .secrets/cookies.txt
   <clipId>…` (new example in lane C, ignored by default tests) prints the decision for 8+ real clips from the owner's
   likes; compare with SC-001's expected list, fix rules in `twins.rs` if needed
 - [x] T023 STATUS.md: close «Клип → аудио-версия», «Удалить из библиотеки», «подсветка играющего микса»; note the

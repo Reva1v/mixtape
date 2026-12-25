@@ -124,13 +124,13 @@ with `json!`, temp db), nothing that opens windows or plays sound (CLAUDE.md).
 - [X] T025 Merge R then U into `015-play-counts`; regenerate bindings and confirm `git diff ui/src/lib/ipc/bindings` is
   empty (agent U's hand-written files equal ts-rs output); then workspace `cargo clippy --workspace --all-targets -- -D
   warnings`, `cargo test --workspace`, `pnpm --dir ui check`, `pnpm --dir ui test`
-- [ ] T026 [US1] SC-001/SC-002 data: with the owner's account, capture one artist page and one album page response
+- [X] T026 (2026-12-25, pages read as a guest; it found that the album of a top song in column 3 was lost, fixed) [US1] SC-001/SC-002 data: with the owner's account, capture one artist page and one album page response
   (`crates/yt/examples/browse_probe.rs`, ids only, no cookies in the files) into `crates/yt/tests/fixtures/
   browse_artist.json` / `browse_album.json`; a test parses every song row's `plays` and checks a few against the page
   text. If capture is not possible now, note it in STATUS and keep the `json!` rows
 - [X] T027 Mutation check (skill `mutation-check`) on `crates/yt/src/plays.rs`, the count scan in `list_item_track`,
   `repo::set_yt_plays`, `ui/src/lib/ui/playCounts.ts`; kill survivors with tests
-- [ ] T028 SC-004: time `repo::tracks_by_ids` over 20 000 ids on the synth library
+- [X] T028 (2026-12-25: 20 000 rows 126 ms with the counts, 120 ms without, after the index of migration 017; before it about two minutes with 1 800 likes, because of the liked-twin check, not the counts) SC-004: time `repo::tracks_by_ids` over 20 000 ids on the synth library
   (`crates/library/examples/synth_library.rs`) on `main` and on the branch; the difference stays within the constitution
   budgets (library search ≤ 50 ms, screen open unchanged to the eye)
 - [X] T029 (closed by the owner 2026-12-25) Owner's preview (skill `show-whats-new`, mock data) then live check (agents play no audio): 3 artist pages and

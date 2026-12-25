@@ -197,7 +197,8 @@ pub fn list_item_track(item: &Value) -> Option<YtTrack> {
     {
         artists.clear();
     }
-    let album = album_from_runs(col2).or_else(|| album_from_runs(col1));
+    // Artist pages print the count in column 2 and the album after it.
+    let album = [col2, runs(flex_column(item, 3)), col1].into_iter().find_map(album_from_runs);
     // The count is a run of its own («12 млн прослушиваний»), in column 1 (album pages, when
     // the artists are blank) or after the album (artist pages), or sits next to the artist after
     // a bullet; scanning every run of the columns after the title finds it wherever it is.
@@ -367,6 +368,37 @@ mod tests {
 
     fn col(runs: Vec<Value>) -> Value {
         json!({"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": runs}}})
+    }
+
+    /// Rows of a real page (captured 2026-12-25 as a guest, in Russian), without its session data.
+    fn real_rows(json: &str) -> Vec<YtTrack> {
+        let page: Value = serde_json::from_str(json).unwrap();
+        let rows = find_all(&page, "musicResponsiveListItemRenderer");
+        let tracks: Vec<YtTrack> = rows.iter().filter_map(|r| list_item_track(r)).collect();
+        assert_eq!(tracks.len(), rows.len(), "every song row parses");
+        assert!(tracks.iter().all(|t| t.plays.is_some()), "every song row of this page prints a count");
+        tracks
+    }
+
+    #[test]
+    fn a_real_artist_page_gives_every_top_song_its_count() {
+        let t = real_rows(include_str!("../tests/fixtures/browse_artist.json"));
+        let plays: Vec<_> = t.iter().map(|t| t.plays.unwrap()).collect();
+        assert_eq!(plays, [2_000_000_000, 275_000_000, 66_000_000, 56_000_000, 14_000_000]);
+        assert_eq!(t[0].title, "Never Gonna Give You Up");
+        assert!(t.iter().all(|t| t.artists.len() == 1 && t.artists[0].name == "Rick Astley"));
+        assert_eq!(t[2].album.as_ref().unwrap().title, "Hold Me in Your Arms");
+    }
+
+    #[test]
+    fn a_real_album_page_gives_every_song_its_count_and_no_artist() {
+        let t = real_rows(include_str!("../tests/fixtures/browse_album.json"));
+        assert_eq!(t.len(), 12);
+        assert_eq!(t[0].plays, Some(14_000_000));
+        assert_eq!(t[4].plays, Some(1_200_000), "a decimal comma");
+        assert_eq!(t[6].plays, Some(690_000), "thousands");
+        assert!(t.iter().all(|t| t.artists.is_empty()), "a count is never an artist");
+        assert_eq!(t[11].track_no, Some(12));
     }
 
     #[test]
