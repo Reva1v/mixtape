@@ -53,3 +53,17 @@ One PC, both sides, through n0's service, 4 tries each. This shows that the prog
 - 115 packages more in `Cargo.lock` (all platforms, without `portmapper`; design.md expected 73-76 for one platform).
 - The probe is 9.1 MB for Windows and 11.8 MB for arm64, the whole program. What Mixtape itself grows by is not measured yet.
 - Release build of the probe from nothing: 247 s with 4 jobs on a busy machine, so only an upper bound.
+
+## Where we stopped (2026-12-25), how to go on
+
+Next is S09, with the owner: phone on a cable with USB debugging, Wi-Fi, Tailscale and VPN off.
+
+1. Programs: `target/release/room-probe.exe` and `target/aarch64-linux-android/probe/room-probe` in this worktree. If they were
+   cleaned: `cargo build --release -p room-probe`; for the phone `--profile probe --target aarch64-linux-android` with
+   `mixtape-android/scripts/android-env.ps1` loaded and the NDK's `aarch64-linux-android29-clang.cmd` as linker, `CC` and `AR`.
+2. PC: `room-probe host`, take the `mx-...` line. Stop it by PID afterwards: `timeout` in Git Bash does not end it.
+3. Phone: `adb push` to `/data/local/tmp`, `chmod +x`, there `./room-probe join <code> --pair home-phone --tries 7`; pull
+   `room-probe.jsonl`; delete both files from the phone. Not known yet: whether DNS works without a JVM context.
+4. Three times of day, at least 20 tries together, then `room-probe report <log>`; the same once with `--portmap`.
+
+Then S10: the owner has not named a friend yet (needed: country, provider, Windows or Android).
