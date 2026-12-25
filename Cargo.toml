@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "src-tauri", "tools/mixbench"]
+members = ["crates/*", "src-tauri", "tools/mixbench", "tools/room-probe"]
 
 [workspace.package]
 version = "0.14.2"
