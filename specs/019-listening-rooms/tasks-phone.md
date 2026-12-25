@@ -44,11 +44,11 @@ through the watchdog. Who must change a contract of the plan stops and reports.
 
 ## Q. QR code on the PC
 
-- [ ] Q01 `roomQr()` in `ipc/room.ts`, `held: false` in the store's empty view and in the mock, a sample SVG in `mockRoom.ts`; a mock switch that makes it fail
-- [ ] Q02 Panel, page «host»: button «Показать QR-код» / «Скрыть QR-код» under «Скопировать»; white card, 224 px, `role="img"` with a name; unfolds like the other parts,
+- [x] Q01 `roomQr()` in `ipc/room.ts`, `held: false` in the store's empty view and in the mock, a sample SVG in `mockRoom.ts`; a mock switch that makes it fail
+- [x] Q02 Panel, page «host»: button «Показать QR-код» / «Скрыть QR-код» under «Скопировать»; white card, 224 px, `role="img"` with a name; unfolds like the other parts,
   its size reserved so nothing jumps; Esc folds nothing but closes the panel as today. Tests: asked for once per invitation; a new room drops the old
   code; an answer after closing is ignored; failure → a line of text, the invitation stays; the button works from the keyboard; no code for a guest
-- [ ] Q03 Texts ru / uk / en, among them «Наведите камеру в Mixtape на телефоне: «Войти в комнату» → «Сканировать»». The shape test covers them
+- [x] Q03 Texts ru / uk / en, among them «Наведите камеру в Mixtape на телефоне: «Войти в комнату» → «Сканировать»». The shape test covers them
 
 ## Merge and release (orchestrator)
 

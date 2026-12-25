@@ -1,7 +1,7 @@
 // What the room panel shows before there is a room, and the reading of a pasted invitation.
 // A file of its own so that the dev mock can fill it and the order of answers can be tested.
 
-import { roomCheck, type RoomInvite } from "$lib/ipc/room";
+import { roomCheck, roomQr, type RoomInvite } from "$lib/ipc/room";
 import { t } from "$lib/i18n";
 
 /** Outside the component so that the mock can turn to a step and Esc can go back. */
@@ -46,3 +46,49 @@ export class InviteCheck {
     }
   }
 }
+
+/** The invitation's QR code: asked for when first shown, kept while the invitation lasts. */
+export class InviteQr {
+  /** The code is unfolded. */
+  shown = $state(false);
+  svg = $state<string | null>(null);
+  failed = $state(false);
+  #invite: string | undefined;
+  /** Bumped by every new invitation: an answer about an earlier one says nothing. */
+  #turn = 0;
+  #asking = false;
+
+  constructor(private ask: () => Promise<string | null> = roomQr) {}
+
+  /** The room's invitation now; a different one drops the old code and folds it. */
+  follow(invite: string | undefined) {
+    if (invite === this.#invite) return;
+    this.#invite = invite;
+    this.#turn++;
+    this.#asking = false;
+    this.shown = false;
+    this.svg = null;
+    this.failed = false;
+  }
+
+  async toggle() {
+    this.shown = !this.shown;
+    if (!this.shown || !this.#invite || this.svg || this.#asking) return;
+    const turn = this.#turn;
+    this.#asking = true;
+    this.failed = false;
+    let svg: string | null = null;
+    try {
+      svg = await this.ask();
+    } catch {
+      // Said below.
+    }
+    if (turn !== this.#turn) return;
+    this.#asking = false;
+    this.svg = svg;
+    this.failed = !svg;
+  }
+}
+
+/** Outside the component: opening the panel again does not ask again. */
+export const inviteQr = new InviteQr();

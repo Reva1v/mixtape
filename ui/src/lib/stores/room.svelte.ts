@@ -34,6 +34,7 @@ export const NO_ROOM: RoomView = {
   canControl: true,
   unsynced: false,
   unavailable: false,
+  held: false,
   addedBy: {},
 };
 
