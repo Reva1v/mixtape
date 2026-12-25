@@ -912,6 +912,24 @@ pub(crate) mod tests {
         }
     }
 
+    /// Without the index every row read walks all liked tracks (about 1 000 times slower on 20 000 rows).
+    #[test]
+    fn a_liked_twin_is_looked_up_by_its_title() {
+        let (_d, db) = db();
+        let sql = format!(
+            "EXPLAIN QUERY PLAN SELECT EXISTS (SELECT 1 FROM tracks o WHERE o.liked = 1 AND {TWIN_OF_T})
+             FROM tracks t WHERE t.id IN (?1)"
+        );
+        let plan: Vec<String> = db
+            .read(|c| {
+                let mut stmt = c.prepare(&sql)?;
+                let rows = stmt.query_map(["a"], |r| r.get(3))?;
+                Ok(rows.collect::<rusqlite::Result<_>>()?)
+            })
+            .unwrap();
+        assert!(plan.iter().any(|l| l.contains("SEARCH o USING INDEX tracks_liked_title")), "{plan:?}");
+    }
+
     #[test]
     fn tracks_by_ids_carry_the_fresh_mark_of_a_track_without_audio() {
         use mixtape_core::UnplayableKind::{Copyright, Region};

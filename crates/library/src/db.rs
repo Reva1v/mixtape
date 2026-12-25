@@ -24,6 +24,7 @@ const MIGRATIONS_SLICE: &[M<'static>] = &[
     // specs/014, which merged later as the 15th). Positions count, not names.
     M::up(include_str!("../migrations/015_track_unplayable.sql")),
     M::up(include_str!("../migrations/016_live_tracks.sql")),
+    M::up(include_str!("../migrations/017_liked_titles.sql")),
 ];
 
 /// For every migration, in the same order as [`MIGRATIONS_SLICE`]: the oldest schema version an
@@ -45,12 +46,12 @@ const MIGRATIONS_SLICE: &[M<'static>] = &[
 /// - 8: `media_files` rebuilt with wider CHECKs; older code cannot read the new containers.
 /// - 9: `play_events` rebuilt with NOT NULL `device` and `seq`; older inserts fail. 10: ADD only.
 /// - 11: tombstones and the audio version: sync carries removals, so an app that does not know
-///   them would bring removed tracks back. 12, 13, 14, 15: ADD only (14: a per-device table older
-///   builds never read; 15: the `live_tracks` hint table).
+///   them would bring removed tracks back. 12, 13, 14, 15, 16: ADD only (14: a per-device table older
+///   builds never read; 15: the `live_tracks` hint table; 16: an index).
 ///
 /// Only a build with the floor check (this one and later) can open a newer schema at all: the
 /// builds shipped before it refuse any version above their own, whatever the floor says.
-const SCHEMA_FLOORS: &[u32] = &[1, 1, 1, 4, 4, 4, 4, 8, 9, 9, 11, 11, 11, 11, 11];
+const SCHEMA_FLOORS: &[u32] = &[1, 1, 1, 4, 4, 4, 4, 8, 9, 9, 11, 11, 11, 11, 11, 11];
 
 /// The floor stored in a database that has every migration of this build.
 fn newest_floor() -> u32 {
@@ -295,6 +296,7 @@ mod tests {
         assert_eq!(SCHEMA_FLOORS[12], 11);
         assert_eq!(SCHEMA_FLOORS[13], 11);
         assert_eq!(SCHEMA_FLOORS[14], 11, "015 only adds the live marks");
+        assert_eq!(SCHEMA_FLOORS[15], 11, "016 only adds an index");
         assert_eq!(SCHEMA_FLOORS.last(), Some(&11));
         assert_eq!(newest_floor(), 11);
     }
@@ -600,7 +602,7 @@ mod tests {
         }
         assert_eq!(user_version(&path), 14);
         let conn = open_writer(&path).unwrap();
-        assert_eq!(user_version(&path), 15);
+        assert_eq!(user_version(&path), MIGRATIONS_SLICE.len() as u32);
         let title: String = conn.query_row("SELECT title FROM tracks WHERE id = 'keep'", [], |r| r.get(0)).unwrap();
         assert_eq!(title, "Kept");
         let n: i64 = conn.query_row("SELECT count(*) FROM live_tracks", [], |r| r.get(0)).unwrap();
