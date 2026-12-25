@@ -275,6 +275,14 @@ struct Inner {
     /// The tracks passed over since the last toast (spec 017); flushed as one
     /// [`PlayerEvent::Skipped`].
     skip_run: Option<SkipRun>,
+    /// Plays on without sound ([`Player::set_muted`]); never saved.
+    muted: bool,
+    /// The track whose play was counted when the sound was muted: its end counts no second one.
+    counted: Option<TrackId>,
+    /// The audible track has no listen open because of the mute.
+    unlisted: Option<TrackId>,
+    /// See [`Player::stops`].
+    stops: u64,
 }
 
 /// A run of tracks skipped because YouTube refuses them: how many, and the first one's title and
@@ -444,6 +452,10 @@ impl Player {
                 smart: false,
                 preview_generation: 0,
                 skip_run: None,
+                muted: false,
+                counted: None,
+                unlisted: None,
+                stops: 0,
             }),
             sleep_wake: Arc::new(SleepWake::default()),
             engine,
@@ -607,6 +619,7 @@ impl Player {
             inner.deferred = None;
             inner.next_request = None;
             inner.failed_next = None;
+            inner.unlisted = None;
             // A new track: let the provider hear about the window again (retries failures).
             inner.last_prefetch = None;
             // Before the stream is asked for: its answer has the last word.
@@ -1453,17 +1466,25 @@ impl Player {
 
     fn pause_now(&self) {
         let mut inner = self.lock();
-        match inner.state.track_id.clone().filter(|_| inner.state.live) {
+        inner.stops += 1;
+        // In a room (guided, or muted for a call) a track that is still opening must not start by
+        // itself once it is there: it is dropped and opened again by the next Play.
+        let opening = (inner.muted || inner.guide.is_some()) && inner.state.status == Status::Loading;
+        if opening {
+            inner.autoplay.clear_waiting();
+        }
+        match inner.state.track_id.clone().filter(|_| inner.state.live || opening) {
             // A broadcast is not held where it was: it stops, and Play joins the live edge.
             Some(id) => {
+                let at = inner.kept_position();
                 // A stream answer still on its way must not start it.
                 inner.load_seq += 1;
                 inner.next_request = None;
                 inner.pending_next = None;
                 self.engine.stop();
                 inner.set_status(Status::Paused);
-                inner.set_position(0);
-                inner.deferred = Some((id, 0));
+                inner.set_position(at);
+                inner.deferred = Some((id, at));
             }
             None => {
                 self.engine.pause();
@@ -1529,6 +1550,60 @@ impl Player {
         inner.asked_ms = Some(ms);
         inner.position_dirty = true;
         self.emit_state(&mut inner);
+    }
+
+    /// Plays on without sound, apart from the volume and the sleep fader, or with sound again.
+    /// Never saved. Muted time is not listening: the play in progress is closed on muting and
+    /// nothing is counted until the sound is back.
+    pub fn set_muted(&self, muted: bool) {
+        if self.lock().muted == muted {
+            return;
+        }
+        // The engine first when muting, so that the books are never ahead of the sound.
+        self.engine.set_muted(muted);
+        if muted {
+            let (active, id, pos) = {
+                let inner = self.lock();
+                (is_active(inner.state.status), inner.state.track_id.clone(), inner.live_position())
+            };
+            if active {
+                self.record_end(false);
+            }
+            let done = {
+                let mut inner = self.lock();
+                inner.muted = true;
+                inner.counted = id.clone().filter(|_| active && pos > 30_000);
+                inner.unlisted = id.filter(|t| inner.listens.is_open(t.as_str()));
+                inner.listens.finish()
+            };
+            self.log_listens(done);
+        } else {
+            let closed = {
+                let mut inner = self.lock();
+                inner.muted = false;
+                let unlisted = inner.unlisted.take();
+                match unlisted.filter(|t| inner.state.track_id.as_ref() == Some(t) && inner.preview.is_none()) {
+                    Some(id) => {
+                        // What passed unheard makes this play a partial one.
+                        inner.seeked_forward = true;
+                        let at = inner.live_position();
+                        inner.listens.start(id, at, now_ms() as i64)
+                    }
+                    None => Vec::new(),
+                }
+            };
+            self.log_listens(closed);
+        }
+    }
+
+    pub fn is_muted(&self) -> bool {
+        self.lock().muted
+    }
+
+    /// Goes up each time the music is told to stop by the user or the sleep timer (which may
+    /// find it stopped already): whoever holds the player for a while asks whether it was.
+    pub fn stops(&self) -> u64 {
+        self.lock().stops
     }
 
     pub fn set_volume(&self, v: f32) {
@@ -1881,7 +1956,12 @@ impl Player {
                     inner.set_status(Status::Playing);
                     self.emit_state(&mut inner);
                     let at = inner.state.position_ms;
-                    let closed = inner.listens.start(id.clone(), at, now_ms() as i64);
+                    let closed = if inner.muted {
+                        inner.unlisted = Some(id.clone());
+                        Vec::new()
+                    } else {
+                        inner.listens.start(id.clone(), at, now_ms() as i64)
+                    };
                     (gapless, closed)
                 };
                 self.log_listens(closed);
@@ -1965,12 +2045,19 @@ impl Player {
                     let stop = inner.sleep.on_track_end(completed, current && unqueued) == EndDecision::StopOnNext;
                     if stop {
                         inner.state.sleep = None;
+                        inner.stops += 1;
                     }
                     // The successor was still resolving when this track ran out.
                     let stalled = !stop && completed && current && inner.pending_next.is_none() && ahead;
                     (full, last, stalled, stop && ahead, listened, stop)
                 };
                 self.count_play(&id, full);
+                {
+                    let mut inner = self.lock();
+                    if inner.counted.as_ref() == Some(&id) {
+                        inner.counted = None;
+                    }
+                }
                 self.log_listens(listened.into_iter().collect());
                 if stop_on_next {
                     self.stop_on_next();
@@ -2075,7 +2162,8 @@ impl Player {
     fn count_play(&self, id: &TrackId, full: bool) {
         {
             let inner = self.lock();
-            if inner.preview.is_some() || inner.live_ids.contains(id) {
+            if inner.preview.is_some() || inner.live_ids.contains(id) || inner.muted || inner.counted.as_ref() == Some(id)
+            {
                 return;
             }
         }
@@ -2258,6 +2346,7 @@ impl Player {
             SleepAction::Pause | SleepAction::PauseNow => self.pause_now(),
             SleepAction::Clear => {
                 let mut inner = self.lock();
+                inner.stops += 1;
                 self.emit_state(&mut inner);
             }
         }
@@ -3736,4 +3825,5 @@ mod tests {
     include!("player_unplayable_tests.rs");
     include!("player_live_tests.rs");
     include!("player_guide_tests.rs");
+    include!("player_mute_tests.rs");
 }

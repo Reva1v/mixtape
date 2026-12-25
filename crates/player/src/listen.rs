@@ -78,6 +78,11 @@ impl Listens {
             .find(|o| o.listen.track_id.as_str() == id)
     }
 
+    /// Whether a play of `id` is in progress.
+    pub fn is_open(&self, id: &str) -> bool {
+        self.open.iter().any(|o| o.listen.track_id.as_str() == id)
+    }
+
     /// A position report: counts what played since the previous one.
     pub fn position(&mut self, id: &str, ms: u64) {
         if let Some(o) = self.newest(id) {

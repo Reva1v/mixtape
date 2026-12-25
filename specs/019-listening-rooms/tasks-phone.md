@@ -28,7 +28,7 @@ through the watchdog. Who must change a contract of the plan stops and reports.
 - [x] C04 `crates/room/src/guest.rs`: `Press::Aside`, `Press::Back`. Tests: Aside with full rights sends no `Ask`; while loading, away, with an unavailable track, twice in a row;
   Back while the room plays → jumps to the common place; while the room is paused → stays paused and sends no `Ask`; Back without Aside →
   nothing; Toggle after Aside behaves as today; a track change during Aside → Back loads the new track
-- [ ] C05 `crates/audio` + `crates/player`: mute (plan D2). Tests with the fake output: silence after the ramp while the position goes on; gapless change, a seek and a reopened output
+- [x] C05 `crates/audio` + `crates/player`: mute (plan D2). Tests with the fake output: silence after the ramp while the position goes on; gapless change, a seek and a reopened output
   stay muted; volume and sleep fader untouched, also a fade that runs meanwhile; not in the snapshot; no play and no listen while muted, counting goes on after
 - [ ] C06 `room-app`: `system_pause`, `system_resume`, `unhold`, `held` in the view. Tests (two players, real link): held host → the guest's plan plays on and the
   next track comes; host alone → `false`; before admission → `false`; a paused room → `false` and Back does not start it; the last guest leaves, the room
