@@ -4,6 +4,7 @@ import { t } from "$lib/i18n";
 import { view } from "$lib/eq/fixtures";
 import { eq } from "$lib/stores/eq.svelte";
 import { player } from "$lib/stores/player.svelte";
+import { prefs } from "$lib/stores/prefs.svelte";
 import type { Track } from "$lib/ipc/bindings/Track";
 
 // Settings asks the app a few things as it opens; there is no app here.
@@ -30,6 +31,9 @@ const turn = (on: boolean) => (eq.view = view({ on }));
 // The full-screen player draws its controls only with a track.
 player.track = { id: "aaaaaaaaaaa", title: "Song", artists: [], durationMs: 1000, state: "remote", liked: false, myPlays: 0 } as Track;
 afterEach(() => (eq.view = null));
+// Its button there is a choice, off by default.
+prefs.value.fullscreenEq = true;
+prefs.value.bar = { eq: true };
 
 describe("the equalizer's buttons", () => {
   it("are in the bar and the full-screen player, bright while it is on", () => {

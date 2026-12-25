@@ -11,6 +11,9 @@ export type Route =
   | { name: "album"; id: string }
   | { name: "artist"; id: string }
   | { name: "playlist"; id: string }
+  /** «About the track» of one song (specs/016). The route carries the page's header, which the
+   * menu and the rows already know, so it is there on the first frame, also offline. */
+  | { name: "about"; id: string; title: string; artist: string; coverKey?: string }
   | { name: "stats" }
   | { name: "downloads" }
   | { name: "discover" }

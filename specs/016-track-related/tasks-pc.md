@@ -40,34 +40,34 @@ Checks: `cargo test` and `cargo clippy --all-targets -- -D warnings` with `-p mi
 Files, nobody else's: everything under `ui/src` except `ui/src/lib/ipc/bindings/`. Checks: `pnpm -C ui check`,
 `pnpm -C ui test`. Works against the mock only, no Rust build.
 
-- [ ] U01 `lib/i18n/{en,uk,ru}/related.ts` and the three `index.ts`; `lib/i18n/related.test.ts`. Tests: same shape in three
+- [X] U01 `lib/i18n/{en,uk,ru}/related.ts` and the three `index.ts`; `lib/i18n/related.test.ts`. Tests: same shape in three
   languages, none empty; ru/uk forms for 1, 2, 5, 11, 21 and a short number (1000+)
-- [ ] U02 `lib/ui/related.ts`, `related.test.ts`: the pure functions. Tests: the phone's `related.test.mjs` cases; empty
+- [X] U02 `lib/ui/related.ts`, `related.test.ts`: the pure functions. Tests: the phone's `related.test.mjs` cases; empty
   sections left out; «more from» without albums and a blank «about» dropped; unparsed numbers fall back to YouTube's line;
   an unknown badge keeps its text; non-YouTube ids → `local`; `network` → `offline`, other kinds → `error`
-- [ ] U03 `lib/stores/related.svelte.ts`, `related.test.ts`: `RelatedView`. Tests: a late answer of the previous track is
+- [X] U03 `lib/stores/related.svelte.ts`, `related.test.ts`: `RelatedView`. Tests: a late answer of the previous track is
   dropped, also when it is an error; the same id and language does not ask twice; a new language does; `retry` after an
   error; the network's return reloads only from `offline`; a non-YouTube id never calls the core
-- [ ] U04 `lib/stores/layout.svelte.ts`, `hotkeys.ts` if needed, `layout.test.ts`: `side`, `toggleSide(kind)`, `toggleLyrics()` =
+- [X] U04 `lib/stores/layout.svelte.ts`, `hotkeys.ts` if needed, `layout.test.ts`: `side`, `toggleSide(kind)`, `toggleLyrics()` =
   `toggleSide("lyrics")`; `lyrics` is removed. Tests: opens the player with that side when closed; the other kind switches,
   the same kind closes; opening the player resets it; «T» from «О треке» goes to the lyrics
-- [ ] U05 `lib/ui/relatedActions.ts`, `relatedActions.test.ts`. Tests: `link_track` before any player call; its failure →
+- [X] U05 `lib/ui/relatedActions.ts`, `relatedActions.test.ts`. Tests: `link_track` before any player call; its failure →
   a toast and no player call; two quick clicks → only the last plays; the playing row toggles; a room guest → `play`, not a
   mix; «Включить микс» is the first menu item; the menu has «О треке» and share
-- [ ] U06 `lib/ui/RelatedRows.svelte`, `lib/ui/AboutTrack.svelte`, `AboutTrack.test.ts`: sections, all states, motion by the
+- [X] U06 `lib/ui/RelatedRows.svelte`, `lib/ui/AboutTrack.svelte`, `AboutTrack.test.ts`: sections, all states, motion by the
   plan's table. Tests (server render): order of the seven sections; only the present ones; each state's text; «Повторить»
   only for offline and error; no album → the details' cover is not a button; links are buttons, plain runs are not; the
   queue button has a label
-- [ ] U07 `screens/FullscreenPlayer.svelte`, its test, `lib/ui/LyricsPanel.svelte`: title button, the switch (`role="tablist"`,
+- [X] U07 `screens/FullscreenPlayer.svelte`, its test, `lib/ui/LyricsPanel.svelte`: title button, the switch (`role="tablist"`,
   arrow keys), stacked contents, LRCLIB bar lower. Tests: the title is a button with the label; one tab selected per
   `side`; no panel without `side`; the panel's motion and place are one element for both contents; existing tests pass
-- [ ] U08 `lib/stores/router.svelte.ts`, `App.svelte`, `screens/About.svelte`, `lib/ui/trackMenu.ts`, `trackMenu.test.ts`,
+- [X] U08 `lib/stores/router.svelte.ts`, `App.svelte`, `screens/About.svelte`, `lib/ui/trackMenu.ts`, `trackMenu.test.ts`,
   `screens/About.test.ts`: route, page, menu item. Tests: the item follows «Перейти к исполнителю», mix stays first; disabled
   for `local…` and `sc…`; offered for a broadcast and an unplayable track; choosing it closes the full-screen player and
   goes to the route; the header renders without a request, also without a cover or artist
-- [ ] U09 `lib/ipc/mockRelated.ts`, `mock.ts`, `mockRelated.test.ts`: both commands, scenes and `about=` states; `link_track` answers
+- [X] U09 `lib/ipc/mockRelated.ts`, `mock.ts`, `mockRelated.test.ts`: both commands, scenes and `about=` states; `link_track` answers
   with the asked row's title. Tests: every state gives the shape or error it names; `offline` succeeds the second time
-- [ ] U10 Look at every scene in a headless browser: 1280×800, 940×600 and 900×600 with the island look; en, uk, ru; reduced
+- [X] U10 Look at every scene in a headless browser: 1280×800, 940×600 and 900×600 with the island look; en, uk, ru; reduced
   motion. Compare the switch's and the column's boxes before and after switching (SC-P03); fix what jumps, overlaps or
   is cut. Report the screenshots' paths
 
