@@ -5,9 +5,9 @@ use super::*;
 use mixtape_player::QueueContext;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-struct Fake {
-    state: RoomState,
-    side: Side,
+pub(super) struct Fake {
+    pub(super) state: RoomState,
+    pub(super) side: Side,
     runtime: Handle,
     off: AtomicBool,
     views: Mutex<Vec<RoomView>>,
@@ -48,6 +48,10 @@ impl Shell for Fake {
 }
 
 impl Fake {
+    pub(super) fn status(&self) -> mixtape_player::Status {
+        self.side.player.state().status
+    }
+
     fn views(&self) -> Vec<RoomView> {
         self.views.lock().unwrap().clone()
     }
@@ -55,7 +59,7 @@ impl Fake {
 
 /// Opens the host's room on a port a guest of the same test is told. A free port is picked and
 /// given up again, so another test's endpoint can take it first: then another one.
-async fn open_findable(host: &Arc<Fake>, guest: &Arc<Fake>) -> RoomView {
+pub(super) async fn open_findable(host: &Arc<Fake>, guest: &Arc<Fake>) -> RoomView {
     for _ in 0..10 {
         let at = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
         host.network.lock().unwrap().link.local = Some(at);
@@ -91,21 +95,21 @@ fn fake(tracks: std::ops::Range<usize>) -> Arc<Fake> {
     })
 }
 
-fn alone() -> Arc<Fake> {
+pub(super) fn alone() -> Arc<Fake> {
     fake(0..3)
 }
 
-fn two() -> (Arc<Fake>, Arc<Fake>) {
+pub(super) fn two() -> (Arc<Fake>, Arc<Fake>) {
     (fake(0..5), fake(100..103))
 }
 
-async fn quit(s: &Arc<Fake>) {
+pub(super) async fn quit(s: &Arc<Fake>) {
     let s = s.clone();
     tokio::task::spawn_blocking(move || leave(&*s)).await.unwrap();
 }
 
 /// The host opens, the guest joins with the invitation and waits.
-async fn knocking() -> (Arc<Fake>, Arc<Fake>) {
+pub(super) async fn knocking() -> (Arc<Fake>, Arc<Fake>) {
     let (host, guest) = two();
     let view = open_findable(&host, &guest).await;
     assert_eq!(view.phase, RoomPhase::Hosting);

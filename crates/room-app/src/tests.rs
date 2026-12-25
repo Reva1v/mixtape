@@ -76,20 +76,22 @@ pub(crate) fn id(n: usize) -> TrackId {
     TrackId::new(format!("track{n:06}"))
 }
 
+pub(crate) fn meta(n: usize) -> TrackMeta {
+    TrackMeta {
+        id: id(n),
+        title: format!("Song {n}"),
+        artists: vec![],
+        album: None,
+        track_no: None,
+        duration_ms: 200_000,
+        cover_key: None,
+    }
+}
+
 pub(crate) fn side(tracks: std::ops::Range<usize>) -> (Side, std::sync::mpsc::Receiver<Ev>, Deck) {
     let dir = tempfile::tempdir().unwrap();
     let db = Db::open(&dir.path().join("t.db")).unwrap();
-    let rows: Vec<TrackMeta> = tracks
-        .map(|n| TrackMeta {
-            id: id(n),
-            title: format!("Song {n}"),
-            artists: vec![],
-            album: None,
-            track_no: None,
-            duration_ms: 200_000,
-            cover_key: None,
-        })
-        .collect();
+    let rows: Vec<TrackMeta> = tracks.map(meta).collect();
     db.write(move |t| rows.iter().try_for_each(|r| repo::upsert_track(t, r))).unwrap();
     let (inbox, rx) = Inbox::channel();
     let to_room = inbox.clone();

@@ -4,6 +4,8 @@
 
 mod actor;
 mod deck;
+#[cfg(test)]
+mod hold_tests;
 mod net;
 #[cfg(test)]
 mod shell_tests;
@@ -23,6 +25,7 @@ use mixtape_room_link as link;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::runtime::Handle;
@@ -173,6 +176,9 @@ struct Slot {
     view: RoomView,
     /// The invitation's link alone (host).
     link: Option<String>,
+    /// The room took a pause of the system: the resume that follows is the room's too, also
+    /// when the hold ended meanwhile, so that the shell starts nothing by itself.
+    took: bool,
 }
 
 /// In the shell's state.
@@ -279,19 +285,35 @@ impl RoomState {
 
     /// The system takes the sound (a call, another app). `true`: the room took it; `false`: the
     /// shell pauses as always.
+    ///
+    /// This and the two below wait for the room's thread (a moment): not to be called from
+    /// [`Shell::show`] or [`Shell::toast`].
     pub fn system_pause(&self) -> bool {
-        false
+        let took = self.ask(Ev::SystemPause);
+        self.lock().took = took;
+        took
     }
 
     /// The system gives the sound back. `true`: the room took it; `false`: the shell resumes as
     /// always.
     pub fn system_resume(&self) -> bool {
-        false
+        let took = std::mem::take(&mut self.lock().took);
+        if took {
+            self.ask(Ev::SystemResume);
+        }
+        took
     }
 
-    /// The user pressed play while held.
+    /// The user pressed play while held: `true` when the room brought him back, `false` when
+    /// he was not held and the shell plays as always.
     pub fn unhold(&self) -> bool {
-        false
+        self.ask(Ev::Unhold)
+    }
+
+    fn ask(&self, ev: impl FnOnce(SyncSender<bool>) -> Ev) -> bool {
+        let Some(inbox) = self.lock().inbox.clone() else { return false };
+        let (tx, rx) = sync_channel(1);
+        inbox.send(ev(tx)) && rx.recv_timeout(Duration::from_secs(1)).unwrap_or(false)
     }
 
     pub fn is_held(&self) -> bool {

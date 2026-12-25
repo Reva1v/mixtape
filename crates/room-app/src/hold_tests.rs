@@ -1,0 +1,254 @@
+//! A pause the system makes (plan-phone D2), over two shells and a real link. The first tracks
+//! have a file, so the host's player says «playing» without a sound device.
+
+use super::shell_tests::{Fake, alone, open_findable, quit, two};
+use super::tests::{id, until};
+use super::*;
+use mixtape_library::repo::{self, FileLocation, MediaFile};
+use mixtape_player::{QueueContext, Status};
+
+/// Gives the side the audio of the tracks 0..5, so that they play without a stream.
+fn with_files(s: &Arc<Fake>) {
+    let dir = s.side._dir.path().join("music");
+    std::fs::create_dir_all(&dir).unwrap();
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../audio/tests/fixtures/sine_opus.webm");
+    std::fs::copy(fixture, dir.join("a.webm")).unwrap();
+    s.side
+        .db
+        .write(|t| {
+            (0..5).try_for_each(|n| {
+                // The guest does not know the host's tracks yet: a file needs its track.
+                repo::upsert_track(t, &super::tests::meta(n))?;
+                let file = MediaFile {
+                    track_id: id(n),
+                    path: "music/a.webm".into(),
+                    container: "webm".into(),
+                    itag: None,
+                    size_bytes: 1,
+                    sample_rate: None,
+                    location: FileLocation::Library,
+                };
+                repo::put_media_file(t, &file)
+            })
+        })
+        .unwrap();
+}
+
+/// The host opens with tracks that play, the guest joins and waits.
+async fn knocking() -> (Arc<Fake>, Arc<Fake>) {
+    let (host, guest) = two();
+    with_files(&host);
+    with_files(&guest);
+    host.side.player.play_tracks((0..5).map(id).collect(), 0, QueueContext::Library);
+    let view = open_findable(&host, &guest).await;
+    join(guest.clone(), view.invite.unwrap(), "Anna".into()).await.unwrap();
+    until("a request", || !status(&*host).requests.is_empty()).await;
+    (host, guest)
+}
+
+/// A host and a guest who listens, both playing.
+async fn listening() -> (Arc<Fake>, Arc<Fake>) {
+    let (host, guest) = knocking().await;
+    host.state.admit(status(&*host).requests[0].id, true);
+    until("following", || status(&*guest).phase == RoomPhase::Following).await;
+    until("the host plays", || host.status() == Status::Playing).await;
+    until("the guest plays", || guest.status() == Status::Playing).await;
+    (host, guest)
+}
+
+/// The room's calls block: not on the runtime's thread.
+async fn call(s: &Arc<Fake>, f: fn(&RoomState) -> bool) -> bool {
+    let s = s.clone();
+    tokio::task::spawn_blocking(move || f(&s.state)).await.unwrap()
+}
+
+/// Long enough for a plan to go out and be followed.
+async fn a_while() {
+    tokio::time::sleep(Duration::from_millis(600)).await;
+}
+
+fn muted(s: &Arc<Fake>) -> bool {
+    s.side.player.is_muted()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_host_plays_on_muted_and_the_guest_follows() {
+    let (host, guest) = listening().await;
+    assert!(call(&host, RoomState::system_pause).await);
+    assert!(host.state.is_held() && status(&*host).held && muted(&host));
+    assert!(call(&host, RoomState::system_pause).await, "asked twice, held once");
+    assert!(!status(&*guest).held && !muted(&guest));
+    a_while().await;
+    assert_eq!((host.status(), guest.status()), (Status::Playing, Status::Playing), "the plan plays on");
+    let before = host.side.player.spot().current;
+    host.side.player.next();
+    until("the next track comes", || {
+        let now = host.side.player.spot().current;
+        now != before && guest.side.player.spot().current == now
+    })
+    .await;
+    // Without a device no «started» comes for a track that follows while playing: this stands
+    // in for it.
+    host.side.player.play();
+    until("both play it", || host.status() == Status::Playing && guest.status() == Status::Playing).await;
+    assert!(host.state.is_held() && muted(&host));
+    assert!(call(&host, RoomState::system_resume).await);
+    assert!(!host.state.is_held() && !muted(&host));
+    assert_eq!(host.status(), Status::Playing);
+    assert!(!call(&host, RoomState::system_resume).await, "nothing left to resume");
+    quit(&guest).await;
+    quit(&host).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn play_pressed_while_held_brings_the_member_back() {
+    let (host, guest) = listening().await;
+    assert!(!call(&host, RoomState::unhold).await, "nobody is held");
+    assert!(call(&host, RoomState::system_pause).await);
+    assert!(call(&host, RoomState::unhold).await);
+    assert!(!muted(&host) && !host.state.is_held());
+    assert_eq!(host.status(), Status::Playing);
+    assert!(call(&host, RoomState::system_resume).await, "the room took the pause, so it takes this too");
+
+    assert!(call(&guest, RoomState::system_pause).await);
+    assert!(call(&guest, RoomState::unhold).await);
+    assert!(!guest.state.is_held());
+    until("the guest plays", || guest.status() == Status::Playing).await;
+    assert_eq!(host.status(), Status::Playing, "nobody was asked for anything");
+    quit(&guest).await;
+    quit(&host).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_guest_stops_alone() {
+    let (host, guest) = listening().await;
+    assert!(call(&guest, RoomState::system_pause).await);
+    assert!(guest.state.is_held() && status(&*guest).held);
+    assert_eq!(guest.status(), Status::Paused);
+    a_while().await;
+    assert_eq!((host.status(), guest.status()), (Status::Playing, Status::Paused));
+    assert!(status(&*guest).can_control, "his rights changed nothing");
+    assert!(call(&guest, RoomState::system_resume).await);
+    until("the guest plays", || guest.status() == Status::Playing).await;
+    assert!(!guest.state.is_held());
+    quit(&guest).await;
+    quit(&host).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guests_pause_that_is_kept_outlasts_the_resume() {
+    let (host, guest) = listening().await;
+    assert!(call(&guest, RoomState::system_pause).await);
+    // What the sleep timer does: the player is told to stop, past the gate.
+    guest.side.player.guided_pause();
+    a_while().await;
+    assert!(!guest.state.is_held());
+    assert!(call(&guest, RoomState::system_resume).await, "the shell resumes nothing by itself");
+    a_while().await;
+    assert_eq!(guest.status(), Status::Paused);
+    quit(&guest).await;
+    quit(&host).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_somebody_to_play_for_the_shell_pauses_as_always() {
+    let none = alone();
+    assert!(!call(&none, RoomState::system_pause).await, "no room");
+    assert!(!call(&none, RoomState::system_resume).await);
+    assert!(!call(&none, RoomState::unhold).await);
+
+    let (host, guest) = knocking().await;
+    until("the host plays", || host.status() == Status::Playing).await;
+    assert!(!call(&host, RoomState::system_pause).await, "the host is alone");
+    assert!(!call(&guest, RoomState::system_pause).await, "not let in");
+    assert!(!muted(&host) && !guest.side.player.is_guided());
+
+    host.state.admit(status(&*host).requests[0].id, true);
+    until("following", || status(&*guest).phase == RoomPhase::Following).await;
+    until("the guest plays", || guest.status() == Status::Playing).await;
+    host.side.player.pause();
+    until("the room pauses", || guest.status() == Status::Paused).await;
+    a_while().await;
+    assert!(!call(&host, RoomState::system_pause).await, "a paused room");
+    assert!(!call(&guest, RoomState::system_pause).await, "a paused room");
+    assert!(!call(&guest, RoomState::system_resume).await);
+    a_while().await;
+    assert_eq!((host.status(), guest.status()), (Status::Paused, Status::Paused));
+    quit(&guest).await;
+    quit(&host).await;
+}
+
+/// The hold is over with the player paused: the order (pause, then unmute) is the engine's.
+fn stopped_silently(host: &Arc<Fake>) {
+    assert_eq!(host.status(), Status::Paused);
+    assert!(!muted(host) && !host.state.is_held());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_last_guest_leaving_pauses_a_held_host() {
+    let (host, guest) = listening().await;
+    assert!(call(&host, RoomState::system_pause).await);
+    quit(&guest).await;
+    until("released", || !host.state.is_held()).await;
+    stopped_silently(&host);
+    assert!(call(&host, RoomState::system_resume).await, "so the shell does not start it");
+    stopped_silently(&host);
+    quit(&host).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_end_of_the_room_pauses_a_held_host() {
+    let (host, guest) = listening().await;
+    assert!(call(&host, RoomState::system_pause).await);
+    quit(&host).await;
+    stopped_silently(&host);
+    assert!(call(&host, RoomState::system_resume).await);
+    stopped_silently(&host);
+    quit(&guest).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pause_by_a_guest_or_by_the_host_ends_the_hold() {
+    let (host, guest) = listening().await;
+    assert!(call(&host, RoomState::system_pause).await);
+    assert!(guest.state.press(|| Press::Pause));
+    until("the room pauses", || host.status() == Status::Paused).await;
+    until("released", || !host.state.is_held()).await;
+    stopped_silently(&host);
+
+    assert!(guest.state.press(|| Press::Play));
+    until("playing again", || host.status() == Status::Playing && guest.status() == Status::Playing).await;
+    assert!(call(&host, RoomState::system_pause).await);
+    // His own, or the sleep timer's.
+    host.side.player.pause();
+    until("released", || !host.state.is_held()).await;
+    stopped_silently(&host);
+    until("for everybody", || guest.status() == Status::Paused).await;
+    quit(&guest).await;
+    quit(&host).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_network_change_leaves_the_room_as_it_is() {
+    let (host, guest) = listening().await;
+    for _ in 0..10 {
+        host.state.network_changed();
+        guest.state.network_changed();
+    }
+    a_while().await;
+    assert_eq!(status(&*guest).phase, RoomPhase::Following);
+    assert!(status(&*host).requests.is_empty());
+    let before = host.side.player.spot().current;
+    host.side.player.next();
+    until("still followed", || {
+        let now = host.side.player.spot().current;
+        now != before && guest.side.player.spot().current == now
+    })
+    .await;
+    quit(&guest).await;
+    quit(&host).await;
+    // After the end nothing happens.
+    host.state.network_changed();
+    guest.state.network_changed();
+    assert!(!host.state.is_open() && !guest.state.is_open());
+}
