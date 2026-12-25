@@ -61,7 +61,7 @@ Files, nobody else's: everything under `ui/src` except `ui/src/lib/ipc/bindings/
 - [X] U07 `screens/FullscreenPlayer.svelte`, its test, `lib/ui/LyricsPanel.svelte`: title button, the switch (`role="tablist"`,
   arrow keys), stacked contents, LRCLIB bar lower. Tests: the title is a button with the label; one tab selected per
   `side`; no panel without `side`; the panel's motion and place are one element for both contents; existing tests pass
-- [ ] U08 `lib/stores/router.svelte.ts`, `App.svelte`, `screens/About.svelte`, `lib/ui/trackMenu.ts`, `trackMenu.test.ts`,
+- [X] U08 `lib/stores/router.svelte.ts`, `App.svelte`, `screens/About.svelte`, `lib/ui/trackMenu.ts`, `trackMenu.test.ts`,
   `screens/About.test.ts`: route, page, menu item. Tests: the item follows «Перейти к исполнителю», mix stays first; disabled
   for `local…` and `sc…`; offered for a broadcast and an unplayable track; choosing it closes the full-screen player and
   goes to the route; the header renders without a request, also without a cover or artist

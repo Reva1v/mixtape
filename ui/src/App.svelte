@@ -46,6 +46,7 @@
   import Downloads from "./screens/Downloads.svelte";
   import Stats from "./screens/Stats.svelte";
   import Discover from "./screens/Discover.svelte";
+  import About from "./screens/About.svelte";
   import FullscreenPlayer from "./screens/FullscreenPlayer.svelte";
   import IconSoon from "~icons/solar/widget-bold";
   import IconBack from "~icons/solar/alt-arrow-left-linear";
@@ -252,6 +253,8 @@
             {#key route.id}<Artist id={route.id} />{/key}
           {:else if route.name === "playlist"}
             {#key route.id}<Playlist id={route.id} />{/key}
+          {:else if route.name === "about"}
+            {#key route.id}<About id={route.id} title={route.title} artist={route.artist} coverKey={route.coverKey} />{/key}
           {:else if route.name === "search"}
             <Search query={route.query} />
           {:else if route.name === "stats"}
