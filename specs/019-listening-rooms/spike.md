@@ -66,4 +66,14 @@ Next is S09, with the owner: phone on a cable with USB debugging, Wi-Fi, Tailsca
    `room-probe.jsonl`; delete both files from the phone. Not known yet: whether DNS works without a JVM context.
 4. Three times of day, at least 20 tries together, then `room-probe report <log>`; the same once with `--portmap`.
 
-Then S10: the owner has not named a friend yet (needed: country, provider, Windows or Android).
+Update, same day: the owner cannot connect the phone for now, so S10 goes first (it is also two real networks).
+The friend: Ukraine, Windows, provider "Maximum" by the owner's words, not checked. The owner believes P2P between the
+two homes already works; the probe measures it, relay rounds included.
+
+The friend's program is a separate build: static CRT (the normal one needs `VCRUNTIME140.dll`) and no paths of this
+machine inside (the normal one names the Windows account):
+`RUSTFLAGS='-Ctarget-feature=+crt-static --remap-path-prefix=<user folder>=home --remap-path-prefix=D:\Projects=src'
+cargo build --release -p room-probe --target x86_64-pc-windows-msvc --target-dir target/friend-build`.
+Tailscale and VPN off on both sides, or the path measured is theirs.
+Ready: `target/friend/room-probe.zip` (program and a Russian note), checked on one PC. The owner opens the same program with
+`1`, the friend with `2`; 7 tries take about 3 minutes; three times of day.
