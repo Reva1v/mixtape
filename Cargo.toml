@@ -20,6 +20,7 @@ mixtape-player = { path = "crates/player" }
 mixtape-sync = { path = "crates/sync" }
 mixtape-win = { path = "crates/win" }
 mixtape-headphones = { path = "crates/headphones" }
+mixtape-room = { path = "crates/room" }
 
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -58,3 +59,9 @@ incremental = true
 
 [profile.dev.package."*"]
 opt-level = 2
+
+# Spike 019: a command line program has no JVM, and iroh's DNS setup on Android then relies on
+# catching a panic, so the probe cannot be built with `panic = "abort"`.
+[profile.probe]
+inherits = "release"
+panic = "unwind"

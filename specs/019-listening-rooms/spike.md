@@ -21,10 +21,10 @@ passes is taken over by the plan of stage 2. Measures, pass and stop limits: [de
 ## Tasks
 
 - [X] S01 Constitution amendment (V on the PC, VII on the phone)
-- [ ] S02 `crates/room`: invitation code, messages with limits, tests and property tests
-- [ ] S03 `crates/room`: clock filter, plan, correction rules on virtual time, tests
-- [ ] S04 `crates/room-link`: host, guest, framing, path state; tests with two endpoints on one machine, no relay
-- [ ] S05 `tools/room-probe`: series of tries, pings, JSON log, report with A and B
+- [X] S02 `crates/room`: invitation code, messages with limits, tests and property tests
+- [X] S03 `crates/room`: clock filter, plan, correction rules on virtual time, tests
+- [X] S04 `crates/room-link`: host, guest, framing, path state; tests with two endpoints on one machine, no relay
+- [X] S05 `tools/room-probe`: series of tries, pings, JSON log, report with A and B
 - [ ] S06 Live on one PC through n0's relay: direct, relay only (`clear_ip_transports`), another relay address in the code
 - [ ] S07 Cost, first half of G: crates added, program size, clean build time, licences
 - [ ] S08 The probe for Android (`aarch64-linux-android`), release with `panic = "abort"`
