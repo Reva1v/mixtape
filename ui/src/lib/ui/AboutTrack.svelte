@@ -52,8 +52,14 @@
   });
 
   const card = $derived(panel ? "w-36" : "w-44");
-  /** The side padding of headings, of row rails (a row adds 8 px of its own) and of card rails. */
-  const pad = $derived(panel ? { head: "px-2", rows: "", cards: "px-2 scroll-px-2" } : { head: "px-8", rows: "px-6 scroll-px-6", cards: "px-8 scroll-px-8" });
+  /** The side padding of headings, of row rails (a row adds 8 px of its own) and of card rails.
+   * In the panel a rail ends in mid-air, so it fades out there, with room to scroll the last
+   * item clear of the fade. */
+  const pad = $derived(
+    panel
+      ? { head: "px-2", rows: "edge-fade pr-7", cards: "edge-fade pl-2 pr-7 scroll-pl-2" }
+      : { head: "px-8", rows: "px-6 scroll-px-6", cards: "px-8 scroll-px-8" },
+  );
   const heading = $derived(panel ? "mb-3 text-[17px]" : "mb-4 text-[20px]");
 
   function open(route: Route) {
@@ -229,7 +235,10 @@
   /* Content starts under the switch and fades beneath it. A mask, no backdrop blur: the panel
      fades in, and WebView2 blinks blurred layers whose opacity animates. */
   .scroller {
-    mask-image: linear-gradient(180deg, transparent 0, transparent 34px, #000 62px, #000 calc(100% - 32px), transparent 100%);
+    mask-image: linear-gradient(180deg, transparent 0, transparent 44px, #000 64px, #000 calc(100% - 32px), transparent 100%);
+  }
+  .scroller :global(.edge-fade) {
+    mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent 100%);
   }
   .skeleton {
     opacity: 0;

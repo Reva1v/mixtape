@@ -304,7 +304,8 @@
     position: relative;
     scrollbar-width: none;
     padding-block: 40vh 50vh;
-    mask-image: linear-gradient(180deg, transparent 0, transparent 7%, #000 22%, #000 78%, transparent 100%);
+    /* Lines are gone before they reach the switch and the bar at the top. */
+    mask-image: linear-gradient(180deg, transparent 0, transparent 72px, #000 max(144px, 22%), #000 78%, transparent 100%);
   }
   .scroller.plain {
     padding-block: 104px 30vh;
