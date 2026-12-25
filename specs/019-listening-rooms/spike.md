@@ -25,9 +25,11 @@ passes is taken over by the plan of stage 2. Measures, pass and stop limits: [de
 - [X] S03 `crates/room`: clock filter, plan, correction rules on virtual time, tests
 - [X] S04 `crates/room-link`: host, guest, framing, path state; tests with two endpoints on one machine, no relay
 - [X] S05 `tools/room-probe`: series of tries, pings, JSON log, report with A and B
-- [ ] S06 Live on one PC through n0's relay: direct, relay only (`clear_ip_transports`), another relay address in the code
+- [X] S06 Live on one PC through n0's relay: direct, relay only (`clear_ip_transports`)
+- [ ] S06a Another relay address in the code (needs a relay that is not n0's)
 - [ ] S07 Cost, first half of G: crates added, program size, clean build time, licences
-- [ ] S08 The probe for Android (`aarch64-linux-android`), release with `panic = "abort"`
+- [X] S08 The probe for Android (`aarch64-linux-android`) builds; with unwinding, since a command line program has no JVM
+  context. `panic = "abort"` is checked in the phone's test build (S13)
 - [ ] S09 **owner** Probe: home ↔ own phone on mobile data (A, B)
 - [ ] S10 **owner** Names a friend; probe home ↔ friend's home and phone, 3 times of day (A, B)
 - [ ] S11 Decision after A and B: go on, or show the owner the alternatives
@@ -35,3 +37,19 @@ passes is taken over by the plan of stage 2. Measures, pass and stop limits: [de
 - [ ] S13 Phone test build: `network_change()`, JVM context, DNS server (E, F)
 - [ ] S14 **owner** Phone 2–3 h: locked, switching networks, clock over USB (C, E, F, G)
 - [ ] S15 Results table here, proposal go / stop
+
+## Results so far (2026-12-25)
+
+One PC, both sides, through n0's service, 4 tries each. This shows that the program and the relays work, not that two networks meet.
+
+| Mode | Joined within 10 s | Time to join (median) | Round trip (median) |
+|---|---|---|---|
+| Direct allowed | 4 of 4, all direct | 862 ms | under 1 ms |
+| Relay only, both sides | 4 of 4 | 306 ms | 72 ms |
+| Relay only, guest | 4 of 4 | 951 ms | 233 ms |
+
+- Relay-only mode works in 1.7.0 (the open point of design.md 3.1).
+- Room logic in a simulation of 60 minutes on three bad networks, 4 seeds each: within 300 ms for 98.9-99.6 % of the time, no late jumps.
+- 115 packages more in `Cargo.lock` (all platforms, without `portmapper`; design.md expected 73-76 for one platform).
+- The probe is 9.1 MB for Windows and 11.8 MB for arm64, the whole program. What Mixtape itself grows by is not measured yet.
+- Release build of the probe from nothing: 247 s with 4 jobs on a busy machine, so only an upper bound.
