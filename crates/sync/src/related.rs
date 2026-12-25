@@ -6,13 +6,16 @@
 //! when it is played or queued.
 
 use crate::search::CoverJob;
+use mixtape_core::l10n::Lang;
 use mixtape_core::{AlbumId, AlbumType, ArtistId, PlaylistId, TrackId};
+use mixtape_library::likes::is_youtube_track;
 use mixtape_yt::api::VideoKind;
 use mixtape_yt::related::{
     AboutArtist, MoreFrom, RelatedAlbum, RelatedArtist, RelatedPlaylist, RelatedTrack, SongDetails,
     TextRun, TrackRelated, VersionBadge, VersionKind,
 };
 use serde::Serialize;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use ts_rs::TS;
 
 // ---------- the page, as the UI gets it ----------
@@ -357,6 +360,87 @@ pub fn to_page(r: TrackRelated, current: &TrackId) -> (RelatedPage, Vec<CoverJob
         about: r.about.map(about),
     };
     (page, covers.0)
+}
+
+// ---------- the memory cache ----------
+
+/// How many pages stay in memory (per track and language).
+pub const CACHE_MAX: usize = 20;
+
+/// A page as it is kept: with its cover jobs, so that a hit also brings back the covers the
+/// cache cleanup has removed since.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    pub page: RelatedPage,
+    pub covers: Vec<CoverJob>,
+}
+
+/// A page's key: the track and the language its texts are in.
+type Key = (TrackId, Lang);
+
+/// The last pages that were read; the least recently used goes first.
+#[derive(Default)]
+pub struct RelatedCache(Mutex<Vec<(Key, Entry)>>);
+
+/// What there is to do for a track.
+// The hit carries the page by value and lives only until the command answers: no box.
+#[allow(clippy::large_enum_variant)]
+#[derive(Clone, Debug, PartialEq)]
+pub enum Look {
+    /// Not a YouTube track (a local, SoundCloud or Bandcamp file): there is nothing to ask.
+    NotYoutube,
+    Cached(Entry),
+    Ask,
+}
+
+impl RelatedCache {
+    pub const fn new() -> Self {
+        Self(Mutex::new(Vec::new()))
+    }
+
+    // Poisoning is ignored: every change leaves the list whole.
+    fn pages(&self) -> MutexGuard<'_, Vec<(Key, Entry)>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// One lock for «is it there» and «take it», so no other page can push it out in between.
+    /// A hit becomes the most recently used.
+    pub fn look(&self, id: &TrackId, lang: Lang) -> Look {
+        if !is_youtube_track(id) {
+            return Look::NotYoutube;
+        }
+        let mut pages = self.pages();
+        let Some(at) = pages.iter().position(|((i, l), _)| i == id && *l == lang) else {
+            return Look::Ask;
+        };
+        let kept = pages.remove(at);
+        let entry = kept.1.clone();
+        pages.push(kept);
+        Look::Cached(entry)
+    }
+
+    /// Keeps a page that was read, replacing an older one of the same track and language. An
+    /// error has no way in, so the next try asks again.
+    pub fn keep(&self, id: &TrackId, lang: Lang, entry: Entry) {
+        let mut pages = self.pages();
+        pages.retain(|((i, l), _)| !(i == id && *l == lang));
+        pages.push(((id.clone(), lang), entry));
+        if pages.len() > CACHE_MAX {
+            pages.remove(0);
+        }
+    }
+}
+
+// ---------- links ----------
+
+/// `url` when it may be opened: `http://` or `https://` (the scheme in any case) with something
+/// after the `//` and no spaces or control characters. `javascript:`, `file:`, `intent:` and
+/// the app's own schemes never reach the system.
+pub fn web_url(url: &str) -> Option<&str> {
+    let (scheme, rest) = url.split_once("://")?;
+    let web = scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https");
+    let clean = !url.chars().any(|c| c.is_whitespace() || c.is_control());
+    (web && !rest.is_empty() && clean).then_some(url)
 }
 
 #[cfg(test)]
@@ -830,5 +914,149 @@ mod tests {
     #[test]
     fn narrow_and_thin_no_break_spaces_become_plain_ones_too() {
         assert_eq!(plain("1\u{202f}000\u{2009}000\u{a0}+"), "1 000 000 +");
+    }
+
+    // ---- cache ----
+
+    fn entry(title: &str) -> Entry {
+        Entry {
+            page: RelatedPage {
+                playlists: vec![PlaylistCardView {
+                    id: PlaylistId::new("VLx"),
+                    title: title.into(),
+                    author: None,
+                    views: None,
+                    track_count: None,
+                    subtitle: String::new(),
+                    cover_key: Some("VLx".into()),
+                }],
+                ..Default::default()
+            },
+            covers: vec![job("VLx", "https://x/pl")],
+        }
+    }
+
+    /// An 11-character id, as YouTube's are.
+    fn yt(i: usize) -> TrackId {
+        id(&format!("trk{i:08}"))
+    }
+
+    fn kept(c: &RelatedCache, i: usize) -> bool {
+        // Looks without touching the order, which `look` would.
+        c.pages().iter().any(|((t, _), _)| *t == yt(i))
+    }
+
+    #[test]
+    fn a_miss_asks_and_a_hit_brings_the_page_and_its_covers() {
+        let c = RelatedCache::new();
+        assert_eq!(c.look(&yt(1), Lang::Ru), Look::Ask);
+        c.keep(&yt(1), Lang::Ru, entry("one"));
+        assert_eq!(c.look(&yt(1), Lang::Ru), Look::Cached(entry("one")));
+        assert_eq!(c.look(&yt(2), Lang::Ru), Look::Ask);
+    }
+
+    #[test]
+    fn the_same_track_in_another_language_is_a_miss() {
+        let c = RelatedCache::new();
+        c.keep(&yt(1), Lang::Ru, entry("ru"));
+        assert_eq!(c.look(&yt(1), Lang::Uk), Look::Ask);
+        assert_eq!(c.look(&yt(1), Lang::En), Look::Ask);
+    }
+
+    #[test]
+    fn the_21st_page_pushes_out_the_least_recently_used() {
+        let c = RelatedCache::new();
+        for i in 0..CACHE_MAX {
+            c.keep(&yt(i), Lang::Ru, entry(&i.to_string()));
+        }
+        assert_eq!(c.pages().len(), CACHE_MAX);
+        assert!(kept(&c, 0), "twenty fit");
+        c.keep(&yt(CACHE_MAX), Lang::Ru, entry("new"));
+        assert_eq!(c.pages().len(), CACHE_MAX);
+        assert_eq!(c.look(&yt(0), Lang::Ru), Look::Ask);
+        assert!(kept(&c, 1) && kept(&c, CACHE_MAX));
+    }
+
+    #[test]
+    fn a_page_that_was_read_again_survives() {
+        let c = RelatedCache::new();
+        for i in 0..CACHE_MAX {
+            c.keep(&yt(i), Lang::Ru, entry(&i.to_string()));
+        }
+        assert_eq!(c.look(&yt(0), Lang::Ru), Look::Cached(entry("0")));
+        c.keep(&yt(100), Lang::Ru, entry("new"));
+        assert!(kept(&c, 0), "just read, stays");
+        assert!(!kept(&c, 1), "the next oldest goes");
+    }
+
+    #[test]
+    fn the_same_key_replaces_and_does_not_duplicate() {
+        let c = RelatedCache::new();
+        c.keep(&yt(1), Lang::Ru, entry("old"));
+        c.keep(&yt(2), Lang::Ru, entry("other"));
+        c.keep(&yt(1), Lang::Ru, entry("new"));
+        assert_eq!(c.pages().len(), 2);
+        assert_eq!(c.look(&yt(1), Lang::Ru), Look::Cached(entry("new")));
+    }
+
+    #[test]
+    fn ids_youtube_does_not_have_are_never_asked_about() {
+        let c = RelatedCache::new();
+        for other in [
+            "local0123456789a",
+            "sc0123456789abcdef",
+            "bc0123456789abcdef",
+            "local012345", // eleven characters
+            "",
+        ] {
+            let other = id(other);
+            assert_eq!(c.look(&other, Lang::En), Look::NotYoutube, "{other:?}");
+            c.keep(&other, Lang::En, entry("kept"));
+            assert_eq!(c.look(&other, Lang::En), Look::NotYoutube, "{other:?}");
+        }
+        assert_eq!(
+            c.look(&id("lOcal012345"), Lang::En),
+            Look::Ask,
+            "the prefix is lower case"
+        );
+    }
+
+    // ---- links ----
+
+    #[test]
+    fn web_links_pass() {
+        for url in [
+            "https://uk.wikipedia.org/wiki/Король_и_Шут",
+            "http://creativecommons.org/licenses/by-sa/3.0/legalcode",
+            "HTTPS://uk.wikipedia.org/wiki/X",
+            "Http://example.com",
+            "https://example.com/a?b=c#d",
+        ] {
+            assert_eq!(web_url(url), Some(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn everything_else_is_refused() {
+        for url in [
+            "javascript:alert(1)",
+            "file:///sdcard/x",
+            "intent://scan/#Intent;scheme=zxing;end",
+            "mixtape://open",
+            "",
+            "https:/x",
+            "https//x",
+            "ht tps://x.org",
+            " https://x.org",
+            "https://",
+            "https://x.org/a b",
+            "https://x.org/\n",
+            "https://x.org/\u{0}",
+            "ftp://x.org",
+            "https:// x.org",
+            "x://https://y",
+        ] {
+            assert_eq!(web_url(url), None, "{url:?}");
+        }
     }
 }

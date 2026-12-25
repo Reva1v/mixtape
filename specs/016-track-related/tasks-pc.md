@@ -20,10 +20,10 @@ Checks: `cargo test` and `cargo clippy --all-targets -- -D warnings` with `-p mi
 - [X] R01 `crates/sync/src/related.rs`, `lib.rs`: view types and `to_page`, moved from the phone; pairs become `CoverJob`.
   Tests: the phone's mapping tests; no thumbnail and an empty URL → no key, no job; details without an album use the
   current track's key; no-break spaces; the empty page; absent fields are left out of the JSON
-- [ ] R02 `related.rs`: `RelatedCache`. Tests: miss → `Ask`; hit returns page and cover jobs; another language is a miss;
+- [X] R02 `related.rs`: `RelatedCache`. Tests: miss → `Ask`; hit returns page and cover jobs; another language is a miss;
   the 21st pushes out the least recently used; a read page survives; same key replaces; `local…`, `sc…`, `bc…` ids →
   `NotYoutube` even if kept; an 11-character id starting with `local` → `NotYoutube`
-- [ ] R03 `related.rs`: `web_url`. Tests: the phone's accepted and refused lists (`javascript:`, `file:`, `intent:`,
+- [X] R03 `related.rs`: `web_url`. Tests: the phone's accepted and refused lists (`javascript:`, `file:`, `intent:`,
   `mixtape:`, spaces, control characters, nothing after `//`, `HTTPS://` accepted)
 - [ ] R04 `crates/win/src/lib.rs`: `open_url` accepts `http://` and `https://` in any case, through a pure check. Tests on the
   check only, never opening a browser: both schemes, upper case, `file:`, empty, a path to an `.exe`
