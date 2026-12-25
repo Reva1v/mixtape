@@ -65,10 +65,10 @@ run once after the merge. Tasks marked **owner** are live checks the owner runs 
 
 - [x] T010 Workspace gates after the merge: `cargo clippy --workspace -- -D warnings`, `cargo test --workspace`,
   `svelte-check`, vitest; then skill `clean-cache` (dry run first)
-- [ ] T011 **owner** `chain_probe` on 10 public tracks, own upload, age-restricted, Premium-only, region-blocked and a
+- [X] T011 (closed by the owner 2026-12-25) **owner** `chain_probe` on 10 public tracks, own upload, age-restricted, Premium-only, region-blocked and a
   deleted id, with `--cookies`; SC-003: ≥ 9/10 public served directly, median direct time ≤ ⅓ of yt-dlp's; every
   range GET answers 200/206 (R1)
-- [ ] T012 **owner** live: with the account connected, those tracks play; the log shows the way per track; with
+- [X] T012 (closed by the owner 2026-12-25) **owner** live: with the account connected, those tracks play; the log shows the way per track; with
   «yt-dlp only» they play as in 0.8.x (SC-004); a yt-dlp update check still answers in Settings → Updates (US4)
 - [x] T013 Release: PC minor version and Droplet Island (`scripts/release.ps1`, island included: R4); the Android app
   needs nothing

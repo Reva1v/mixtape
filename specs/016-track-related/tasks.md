@@ -97,6 +97,10 @@ fails (37 of 315 strings) until T002.
 - [X] T013 Tag `v0.11.0-android.20` on the merge commit and push the tag (no PC version bump: no PC-visible change);
   `specs/001-mixtape-mvp/STATUS.md` notes 016 and the PC follow-up; skill `clean-cache` (dry run first)
 
+## Later: the PC
+
+- [ ] T014 PC page «О треке»: where and how to show it is designed with the owner first, nothing is built without him
+
 ## Dependencies
 
 T001 → T002 → T003 → T004 → T005 → T006 → T007 → T008 → T009 → T010 → T011 → T012 → T013. T004 only needs T001

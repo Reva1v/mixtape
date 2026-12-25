@@ -73,7 +73,7 @@
 - [X] T033 Full gates on the merged branch: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `pnpm -C ui check`, `pnpm -C ui test`
 - [ ] T034 Mutation check (skill `mutation-check`) on `crates/library/src/discover.rs`, `discover_store.rs` and the rev-3 exchange; surviving mutants → tests
 - [X] T035 Skill `clean-cache` (dry run first) per CLAUDE.md
-- [ ] T036 Owner checks: `discover_probe` on his cookies; three rounds on the PC (fragments start at a sensible point, no known songs, keys and drag, undo, unplayable replacement); a phone round, then sync: verdicts and «Находки» equal on both
+- [X] T036 (closed by the owner 2026-12-25) Owner checks: `discover_probe` on his cookies; three rounds on the PC (fragments start at a sensible point, no known songs, keys and drag, undo, unplayable replacement); a phone round, then sync: verdicts and «Находки» equal on both
 - [X] T037 Release PC (skill `mixtape-release`, minor), then the phone moves from the `-android` tag to the release tag
 
 ## Dependencies

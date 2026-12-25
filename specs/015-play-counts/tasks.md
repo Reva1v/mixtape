@@ -133,7 +133,7 @@ with `json!`, temp db), nothing that opens windows or plays sound (CLAUDE.md).
 - [ ] T028 SC-004: time `repo::tracks_by_ids` over 20 000 ids on the synth library
   (`crates/library/examples/synth_library.rs`) on `main` and on the branch; the difference stays within the constitution
   budgets (library search ≤ 50 ms, screen open unchanged to the eye)
-- [ ] T029 Owner's preview (skill `show-whats-new`, mock data) then live check (agents play no audio): 3 artist pages and
+- [X] T029 (closed by the owner 2026-12-25) Owner's preview (skill `show-whats-new`, mock data) then live check (agents play no audio): 3 artist pages and
   3 albums show YouTube's numbers (SC-001); a play raises «🎧 n» in the open list; a narrow window cuts the counts
   first; the two numbers are told apart at a glance (SC-003)
 - [X] T030 Migration order with 014 (plan, «Migration number»): whichever of 014/015 merges into `main` second

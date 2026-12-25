@@ -49,7 +49,7 @@ once after the merge. Tasks marked **owner** are live checks the owner runs hims
 
 - [x] T007 Workspace gates after the merge: `cargo clippy --workspace -- -D warnings`, `cargo test --workspace`,
   `svelte-check`, vitest; then skill `clean-cache` (dry run first)
-- [ ] T008 **owner** live on the PC: 15-minute timer with crossfade on (or a 1-minute custom one) fades smoothly and
+- [X] T008 (closed by the owner 2026-12-25) **owner** live on the PC: 15-minute timer with crossfade on (or a 1-minute custom one) fades smoothly and
   pauses, Play resumes at the old volume; «Until end of track» with smart transitions on stops without blending and
   Play starts the next track; cancel during the fade restores the volume (SC-004)
 - [x] T009 Release the PC version and tag it (planned `v0.9.0`); hand mixtape-android 022 the tag: bump every

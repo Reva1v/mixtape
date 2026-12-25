@@ -95,7 +95,7 @@ Lanes (disjoint files): **A** = `crates/library` + `crates/yt`,
   window and plays sound, so it is part of the owner check T026); `clean-cache` dry run
 - [x] T025 Release per `mixtape-release` (minor bump: new behaviour), `-NoIsland` unless the island needs the new
   `start_mix_from`
-- [ ] T026 Live, owner (SC-006): liked clips play the album sound; «Use the music video» and back; remove a liked
+- [X] T026 (closed by the owner 2026-12-25) Live, owner (SC-006): liked clips play the album sound; «Use the music video» and back; remove a liked
   track (also the one playing: no gap), wait for or run the sync, it stays removed and streams; «Undo»; the playing Home mix card is marked and stays
   marked after a chip and a restart; cold start and first stream sound within budget (quickstart «Результаты»)
 

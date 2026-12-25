@@ -91,7 +91,7 @@ Tracked in `../mixtape-android/specs/023-multi-seed-mix/tasks.md`; starts after 
 - [X] T038 Droplet Island embeds `mixtape-session`: `cargo check` there against this branch (path dep as the island does it) so the `MoreRequest` change does not break it; release `-NoIsland` unless the island moves too
 - [ ] T039 Mutation check (skill `mutation-check`) of `radio_mix::{spread, interleave, Avoid::admit, prepare_seeds, start, more}`, `MixSession::{begin_more, accept_more, retain_feeds}` and `carry::validate`, once after the merge
 - [ ] T040 Live probe `blend_probe` with the owner's cookies (no audio): 1, 3 and 5 seeds, one unavailable id; record counts in this file
-- [ ] T041 Owner checks (only with consent, sound is his): select 3 in the library → mix; Shift range in a long list → «В очередь»; album page selection → «Играть далее»; search results → mix; Esc / ✕ / navigation clear; offline start; restart mid-blend continues; carry a blend to the phone and back
+- [X] T041 (closed by the owner 2026-12-25) Owner checks (only with consent, sound is his): select 3 in the library → mix; Shift range in a long list → «В очередь»; album page selection → «Играть далее»; search results → mix; Esc / ✕ / navigation clear; offline start; restart mid-blend continues; carry a blend to the phone and back
 - [X] T042 Run skill `clean-cache` (dry run first); release PC minor per `mixtape-release` (`scripts/release.ps1`); the orchestrator updates `specs/001-mixtape-mvp/STATUS.md`
 
 ---

@@ -126,7 +126,7 @@ build, clippy, tests and the mutation check run once after the merge. No agent b
   `pnpm --dir ui test`
 - [ ] T028 Mutation check (skill `mutation-check`) on `crates/player/src/autoplay.rs`, `MixSession::continue_from`,
   `Queue::shuffle_upcoming`, `radio_mix::after_queue`; kill survivors with tests
-- [ ] T029 [US1][US3][US4] Owner's live check (agents play no audio): an album with crossfade on ends into a mix
+- [X] T029 (closed by the owner 2026-12-25) [US1][US3][US4] Owner's live check (agents play no audio): an album with crossfade on ends into a mix
   without a pause; the divider names the last track; chips change only the mix part; shuffle + album; offline the album
   just stops; the setting off → stops
 - [X] T030 Skill `clean-cache` (dry run first); release per `mixtape-release` (minor: new feature)

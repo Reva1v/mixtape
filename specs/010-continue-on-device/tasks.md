@@ -98,7 +98,7 @@ Starts after T020. Paths are relative to `../mixtape-android`.
 - [x] T054 Merge the PC agents' branches into `010-continue-on-device`; full `cargo build`, `cargo clippy --workspace -- -D warnings`, `cargo test --workspace`, `pnpm -C ui check`, `pnpm -C ui test` (one run, after the merge)
 - [ ] T055 Mutation check (skill `mutation-check`) of `carry::{validate, to_snapshot, hint, from_snapshot}`, the rev gate in `exchange.rs` and the timers in `drive`, once after the merge
 - [x] T056 Update `specs/001-mixtape-mvp/STATUS.md`; run `clean-cache` (dry run first)
-- [ ] T057 Owner checks quickstart 1–10 (two machines, phone, battery, version mismatch), only with consent and when sound is OK; record results in quickstart.md
+- [X] T057 (closed by the owner 2026-12-25) Owner checks quickstart 1–10 (two machines, phone, battery, version mismatch), only with consent and when sound is OK; record results in quickstart.md
 - [x] T058 Releases: PC `0.9.0` per `mixtape-release` (`scripts/release.ps1`; `-NoIsland` unless the island moves too), then the phone moves its `mixtape-*` lines from the `-android` tag to `v0.9.0` and releases its next minor via its `scripts/release.ps1`; note in both STATUS files that old/new combinations were checked (T057 step 9)
 
 ---

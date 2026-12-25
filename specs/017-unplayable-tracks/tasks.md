@@ -145,7 +145,7 @@ L and P start from F's merged branch; they share no file (`session`: L owns `str
   `cargo test --workspace`, `pnpm --dir ui check`/`test`
 - [X] T040 Mutation check (skill `mutation-check`) of `playability.rs`, `resolver::classify`, `unplayable.rs`, the
   player's skip selection, `servable_file`; close surviving mutants with tests
-- [ ] T041 `show-whats-new` for the owner (greyed rows, reason, toast text); live SC-001 on the PC by the owner (no
+- [X] T041 (closed by the owner 2026-12-25) `show-whats-new` for the owner (greyed rows, reason, toast text); live SC-001 on the PC by the owner (no
   agent plays sound)
 - [X] T042 Tag for the phone (plan «Android tag»), update `specs/001-mixtape-mvp/STATUS.md`, `clean-cache` dry run
 

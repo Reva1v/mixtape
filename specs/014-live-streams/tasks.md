@@ -257,7 +257,7 @@ Read first in that repo: `CLAUDE.md`, `docs/STATUS.md`, skill `.claude/skills/co
 - [X] T055 Release together (FR-022): merge 014 to `main`, PC release per `mixtape-release` (minor: new feature, tag
   `v0.11.0` unless another came first); in `../mixtape-android` move all eight `mixtape-*` lines to that tag and drop
   the `[patch]` in one commit, `cargo test` in `src-tauri`, phone release (`scripts/release.ps1`)
-- [ ] T056 [US1][US2][US3][US6] Owner's live checks (agents play no audio): SC-001 on the PC — «SYNE Radio – 24/7»
+- [X] T056 (closed by the owner 2026-12-25) [US1][US2][US3][US6] Owner's live checks (agents play no audio): SC-001 on the PC — «SYNE Radio – 24/7»
   from Home within 8 s, 2 h without gap/toast, memory growth < 10 MB; pause/play rejoins live; Wi-Fi off 20 s resumes,
   90 s → message; the badge, no «Download», no end-of-track; Island plays it. SC-005 on the phone — 1 h screen off,
   notification live without a seek bar, lock-screen Pause/Play stop and rejoin; carry PC ↔ phone of a live item.

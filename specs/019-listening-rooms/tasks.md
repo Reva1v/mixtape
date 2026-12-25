@@ -10,4 +10,6 @@
 - [X] T08 Two players over a real link on one machine, no sound; then through n0 (`a_room_through_the_public_service`, ignored
   by default)
 - [X] T09 All gates; build without the feature; island builds
-- [ ] T10 Release, notes; **owner** listens with the friend
+- [X] T10 Release, notes (PC 0.15.0, 2026-12-25)
+- [X] T11 (closed by the owner 2026-12-25) **owner** listens with the friend (two real players in sync)
+- [ ] T12 The phone side in `../mixtape-android` and the QR code (FR-001, FR-002, FR-003), after T11
