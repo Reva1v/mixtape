@@ -10,12 +10,18 @@
 // `eq=simple|expert|picker|profiles|empty|import|off|loading|nooutput|failed` (what the panel shows; `empty` is a search
 // that finds nothing; a K11 with a linked correction is the output, except with `nooutput`).
 // `peer=paired|firewall` (Settings → «Phone» paired, or not paired with the firewall rule missing).
+// `room=idle|join|notice|opening|hosting|requests|badge|connecting|waiting|following|guest|reconnecting|unavailable|ended|long|off|missing`
+// (listening rooms: where the room starts, its panel open; `badge` is a request with the panel closed, `guest` one without
+// control, `long` very long names, `off` the preference turned off, `missing` a core without rooms; add `scene=queue` for names).
 // `discover=offline|empty|short|guest` (the discovery game: no network, nothing new, a short round, a guest account).
 // `mix=offline|noRadio|local|failed` (the mix from selected tracks plays only the seeds: no network, no radio, local files
 // only; or one seed of the blend got no radio). Without it a mix of more than 5 tracks is spread to 5, as the core does.
 
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { createEqMock, eqSceneQuery, type EqScene } from "./mockEq";
+import { createRoomMock, DEMO_INVITE_CODE, roomPanelOpen, type RoomScene } from "./mockRoom";
+import { room } from "$lib/stores/room.svelte";
+import { roomUi } from "$lib/ui/room/panel.svelte";
 import { eq } from "$lib/stores/eq.svelte";
 import { eqUi } from "$lib/ui/eq/panel.svelte";
 import { APP_COMMANDS, bare } from "./route";
@@ -52,6 +58,8 @@ const lang = (["en", "uk", "ru"].includes(params.get("lang") ?? "") ? params.get
 const scene = params.get("scene");
 const eqScene = (params.get("eq") ?? (scene === "eq" ? "simple" : null)) as EqScene | null;
 const eqMock = createEqMock(eqScene ?? "simple");
+const roomScene = params.get("room") as RoomScene | null;
+const roomMock = createRoomMock(roomScene, lang, (v) => void emit("room:changed", v));
 
 // ---- Covers: abstract art drawn from each album's palette ----
 
@@ -691,13 +699,15 @@ mockIPC(
     const a = (args ?? {}) as Record<string, unknown>;
     const answered = eqMock(bare(cmd), a);
     if (answered) return answered.value;
+    const rooms = roomScene === "missing" ? undefined : roomMock(bare(cmd), a);
+    if (rooms) return rooms.value;
     switch (bare(cmd)) {
       case "host_caps":
-        return [...APP_COMMANDS];
+        return roomScene === "missing" ? [...APP_COMMANDS] : [...APP_COMMANDS, "rooms"];
       case "app_ready":
         return null;
       case "prefs_get":
-        return { smoothBackground: true, crossfade: false, crossfadeSec: 6, mixFullscreen: false, autoUpdate: true, ytdlpAutoUpdate: true, iconStyle: "outline", language: lang, closeToTray: true, discordPresence: true, normalizeVolume: true, smartTransitions: false, streamLinks: "auto", autoplay: true };
+        return { smoothBackground: true, crossfade: false, crossfadeSec: 6, mixFullscreen: false, autoUpdate: true, ytdlpAutoUpdate: true, iconStyle: "outline", language: lang, closeToTray: true, discordPresence: true, normalizeVolume: true, smartTransitions: false, streamLinks: "auto", autoplay: true, rooms: roomScene !== "off" };
       case "prefs_set":
         streamMode = (a.prefs as { streamLinks?: StreamLinksStatus["mode"] } | undefined)?.streamLinks ?? "auto";
         return null;
@@ -1017,4 +1027,16 @@ if (eqScene) {
   if (eqScene === "picker" || eqScene === "profiles" || eqScene === "empty") eqUi.page = "picker";
   if (eqScene === "import") eqUi.page = "import";
   eq.open = true;
+}
+
+// The room panel, on whatever screen is open. `notice` and `join` turn to that step.
+if (roomPanelOpen(roomScene)) {
+  if (!localStorage.getItem("mixtape.room.name")) room.setName(lang === "en" ? "Sasha" : "Саша");
+  if (roomScene === "notice") roomUi.confirm = true;
+  if (roomScene === "join") {
+    roomUi.join = true;
+    roomUi.text = `https://github.com/Reva1v/mixtape#room=${DEMO_INVITE_CODE}`;
+  }
+  // The store opens only once it knows the core has rooms.
+  void room.init().then(() => (room.open = true));
 }

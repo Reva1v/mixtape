@@ -198,6 +198,7 @@ fn message() -> impl Strategy<Value = Message> {
                     queue,
                     plan,
                     members,
+                    you: None,
                     rights,
                 }
             }),

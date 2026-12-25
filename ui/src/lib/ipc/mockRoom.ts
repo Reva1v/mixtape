@@ -1,0 +1,192 @@
+// The rooms' part of the dev mock (`mock.ts`): a made-up room that walks through the states.
+// `room=` picks where it starts; from there the panel's buttons move it as the core would.
+
+import type { RoomMember, RoomView } from "./room";
+import type { Lang } from "./bindings/Lang";
+
+export type RoomScene =
+  | "idle"
+  | "join"
+  | "notice"
+  | "opening"
+  | "hosting"
+  | "requests"
+  | "badge"
+  | "connecting"
+  | "waiting"
+  | "following"
+  | "guest"
+  | "reconnecting"
+  | "unavailable"
+  | "ended"
+  | "long"
+  | "off"
+  | "missing";
+
+/** Scenes that start with the panel open. */
+export const roomPanelOpen = (scene: RoomScene | null) => !!scene && scene !== "badge" && scene !== "off" && scene !== "missing";
+
+export const DEMO_INVITE_CODE = "AbC123-demo_invite_code_0000000000000000000000000000000000000000000000000000";
+
+type Words = { sasha: string; anya: string; max: string; invite: (link: string) => string; damaged: string; closed: string; long: string };
+
+const WORDS: Record<Lang, Words> = {
+  en: {
+    sasha: "Sasha",
+    anya: "Anya",
+    max: "Max",
+    invite: (link) => `Shall we listen together in Mixtape?\n${link}\nCopy this message and press «Join a room» in Mixtape.`,
+    damaged: "The invitation is damaged, copy the whole message",
+    closed: "The room is closed",
+    long: "Bartholomew Maximilian the Third of the Northern Lights and Beyond",
+  },
+  ru: {
+    sasha: "Саша",
+    anya: "Аня",
+    max: "Макс",
+    invite: (link) => `Послушаем вместе в Mixtape?\n${link}\nСкопируй это сообщение и нажми в Mixtape «Войти в комнату».`,
+    damaged: "Приглашение повреждено, скопируйте его целиком",
+    closed: "Комната закрыта",
+    long: "Константин Константинопольский Младший из Северного Сияния и дальше",
+  },
+  uk: {
+    sasha: "Саша",
+    anya: "Аня",
+    max: "Макс",
+    invite: (link) => `Послухаємо разом у Mixtape?\n${link}\nСкопіюй це повідомлення й натисни в Mixtape «Увійти в кімнату».`,
+    damaged: "Запрошення пошкоджене, скопіюйте його повністю",
+    closed: "Кімнату закрито",
+    long: "Костянтин Костянтинопольський Молодший із Північного Сяйва та далі",
+  },
+};
+
+const inviteText = (lang: Lang) => WORDS[lang].invite(`https://github.com/Reva1v/mixtape#room=${DEMO_INVITE_CODE}`);
+
+export function createRoomMock(scene: RoomScene | null, lang: Lang, send: (v: RoomView) => void) {
+  const w = WORDS[lang];
+  const member = (id: number, name: string, more: Partial<RoomMember> = {}): RoomMember => ({
+    id,
+    name,
+    host: false,
+    me: false,
+    state: "listening",
+    relay: false,
+    ...more,
+  });
+  const none: RoomView = {
+    phase: "none",
+    members: [],
+    requests: [],
+    hostOnly: false,
+    canControl: true,
+    unsynced: false,
+    unavailable: false,
+    addedBy: {},
+  };
+  const hosting = (): RoomView => ({
+    ...none,
+    phase: "hosting",
+    hostName: w.sasha,
+    invite: inviteText(lang),
+    members: [member(1, w.sasha, { host: true, me: true })],
+  });
+  const full = (): RoomView => ({
+    ...hosting(),
+    members: [member(1, w.sasha, { host: true, me: true }), member(2, w.anya), member(3, w.max, { state: "loading", relay: true })],
+    addedBy: { "1": w.anya, "3": w.max },
+  });
+  const following = (): RoomView => ({
+    ...none,
+    phase: "following",
+    hostName: w.sasha,
+    members: [member(1, w.sasha, { host: true }), member(2, w.anya, { me: true }), member(3, w.max, { state: "paused" })],
+    addedBy: { "1": w.anya, "3": w.max },
+  });
+
+  const starts: Partial<Record<RoomScene, () => RoomView>> = {
+    opening: () => ({ ...none, phase: "opening" }),
+    hosting: full,
+    requests: () => ({ ...full(), requests: [{ id: 7, name: w.max }] }),
+    badge: () => ({ ...full(), requests: [{ id: 7, name: w.max }] }),
+    connecting: () => ({ ...none, phase: "connecting", hostName: w.sasha }),
+    waiting: () => ({ ...none, phase: "waiting", hostName: w.sasha }),
+    following,
+    guest: () => ({ ...following(), hostOnly: true, canControl: false }),
+    reconnecting: () => ({ ...following(), phase: "reconnecting", canControl: false }),
+    unavailable: () => ({ ...following(), unavailable: true, unsynced: true }),
+    ended: () => ({ ...none, ended: w.closed }),
+    long: () => ({
+      ...full(),
+      members: [member(1, w.sasha, { host: true, me: true }), member(2, w.long, { state: "unavailable", relay: true }), member(3, w.anya, { state: "offline" })],
+      requests: [{ id: 7, name: w.long }],
+      addedBy: { "1": w.long, "3": w.anya },
+    }),
+  };
+  let view: RoomView = (scene && starts[scene]?.()) || none;
+  let timers: ReturnType<typeof setTimeout>[] = [];
+
+  const set = (v: RoomView) => {
+    view = v;
+    send(v);
+    // «Once»: the reason is not repeated by a later status.
+    view = { ...v, ended: undefined };
+  };
+  const later = (ms: number, step: () => void) => timers.push(setTimeout(step, ms));
+  const stop = () => {
+    for (const t of timers) clearTimeout(t);
+    timers = [];
+  };
+
+  return (cmd: string, args: Record<string, unknown>): { value: unknown } | undefined => {
+    if (!cmd.startsWith("room_")) return undefined;
+    const answer = (value: unknown = null) => ({ value });
+    switch (cmd) {
+      case "room_status": {
+        const value = view;
+        view = { ...view, ended: undefined };
+        return answer(value);
+      }
+      case "room_open":
+        stop();
+        later(900, () => set({ ...hosting(), members: [member(1, String(args.name), { host: true, me: true })] }));
+        later(4000, () => set({ ...view, requests: [{ id: 7, name: w.max }] }));
+        view = { ...none, phase: "opening" };
+        send(view);
+        return answer(view);
+      case "room_check": {
+        const text = String(args.text);
+        if (!/mixtape\/?#room=[\w-]{8,}/i.test(text)) throw { kind: "invalid", message: w.damaged };
+        return answer({ hostName: w.sasha });
+      }
+      case "room_join": {
+        stop();
+        const closed = String(args.text).includes("closed");
+        later(1000, () => set({ ...none, phase: "waiting", hostName: w.sasha }));
+        later(2500, () => set(closed ? { ...none, ended: w.closed } : following()));
+        view = { ...none, phase: "connecting", hostName: w.sasha };
+        send(view);
+        return answer(view);
+      }
+      case "room_leave":
+        stop();
+        set(none);
+        return answer();
+      case "room_admit": {
+        const asked = view.requests.find((r) => r.id === args.id);
+        set({
+          ...view,
+          requests: view.requests.filter((r) => r.id !== args.id),
+          members: asked && args.allow ? [...view.members, member(asked.id, asked.name, { state: "loading" })] : view.members,
+        });
+        return answer();
+      }
+      case "room_remove":
+        set({ ...view, members: view.members.filter((m) => m.id !== args.id) });
+        return answer();
+      case "room_rights":
+        set({ ...view, hostOnly: !!args.hostOnly });
+        return answer();
+    }
+    return undefined;
+  };
+}

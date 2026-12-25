@@ -10,6 +10,7 @@
   import { router } from "$lib/stores/router.svelte";
   import { menu } from "$lib/stores/overlay.svelte";
   import { eq } from "$lib/stores/eq.svelte";
+  import { room } from "$lib/stores/room.svelte";
   import { t } from "$lib/i18n";
   import { pressable } from "$lib/motion";
   import { setLiked, trackMenu } from "./trackMenu";
@@ -62,8 +63,10 @@
   let bar = $state<HTMLElement>();
   /** A live broadcast: the bar is no timeline, so no fill, no scrubbing, not a slider. */
   const live = $derived(!!player.state.live);
+  /** Nothing to drag: a broadcast, or a room where only the host seeks. */
+  const fixed = $derived(live || room.locked);
   function scrubTo(e: PointerEvent) {
-    if (!bar || live || !player.state.durationMs) return;
+    if (!bar || fixed || !player.state.durationMs) return;
     const r = bar.getBoundingClientRect();
     const f = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
     pct = f * 100;
@@ -124,14 +127,14 @@
   data-bar
   bind:this={bar}
   bind:clientWidth={barWidth}
-  role={live ? "group" : "slider"}
+  role={fixed ? "group" : "slider"}
   tabindex="-1"
-  aria-label={live ? undefined : t.miniPlayer.position}
-  aria-valuemin={live ? undefined : 0}
-  aria-valuemax={live ? undefined : Math.round(player.state.durationMs / 1000)}
-  aria-valuenow={live ? undefined : Math.round(player.state.positionMs / 1000)}
+  aria-label={fixed ? undefined : t.miniPlayer.position}
+  aria-valuemin={fixed ? undefined : 0}
+  aria-valuemax={fixed ? undefined : Math.round(player.state.durationMs / 1000)}
+  aria-valuenow={fixed ? undefined : Math.round(player.state.positionMs / 1000)}
   data-compact={compact || undefined}
-  class="@container relative h-(--player-h) shrink-0 {live ? '' : 'cursor-pointer'} items-center overflow-hidden rounded-xl bg-panel pr-2.5 select-none
+  class="@container relative h-(--player-h) shrink-0 {fixed ? '' : 'cursor-pointer'} items-center overflow-hidden rounded-xl bg-panel pr-2.5 select-none
     {compact ? 'compact-grid grid rounded-b-[22px] pl-2.5' : 'flex'}
     {scrub ? 'cursor-grabbing' : ''}"
   onpointerdown={(e) => {
@@ -254,13 +257,13 @@
   {/if}
 
   <div data-no-seek class="relative ml-auto flex h-10 shrink-0 items-center rounded-[10px] bg-fill-1 px-1.5 ring-1 ring-line {compact ? 'gap-0.5 justify-self-end' : 'gap-1'}">
-    {@render capsuleButton(t.player.shuffle, IconShuffle, player.state.shuffle, () => player.toggleShuffle(), false, compact ? "@max-[460px]:hidden" : "")}
+    {@render capsuleButton(t.player.shuffle, IconShuffle, player.state.shuffle && !room.guest, () => player.toggleShuffle(), room.guest, compact ? "@max-[460px]:hidden" : "")}
     {@render capsuleButton(
       player.state.repeat === "one" ? t.player.repeatOne : t.player.repeat,
       player.state.repeat === "one" ? IconRepeatOne : IconRepeat,
-      player.state.repeat !== "off",
+      player.state.repeat !== "off" && !room.guest,
       () => player.cycleRepeat(),
-      false,
+      room.guest,
       compact ? "@max-[460px]:hidden" : "",
     )}
     <Volume compact />

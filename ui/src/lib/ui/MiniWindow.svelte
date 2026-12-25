@@ -7,6 +7,7 @@
   import { followProgress, player } from "$lib/stores/player.svelte";
   import { visible } from "$lib/stores/visible.svelte";
   import { mini } from "$lib/stores/mini";
+  import { room } from "$lib/stores/room.svelte";
   import { t } from "$lib/i18n";
   import { pressable } from "$lib/motion";
   import { setLiked } from "./trackMenu";
@@ -39,12 +40,13 @@
   const glyph = "grid place-items-center transition-colors";
 </script>
 
-{#snippet cornerButton(label: string, Icon: Component, active: boolean, onclick: () => void)}
+{#snippet cornerButton(label: string, Icon: Component, active: boolean, onclick: () => void, disabled = false)}
   <button
     type="button"
     aria-label={label}
     data-tip={label}
-    class="{glyph} size-7 rounded-md {active ? 'text-ink' : 'text-[#8a8a8e] hover:text-ink'}"
+    class="{glyph} size-7 rounded-md disabled:opacity-30 {active ? 'text-ink' : 'text-[#8a8a8e] hover:text-ink'}"
+    {disabled}
     {@attach pressable(0.86)}
     {onclick}
   >
@@ -80,7 +82,8 @@
       <button
         type="button"
         aria-label={t.player.prev}
-        class="{glyph} text-ink-2 hover:text-ink"
+        class="{glyph} text-ink-2 hover:text-ink disabled:opacity-30"
+        disabled={room.locked}
         {@attach pressable()}
         onclick={() => player.prev()}
       >
@@ -98,7 +101,8 @@
       <button
         type="button"
         aria-label={t.player.next}
-        class="{glyph} text-ink-2 hover:text-ink"
+        class="{glyph} text-ink-2 hover:text-ink disabled:opacity-30"
+        disabled={room.locked}
         {@attach pressable()}
         onclick={() => player.next()}
       >
@@ -131,12 +135,13 @@
   </button>
 
   <div class="absolute right-2 bottom-2 flex items-center">
-    {@render cornerButton(t.player.shuffle, IconShuffle, player.state.shuffle, () => player.toggleShuffle())}
+    {@render cornerButton(t.player.shuffle, IconShuffle, player.state.shuffle && !room.guest, () => player.toggleShuffle(), room.guest)}
     {@render cornerButton(
       player.state.repeat === "one" ? t.player.repeatOne : t.player.repeat,
       player.state.repeat === "one" ? IconRepeatOne : IconRepeat,
-      player.state.repeat !== "off",
+      player.state.repeat !== "off" && !room.guest,
       () => player.cycleRepeat(),
+      room.guest,
     )}
     <Volume popout />
   </div>

@@ -196,6 +196,14 @@ pub fn run() {
             // After the window-state plugin has written its file.
             if let tauri::RunEvent::Exit = event {
                 // Quitting (not to the tray): the island may take over from here.
+                #[cfg(feature = "rooms")]
+                if let Some(st) = app.try_state::<Arc<Session>>()
+                    && st.room.is_open()
+                {
+                    mixtape_session::room::leave(&st);
+                    // The others hear that the room is over instead of waiting for it.
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                }
                 mixtape_session::handoff::app::bye(app);
                 mini::on_exit(app);
                 window::on_exit(app);

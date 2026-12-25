@@ -58,4 +58,8 @@ streamLinks: StreamLinks,
  * When an album or playlist ends, a mix from its last track plays on (spec 013). Needs a
  * YouTube Music account; without one the queue simply ends.
  */
-autoplay: boolean, };
+autoplay: boolean, 
+/**
+ * Listening rooms are offered (specs/019); off, nothing of them is shown.
+ */
+rooms: boolean, };

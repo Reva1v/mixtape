@@ -73,11 +73,13 @@ class Toasts {
 
   /**
    * `action` adds a button to the toast (e.g. «Подключить»); clicking it dismisses the toast.
-   * The same message again only keeps the one on screen up longer.
+   * The same message again only keeps the one on screen up longer, and gives it the button if
+   * only the newer one has it (the core and the page announce the same room request).
    */
   push(text: string, level: Toast["level"] = "info", ms = 3500, action?: ToastAction) {
     const same = this.list.find((t) => t.text === text && t.level === level);
     if (same) {
+      same.action ??= action;
       this.#arm(same.id, ms);
       return;
     }

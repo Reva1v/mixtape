@@ -1,0 +1,901 @@
+//! A whole room on virtual time: a host, guests, simulated players and connections with delay.
+
+use mixtape_core::TrackId;
+use mixtape_room::deck::{GuestDeck, HostDeck, Note, Playing, Spot};
+use mixtape_room::guest::{self, End, Guest, Press};
+use mixtape_room::host::{self, Host};
+use mixtape_room::wire::{self, ByeReason, Listening, Message, Refusal, Rights, Secret, TrackInfo};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+
+const SECRET: [u8; 16] = [7; 16];
+const STEP: u64 = 20;
+const LONG: u64 = 60_000;
+
+fn track(id: &str) -> TrackInfo {
+    TrackInfo {
+        id: TrackId::new(id),
+        title: format!("title {id}"),
+        artists: vec!["artist".into()],
+        album: None,
+        duration_ms: Some(LONG),
+        host_only: false,
+    }
+}
+
+/// `trk00000001` and so on: 11 characters, as YouTube's.
+fn yt(n: u64) -> String {
+    format!("trk{n:08}")
+}
+
+#[derive(Default)]
+struct Sim {
+    queue: Vec<(u64, TrackInfo)>,
+    at: Option<usize>,
+    state: Playing,
+    pos: u64,
+    /// Until the sound of a load or seek comes.
+    silent: u64,
+    load_ms: u64,
+    seek_ms: u64,
+    broken: HashSet<String>,
+    next_item: u64,
+    loads: u32,
+    seeks: u32,
+}
+
+#[derive(Default)]
+struct Deck(RefCell<Sim>);
+
+impl Deck {
+    fn host(n: u64) -> Self {
+        let d = Self::default();
+        {
+            let mut s = d.0.borrow_mut();
+            s.queue = (1..=n).map(|i| (i, track(&yt(i)))).collect();
+            s.next_item = n + 1;
+            s.at = Some(0);
+            s.state = Playing::Playing;
+            s.load_ms = 300;
+            s.seek_ms = 50;
+        }
+        d
+    }
+
+    fn guest(load_ms: u64, seek_ms: u64) -> Self {
+        let d = Self::default();
+        d.0.borrow_mut().load_ms = load_ms;
+        d.0.borrow_mut().seek_ms = seek_ms;
+        d
+    }
+
+    fn run(&self, ms: u64) {
+        let mut s = self.0.borrow_mut();
+        if !matches!(s.state, Playing::Playing | Playing::Loading) {
+            return;
+        }
+        if s.silent > 0 {
+            s.silent = s.silent.saturating_sub(ms);
+            return;
+        }
+        s.state = Playing::Playing;
+        s.pos += ms;
+        let Some(at) = s.at else { return };
+        if s.pos >= LONG {
+            if at + 1 < s.queue.len() {
+                s.at = Some(at + 1);
+                s.pos -= LONG;
+            } else {
+                s.state = Playing::Idle;
+                s.pos = 0;
+            }
+        }
+    }
+
+    fn start(&self, item: u64, ms: u64, play: bool) -> bool {
+        let mut s = self.0.borrow_mut();
+        let Some(at) = s.queue.iter().position(|(i, _)| *i == item) else { return false };
+        s.at = Some(at);
+        s.pos = ms;
+        s.loads += 1;
+        s.silent = s.load_ms;
+        s.state = if s.broken.contains(s.queue[at].1.id.as_str()) {
+            Playing::Failed
+        } else if play {
+            Playing::Loading
+        } else {
+            Playing::Paused
+        };
+        true
+    }
+
+    fn see(&self) -> Spot {
+        let s = self.0.borrow();
+        Spot {
+            item: s.at.and_then(|a| s.queue.get(a)).map(|(i, _)| *i),
+            state: s.state,
+            pos_ms: s.pos,
+            duration_ms: LONG,
+            heard: s.silent == 0,
+            live: false,
+        }
+    }
+
+    fn go(&self, ms: u64) {
+        let mut s = self.0.borrow_mut();
+        s.pos = ms;
+        s.seeks += 1;
+        s.silent = s.seek_ms;
+    }
+
+    fn set(&self, state: Playing) {
+        self.0.borrow_mut().state = state;
+    }
+}
+
+impl HostDeck for Deck {
+    fn spot(&self) -> Spot {
+        self.see()
+    }
+    fn queue(&self) -> Vec<(u64, TrackInfo)> {
+        let s = self.0.borrow();
+        s.queue.iter().skip(s.at.unwrap_or(usize::MAX)).take(100).cloned().collect()
+    }
+    fn play(&self) {
+        self.set(Playing::Playing);
+    }
+    fn pause(&self) {
+        self.set(Playing::Paused);
+    }
+    fn seek(&self, ms: u64) {
+        self.go(ms);
+    }
+    fn next(&self) {
+        let next = {
+            let s = self.0.borrow();
+            s.at.and_then(|a| s.queue.get(a + 1)).map(|(i, _)| *i)
+        };
+        if let Some(i) = next {
+            self.start(i, 0, true);
+        }
+    }
+    fn jump(&self, item: u64) {
+        self.start(item, 0, true);
+    }
+    fn remove(&self, item: u64) {
+        self.0.borrow_mut().queue.retain(|(i, _)| *i != item);
+    }
+    fn place(&self, item: u64, after: Option<u64>) {
+        let mut s = self.0.borrow_mut();
+        let from = s.queue.iter().position(|(i, _)| *i == item).unwrap();
+        let moved = s.queue.remove(from);
+        let to = match after {
+            Some(a) => s.queue.iter().position(|(i, _)| *i == a).unwrap() + 1,
+            None => s.at.unwrap() + 1,
+        };
+        s.queue.insert(to, moved);
+    }
+    fn add(&self, tracks: Vec<TrackInfo>, next: bool) -> Vec<u64> {
+        let mut s = self.0.borrow_mut();
+        let mut to = if next { s.at.map_or(0, |a| a + 1) } else { s.queue.len() };
+        let mut items = Vec::new();
+        for t in tracks {
+            let item = s.next_item;
+            s.next_item += 1;
+            s.queue.insert(to, (item, t));
+            to += 1;
+            items.push(item);
+        }
+        items
+    }
+}
+
+impl GuestDeck for Deck {
+    fn spot(&self) -> Spot {
+        self.see()
+    }
+    fn set_queue(&self, items: Vec<(u64, TrackInfo)>) {
+        let here = self.see().item;
+        let mut s = self.0.borrow_mut();
+        s.queue = items;
+        s.at = s.queue.iter().position(|(i, _)| Some(*i) == here);
+        if s.at.is_none() {
+            s.state = Playing::Idle;
+        }
+    }
+    fn load(&self, item: u64, ms: u64, play: bool) -> bool {
+        self.start(item, ms, play)
+    }
+    fn play(&self) {
+        if self.see().state != Playing::Failed {
+            self.set(Playing::Playing);
+        }
+    }
+    fn pause(&self) {
+        self.set(Playing::Paused);
+    }
+    fn seek(&self, ms: u64) {
+        self.go(ms);
+    }
+    fn describe(&self, tracks: &[TrackId]) -> Vec<TrackInfo> {
+        tracks.iter().map(|t| track(t.as_str())).collect()
+    }
+}
+
+struct Member {
+    guest: Guest,
+    deck: Deck,
+    key: [u8; 32],
+    conn: Option<u32>,
+    /// One way.
+    delay: u64,
+    joined_at: u64,
+    over: Option<End>,
+    notes: Vec<Note>,
+}
+
+struct Room {
+    now: u64,
+    host: Host,
+    deck: Deck,
+    members: Vec<Member>,
+    /// (due, to the host?, conn, message)
+    air: Vec<(u64, bool, u32, Message)>,
+    next_conn: u32,
+    notes: Vec<Note>,
+    closed: HashSet<u32>,
+}
+
+impl Room {
+    fn new(tracks: u64) -> Self {
+        Self {
+            now: 0,
+            host: Host::new("Host".into(), SECRET),
+            deck: Deck::host(tracks),
+            members: Vec::new(),
+            air: Vec::new(),
+            next_conn: 100,
+            notes: Vec::new(),
+            closed: HashSet::new(),
+        }
+    }
+
+    /// Through the real encoder, as on the wire.
+    fn send(&mut self, delay: u64, to_host: bool, conn: u32, m: &Message) {
+        let m = wire::decode(&wire::encode(m).expect("encodes")).expect("decodes");
+        self.air.push((self.now + delay, to_host, conn, m));
+    }
+
+    fn connect(&mut self, i: usize) {
+        self.next_conn += 1;
+        let conn = self.next_conn;
+        let key = self.members[i].key;
+        let out = self.host.connected(self.now, conn, key, false);
+        self.host_out(out);
+        let m = &mut self.members[i];
+        m.conn = Some(conn);
+        let local = self.now - m.joined_at;
+        m.guest.connected(local);
+        let (hello, delay) = (m.guest.hello(), m.delay);
+        self.send(delay, true, conn, &hello);
+    }
+
+    fn join(&mut self, name: &str, delay: u64, deck: Deck) -> usize {
+        self.join_with(name, delay, deck, SECRET)
+    }
+
+    fn join_with(&mut self, name: &str, delay: u64, deck: Deck, secret: [u8; 16]) -> usize {
+        let i = self.members.len();
+        self.members.push(Member {
+            guest: Guest::new(0, name.into(), "0.0.0".into(), secret),
+            deck,
+            key: [i as u8 + 1; 32],
+            conn: None,
+            delay,
+            joined_at: self.now,
+            over: None,
+            notes: Vec::new(),
+        });
+        self.connect(i);
+        i
+    }
+
+    fn cut(&mut self, i: usize) {
+        let conn = self.members[i].conn.take().unwrap();
+        self.air.retain(|(_, _, c, _)| *c != conn);
+        let out = self.host.gone(self.now, conn);
+        self.host_out(out);
+        let local = self.now - self.members[i].joined_at;
+        let out = self.members[i].guest.lost(local);
+        self.guest_out(i, out);
+    }
+
+    fn host_out(&mut self, out: Vec<host::Out>) {
+        for o in out {
+            match o {
+                host::Out::Send(conn, m) => {
+                    let delay = self.members.iter().find(|m| m.conn == Some(conn)).map_or(0, |m| m.delay);
+                    self.send(delay, false, conn, &m);
+                }
+                host::Out::Close(conn) => {
+                    self.closed.insert(conn);
+                }
+                host::Out::Note(n) => self.notes.push(n),
+                host::Out::Changed => {}
+            }
+        }
+    }
+
+    fn guest_out(&mut self, i: usize, out: Vec<guest::Out>) {
+        for o in out {
+            match o {
+                guest::Out::Send(m) => {
+                    if let Some(conn) = self.members[i].conn {
+                        let delay = self.members[i].delay;
+                        self.send(delay, true, conn, &m);
+                    }
+                }
+                guest::Out::Note(n) => self.members[i].notes.push(n),
+                guest::Out::Over(e) => self.members[i].over = Some(e),
+                guest::Out::Admitted | guest::Out::Changed => {}
+            }
+        }
+    }
+
+    fn press(&mut self, i: usize, p: Press) {
+        let m = &mut self.members[i];
+        let out = m.guest.press(self.now - m.joined_at, p, &m.deck);
+        self.guest_out(i, out);
+    }
+
+    fn step(&mut self) {
+        self.now += STEP;
+        self.deck.run(STEP);
+        for m in &self.members {
+            m.deck.run(STEP);
+        }
+        let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.air).into_iter().partition(|a| a.0 <= self.now);
+        self.air = later;
+        for (_, to_host, conn, m) in due {
+            if to_host {
+                let out = self.host.message(self.now, conn, m, &self.deck);
+                self.host_out(out);
+            } else if let Some(i) = self.members.iter().position(|x| x.conn == Some(conn)) {
+                let me = &mut self.members[i];
+                let is_state = matches!(m, Message::State { .. });
+                let out = me.guest.message(self.now - me.joined_at, m, &me.deck);
+                if is_state {
+                    me.deck.set_queue(me.guest.deck_queue());
+                }
+                self.guest_out(i, out);
+            }
+        }
+        if self.now % 100 == 0 {
+            let out = self.host.tick(self.now, &self.deck);
+            self.host_out(out);
+            for i in 0..self.members.len() {
+                let me = &mut self.members[i];
+                if me.over.is_none() {
+                    let out = me.guest.tick(self.now - me.joined_at, &me.deck);
+                    self.guest_out(i, out);
+                }
+            }
+        }
+    }
+
+    fn run(&mut self, ms: u64) {
+        for _ in 0..ms / STEP {
+            self.step();
+        }
+    }
+
+    fn admit_all(&mut self) {
+        for k in self.host.knocks() {
+            let out = self.host.admit(self.now, k.id, true);
+            self.host_out(out);
+        }
+    }
+
+    /// A room with one guest who has been listening for a while.
+    fn pair(tracks: u64, delay: u64) -> Self {
+        let mut r = Self::new(tracks);
+        r.run(5_000);
+        r.join("Anna", delay, Deck::guest(700, 120));
+        r.run(1_000);
+        r.admit_all();
+        r.run(8_000);
+        r
+    }
+
+    fn apart(&self, i: usize) -> u64 {
+        let (h, g) = (self.deck.see(), self.members[i].deck.see());
+        assert_eq!(h.item, g.item, "the same item");
+        h.pos_ms.abs_diff(g.pos_ms)
+    }
+
+    fn assert_together(&self, i: usize) {
+        assert_eq!(self.members[i].deck.see().state, self.deck.see().state);
+        assert!(self.apart(i) <= 300, "{} ms apart", self.apart(i));
+    }
+}
+
+#[test]
+fn a_guest_waits_to_be_let_in_and_then_listens_at_the_same_place() {
+    let mut r = Room::new(3);
+    r.run(20_000);
+    let a = r.join("  Anna \n ", 60, Deck::guest(700, 120));
+    r.run(3_000);
+    assert_eq!(r.host.knocks()[0].name, "Anna");
+    assert!(!r.members[a].guest.is_admitted());
+    assert!(r.members[a].guest.members().is_empty(), "nothing is told before");
+    assert_eq!(r.members[a].deck.0.borrow().loads, 0);
+    r.admit_all();
+    r.run(8_000);
+    r.assert_together(a);
+    assert_eq!(r.members[a].guest.members().len(), 2);
+    assert_eq!(r.members[a].guest.me(), Some(1));
+    assert_eq!(r.host.members()[1].state, Listening::Listening);
+    assert_eq!(r.notes, [Note::Knock("Anna".into()), Note::Joined("Anna".into())]);
+}
+
+#[test]
+fn a_wrong_secret_a_refusal_and_a_full_room_tell_nothing() {
+    let mut r = Room::new(3);
+    let bad = r.join_with("Eve", 10, Deck::guest(0, 0), [8; 16]);
+    r.run(1_000);
+    assert_eq!(r.members[bad].over, Some(End::Refused(Refusal::Secret)));
+    assert!(r.host.knocks().is_empty());
+    let no = r.join("Bob", 10, Deck::guest(0, 0));
+    r.run(1_000);
+    let id = r.host.knocks()[0].id;
+    let out = r.host.admit(r.now, id, false);
+    r.host_out(out);
+    r.run(1_000);
+    assert_eq!(r.members[no].over, Some(End::Refused(Refusal::Removed)));
+    // The same device cannot ask again.
+    r.members[no].over = None;
+    r.connect(no);
+    r.run(1_000);
+    assert!(r.host.knocks().is_empty());
+    for n in ["a", "b", "c"] {
+        r.join(n, 10, Deck::guest(0, 0));
+        r.run(500);
+        r.admit_all();
+    }
+    let late = r.join("d", 10, Deck::guest(0, 0));
+    r.run(1_000);
+    assert_eq!(r.members[late].over, Some(End::Refused(Refusal::Full)));
+    assert_eq!(r.host.members().len(), 4);
+}
+
+#[test]
+fn strangers_time_out_and_cannot_pile_up() {
+    let mut r = Room::new(1);
+    for conn in 1..=4 {
+        assert!(r.host.connected(0, conn, [conn as u8; 32], false).is_empty());
+    }
+    assert_eq!(r.host.connected(0, 5, [5; 32], false), [host::Out::Close(5)]);
+    r.run(host::HELLO_MS + 200);
+    assert_eq!(r.closed.len(), 4);
+    let a = r.join("Anna", 10, Deck::guest(0, 0));
+    r.run(host::ADMIT_MS + 1_000);
+    assert!(r.host.knocks().is_empty());
+    r.run(20_000);
+    assert_eq!(r.members[a].over, Some(End::NoAnswer));
+}
+
+#[test]
+fn everything_the_host_does_happens_for_the_guest() {
+    let mut r = Room::pair(5, 80);
+    r.deck.set(Playing::Paused);
+    r.run(1_000);
+    r.assert_together(0);
+    r.deck.set(Playing::Playing);
+    r.run(5_000);
+    r.assert_together(0);
+    r.deck.go(40_000);
+    r.run(5_000);
+    r.assert_together(0);
+    r.deck.next();
+    r.host.queue_changed();
+    r.run(5_000);
+    assert_eq!(r.deck.see().item, Some(2));
+    r.assert_together(0);
+    r.deck.jump(5);
+    r.host.queue_changed();
+    r.run(5_000);
+    r.assert_together(0);
+}
+
+#[test]
+fn a_track_ends_for_both_without_a_new_load() {
+    let mut r = Room::pair(4, 80);
+    let loads = r.members[0].deck.0.borrow().loads;
+    r.run(170_000);
+    assert_eq!(r.deck.see().item, Some(4), "three borders passed");
+    r.assert_together(0);
+    assert_eq!(r.members[0].deck.0.borrow().loads, loads, "gapless on both sides");
+    // The end of the queue is an end for both.
+    r.run(60_000);
+    assert_eq!(r.deck.see().state, Playing::Idle);
+    assert!(!matches!(r.members[0].deck.see().state, Playing::Playing | Playing::Loading));
+}
+
+#[test]
+fn a_guest_controls_and_everybody_sees_who() {
+    let mut r = Room::pair(5, 80);
+    r.press(0, Press::Toggle);
+    r.run(1_000);
+    assert_eq!(r.deck.see().state, Playing::Paused);
+    r.assert_together(0);
+    r.press(0, Press::Toggle);
+    r.run(1_000);
+    r.press(0, Press::Seek(30_000));
+    r.run(5_000);
+    assert!(r.deck.see().pos_ms >= 30_000);
+    r.assert_together(0);
+    r.press(0, Press::Next);
+    r.run(5_000);
+    r.press(0, Press::Jump(4));
+    r.run(5_000);
+    assert_eq!(r.deck.see().item, Some(4));
+    r.assert_together(0);
+    let who = || "Anna".to_owned();
+    assert_eq!(
+        r.notes[2..],
+        [Note::Paused(who()), Note::Resumed(who()), Note::Moved(who()), Note::Skipped(who()), Note::Picked(who())]
+    );
+}
+
+#[test]
+fn two_people_skip_the_same_track_once() {
+    let mut r = Room::pair(6, 80);
+    r.join("Bob", 90, Deck::guest(400, 50));
+    r.run(1_000);
+    r.admit_all();
+    r.run(6_000);
+    r.press(0, Press::Next);
+    r.press(1, Press::Next);
+    r.run(6_000);
+    assert_eq!(r.deck.see().item, Some(2));
+    r.assert_together(0);
+    r.assert_together(1);
+}
+
+#[test]
+fn a_guest_adds_tracks_with_his_name_and_the_music_goes_on() {
+    let mut r = Room::pair(3, 80);
+    let loads = r.members[0].deck.0.borrow().loads;
+    let ids = |v: &[u64]| v.iter().map(|n| TrackId::new(yt(*n))).collect::<Vec<_>>();
+    r.press(0, Press::Add { tracks: ids(&[50]), next: true });
+    r.press(0, Press::Add { tracks: ids(&[60, 61]), next: false });
+    r.run(1_500);
+    let queue: Vec<&str> = r.members[0].guest.queue().iter().map(|q| q.track.id.as_str()).collect();
+    assert_eq!(queue, [yt(1), yt(50), yt(2), yt(3), yt(60), yt(61)]);
+    assert_eq!(r.members[0].guest.queue()[1].added_by.as_deref(), Some("Anna"));
+    assert_eq!(r.members[0].guest.queue()[2].added_by, None);
+    assert_eq!(r.members[0].deck.0.borrow().loads, loads);
+    r.assert_together(0);
+    // A file of the guest's own cannot be shared.
+    r.press(0, Press::Add { tracks: vec![TrackId::new("local123")], next: true });
+    r.run(500);
+    assert_eq!(r.members[0].guest.queue().len(), 6);
+    // Play a track: it comes next and the room goes to it.
+    r.press(0, Press::PlayTracks(ids(&[70, 71])));
+    r.run(5_000);
+    assert_eq!(r.members[0].guest.queue()[0].track.id.as_str(), yt(70));
+    r.assert_together(0);
+    let item = r.members[0].guest.queue()[1].item;
+    r.press(0, Press::Remove(item));
+    r.run(1_000);
+    assert!(r.members[0].guest.queue().iter().all(|q| q.item != item));
+}
+
+#[test]
+fn moving_an_item_puts_it_after_the_one_named() {
+    let mut r = Room::pair(4, 50);
+    r.press(0, Press::Place(4, Some(1)));
+    r.run(1_000);
+    let order = |r: &Room| r.members[0].guest.queue().iter().map(|q| q.item).collect::<Vec<_>>();
+    assert_eq!(order(&r), [1, 4, 2, 3]);
+    r.press(0, Press::Place(3, None));
+    r.run(1_000);
+    assert_eq!(order(&r), [1, 3, 4, 2]);
+    // The playing item and unknown ones stay.
+    r.press(0, Press::Place(1, Some(2)));
+    r.press(0, Press::Remove(1));
+    r.press(0, Press::Remove(99));
+    r.run(1_000);
+    assert_eq!(order(&r), [1, 3, 4, 2]);
+}
+
+#[test]
+fn with_host_only_a_guest_pauses_himself_and_may_still_add() {
+    let mut r = Room::pair(3, 80);
+    let out = r.host.set_host_only(true);
+    r.host_out(out);
+    r.run(500);
+    assert!(!r.members[0].guest.may_control());
+    for p in [Press::Next, Press::Seek(1), Press::Jump(3), Press::Remove(2)] {
+        r.press(0, p);
+    }
+    r.run(1_000);
+    assert_eq!(r.members[0].notes, vec![Note::HostOnly; 4]);
+    assert_eq!(r.deck.see().item, Some(1));
+    r.press(0, Press::Toggle);
+    r.run(4_000);
+    assert_eq!(r.deck.see().state, Playing::Playing, "the others play on");
+    assert_eq!(r.members[0].deck.see().state, Playing::Paused);
+    assert_eq!(r.host.members()[1].state, Listening::Paused);
+    r.press(0, Press::Toggle);
+    r.run(4_000);
+    r.assert_together(0);
+    r.press(0, Press::Add { tracks: vec![TrackId::new(yt(9))], next: false });
+    r.run(1_000);
+    assert_eq!(r.members[0].guest.queue().len(), 4);
+}
+
+#[test]
+fn a_dishonest_guest_is_refused_by_the_host_too() {
+    let mut r = Room::pair(3, 10);
+    let out = r.host.set_host_only(true);
+    r.host_out(out);
+    let conn = r.members[0].conn.unwrap();
+    let ask = |action| Message::Ask { id: 1, action };
+    let out = r.host.message(r.now, conn, ask(wire::Action::Skip { item: 1 }), &r.deck);
+    assert_eq!(out, [host::Out::Send(conn, Message::Answer { id: 1, result: wire::AskResult::Denied })]);
+    let mut closed = false;
+    for _ in 0..200 {
+        let out = r.host.message(r.now, conn, ask(wire::Action::Pause { item: 1 }), &r.deck);
+        closed |= out.contains(&host::Out::Close(conn));
+    }
+    assert!(closed, "a flood ends the connection");
+    assert_eq!(r.deck.see().state, Playing::Playing);
+}
+
+#[test]
+fn a_pause_that_is_the_guests_own_stays_his() {
+    // The sleep timer, a call: the player stops by itself.
+    let mut r = Room::pair(4, 80);
+    r.members[0].deck.set(Playing::Paused);
+    r.run(5_000);
+    assert_eq!(r.members[0].deck.see().state, Playing::Paused, "not started again by the room");
+    assert_eq!(r.deck.see().state, Playing::Playing);
+    // Meanwhile the room goes on to another track.
+    r.deck.next();
+    r.run(5_000);
+    r.press(0, Press::Play);
+    r.run(6_000);
+    r.assert_together(0);
+}
+
+#[test]
+fn a_lost_connection_goes_unnoticed_by_the_music_and_needs_no_new_admission() {
+    let mut r = Room::pair(4, 80);
+    r.run(30_000);
+    r.cut(0);
+    assert!(r.members[0].guest.is_away());
+    assert_eq!(r.host.members()[1].state, Listening::Offline);
+    // Over a track's border.
+    r.run(25_000);
+    assert_eq!(r.members[0].deck.see().state, Playing::Playing);
+    r.connect(0);
+    r.run(6_000);
+    assert!(r.host.knocks().is_empty());
+    r.assert_together(0);
+    assert_eq!(r.members[0].over, None);
+}
+
+#[test]
+fn a_connection_that_stays_away_ends_the_room_for_the_guest() {
+    let mut r = Room::pair(9, 80);
+    r.cut(0);
+    r.run(guest::RETURN_MS + 1_000);
+    assert_eq!(r.members[0].over, Some(End::Lost));
+    assert_eq!(r.host.members().len(), 1);
+    assert_eq!(r.notes.last(), Some(&Note::Left("Anna".into())));
+}
+
+#[test]
+fn a_new_connection_of_a_member_replaces_the_one_that_looks_alive() {
+    let mut r = Room::pair(3, 20);
+    let old = r.members[0].conn.unwrap();
+    r.connect(0);
+    r.run(1_000);
+    assert!(r.closed.contains(&old));
+    assert_eq!(r.host.members().len(), 2);
+    let out = r.host.gone(r.now, old);
+    assert!(out.is_empty(), "the late end of the old one changes nothing");
+    r.run(4_000);
+    r.assert_together(0);
+}
+
+#[test]
+fn a_track_that_fails_for_the_guest_is_waited_out() {
+    let mut r = Room::pair(4, 80);
+    r.members[0].deck.0.borrow_mut().broken.insert(yt(2));
+    r.deck.next();
+    r.run(5_000);
+    assert_eq!(r.members[0].deck.see().state, Playing::Failed);
+    assert!(r.members[0].guest.is_unavailable());
+    assert_eq!(r.host.members()[1].state, Listening::Unavailable);
+    assert_eq!(r.deck.see().state, Playing::Playing);
+    let loads = r.members[0].deck.0.borrow().loads;
+    r.run(5_000);
+    assert_eq!(r.members[0].deck.0.borrow().loads, loads, "not tried again and again");
+    r.deck.next();
+    r.run(5_000);
+    r.assert_together(0);
+}
+
+#[test]
+fn a_file_of_the_host_is_silent_for_guests() {
+    let mut r = Room::pair(3, 80);
+    r.deck.add(vec![track("local_file")], true);
+    r.deck.next();
+    r.host.queue_changed();
+    r.run(4_000);
+    assert!(r.members[0].guest.queue()[0].track.host_only);
+    assert!(r.members[0].guest.is_unavailable());
+    assert_ne!(r.members[0].deck.see().state, Playing::Playing);
+    r.deck.next();
+    r.host.queue_changed();
+    r.run(5_000);
+    r.assert_together(0);
+}
+
+#[test]
+fn a_stall_of_the_host_does_not_stop_the_guest() {
+    let mut r = Room::pair(3, 80);
+    r.deck.set(Playing::Stalled);
+    r.run(3_000);
+    assert_eq!(r.members[0].deck.see().state, Playing::Playing);
+    r.deck.set(Playing::Playing);
+    r.run(6_000);
+    r.assert_together(0);
+}
+
+#[test]
+fn removing_a_member_and_ending_the_room() {
+    let mut r = Room::pair(3, 20);
+    r.join("Bob", 20, Deck::guest(100, 50));
+    r.run(1_000);
+    r.admit_all();
+    r.run(1_000);
+    let anna = r.host.members()[1].id;
+    let out = r.host.remove(anna);
+    r.host_out(out);
+    r.run(1_000);
+    assert_eq!(r.members[0].over, Some(End::Removed));
+    assert!(r.host.remove(0).is_empty(), "not the host himself");
+    let conn = r.members[1].conn.unwrap();
+    let out = r.host.end();
+    assert!(out.contains(&host::Out::Send(conn, Message::Bye { reason: ByeReason::Ended })));
+    r.host_out(out);
+    r.run(500);
+    assert_eq!(r.members[1].over, Some(End::Ended));
+}
+
+#[test]
+fn an_older_or_unknown_member_is_told_so() {
+    let mut r = Room::new(1);
+    r.host.connected(0, 1, [1; 32], false);
+    let hello = Message::Hello { rev: 0, app: String::new(), name: "x".into(), secret: Secret::new(SECRET) };
+    let out = r.host.message(0, 1, hello, &r.deck);
+    assert!(matches!(out[0], host::Out::Send(1, Message::Refused { reason: Refusal::Version, .. })));
+    // An unknown message changes nothing.
+    let mut r = Room::pair(2, 20);
+    let conn = r.members[0].conn.unwrap();
+    assert!(r.host.message(r.now, conn, Message::Unknown, &r.deck).is_empty());
+}
+
+#[test]
+fn long_foreign_titles_still_fit_into_a_message() {
+    let mut r = Room::new(100);
+    for (_, t) in &mut r.deck.0.borrow_mut().queue {
+        t.title = "Ї".repeat(300);
+        t.artists = vec!["Щ".repeat(300); 20];
+    }
+    let a = r.join("Anna", 20, Deck::guest(300, 50));
+    r.run(1_000);
+    r.admit_all();
+    r.run(5_000);
+    let n = r.members[a].guest.queue().len();
+    assert!((2..100).contains(&n), "{n}");
+    r.assert_together(a);
+}
+
+#[test]
+fn a_long_evening_with_random_actions_ends_together() {
+    for seed in 1..=6u64 {
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut rnd = move |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % n
+        };
+        let mut r = Room::pair(40, 20 + rnd(150));
+        r.join("Bob", 20 + rnd(150), Deck::guest(200 + rnd(1_500), 50 + rnd(300)));
+        r.run(1_000);
+        r.admit_all();
+        r.run(6_000);
+        for _ in 0..60 {
+            let who = rnd(2) as usize;
+            match rnd(9) {
+                0 => r.press(who, Press::Toggle),
+                1 => r.press(who, Press::Next),
+                2 => r.press(who, Press::Seek(rnd(LONG))),
+                3 => r.press(who, Press::Add { tracks: vec![TrackId::new(yt(100 + rnd(900)))], next: rnd(2) == 0 }),
+                4 => {
+                    let q: Vec<u64> = r.members[who].guest.queue().iter().map(|q| q.item).collect();
+                    if q.len() > 3 {
+                        r.press(who, Press::Place(q[3], Some(q[1])));
+                    }
+                }
+                5 => r.deck.go(rnd(LONG)),
+                6 => {
+                    if r.members[who].conn.is_some() {
+                        r.cut(who);
+                        r.run(rnd(20_000));
+                        r.connect(who);
+                    }
+                }
+                _ => {}
+            }
+            r.host.queue_changed();
+            r.run(rnd(6_000));
+        }
+        if r.deck.see().state == Playing::Paused {
+            r.deck.set(Playing::Playing);
+        }
+        r.deck.go(1_000);
+        r.run(15_000);
+        assert_eq!(r.deck.see().state, Playing::Playing, "seed {seed}");
+        let of = |g: &Guest| g.queue().iter().map(|q| q.item).collect::<Vec<_>>();
+        assert_eq!(of(&r.members[0].guest), of(&r.members[1].guest), "seed {seed}");
+        r.assert_together(0);
+        r.assert_together(1);
+    }
+}
+
+#[test]
+fn few_corrections_in_a_quiet_hour() {
+    let mut r = Room::pair(70, 120);
+    let (loads, seeks) = {
+        let s = r.members[0].deck.0.borrow();
+        (s.loads, s.seeks)
+    };
+    let mut apart = 0u32;
+    for _ in 0..3_600 {
+        r.run(1_000);
+        let (h, g) = (r.deck.see(), r.members[0].deck.see());
+        if h.item != g.item || h.pos_ms.abs_diff(g.pos_ms) > 300 {
+            apart += 1;
+        }
+    }
+    let s = r.members[0].deck.0.borrow();
+    assert!(apart < 180, "{apart} of 3600 seconds apart");
+    assert_eq!(s.loads, loads);
+    assert!(s.seeks - seeks <= 60, "{} seeks", s.seeks - seeks);
+}
+
+#[test]
+fn rights_the_guest_does_not_know_are_the_hosts() {
+    let mut r = Room::pair(2, 20);
+    let conn = r.members[0].conn.unwrap();
+    let state = Message::State {
+        rev: 1,
+        epoch: 1,
+        revision: 999,
+        queue: vec![],
+        plan: None,
+        members: vec![],
+        you: None,
+        rights: Rights::Unknown,
+    };
+    r.send(0, false, conn, &state);
+    r.run(100);
+    assert!(!r.members[0].guest.may_control());
+    let _: HashMap<u64, String> = r.host.added_by().clone();
+}

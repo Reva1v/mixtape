@@ -13,6 +13,11 @@ links = "tauri-plugin-mixtape"
 [lib]
 name = "mixtape_session"
 
+[features]
+# Listening rooms (specs/019-listening-rooms): brings iroh. Off by default, so Droplet Island has
+# neither the code nor the dependency; the Mixtape app turns it on in its own features.
+rooms = ["dep:mixtape-room", "dep:mixtape-room-link", "dep:getrandom"]
+
 [build-dependencies]
 tauri-plugin = { version = "2.7", features = ["build"] }
 serde_json.workspace = true
@@ -28,6 +33,9 @@ mixtape-win.workspace = true
 mixtape-yt.workspace = true
 mixtape-sync.workspace = true
 mixtape-recognize.workspace = true
+mixtape-room = { workspace = true, optional = true }
+mixtape-room-link = { workspace = true, optional = true }
+getrandom = { version = "0.4", optional = true }
 tauri = { version = "2.12" }
 serde.workspace = true
 serde_json.workspace = true

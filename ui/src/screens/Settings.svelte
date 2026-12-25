@@ -29,6 +29,8 @@
   import { updates } from "$lib/stores/updates.svelte";
   import Switch from "$lib/ui/Switch.svelte";
   import { eq } from "$lib/stores/eq.svelte";
+  import { room } from "$lib/stores/room.svelte";
+  import IconRooms from "~icons/solar/users-group-rounded-linear";
   import IconEq from "~icons/solar/tuning-linear";
   import Slider from "$lib/ui/Slider.svelte";
   import IntegrationsSettings from "$lib/ui/IntegrationsSettings.svelte";
@@ -290,6 +292,12 @@
         </div>
       {/snippet}
       {@render row(t.eq.title, t.eq.hint, eqControls, IconEq)}
+      {#if room.available}
+        {#snippet roomSwitch()}
+          <Switch checked={(p as { rooms?: boolean }).rooms !== false} label={t.room.settingTitle} onchange={(v) => void room.setEnabled(v)} />
+        {/snippet}
+        {@render row(t.room.settingTitle, t.room.settingHint, roomSwitch, IconRooms)}
+      {/if}
       {#snippet streamLinksSelect()}
         <Select
           value={p.streamLinks}

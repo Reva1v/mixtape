@@ -13,9 +13,11 @@
     /** Mouse wheel step; defaults to 5 % of `max`. */
     wheelStep?: number;
     class?: string;
+    /** Shows the value and takes no input. */
+    disabled?: boolean;
   }
 
-  let { value, max = 1, label, valueText, oninput, onchange, wheelStep, class: cls = "" }: Props = $props();
+  let { value, max = 1, label, valueText, oninput, onchange, wheelStep, class: cls = "", disabled = false }: Props = $props();
 
   let track: HTMLDivElement;
   let dragging = $state(false);
@@ -29,7 +31,7 @@
   }
 
   function down(e: PointerEvent) {
-    if (e.button !== 0) return;
+    if (disabled || e.button !== 0) return;
     track.setPointerCapture(e.pointerId);
     dragging = true;
     dragValue = valueAt(e.clientX);
@@ -47,7 +49,7 @@
   }
   // Wheel up raises, wheel down lowers; the page under the slider does not scroll.
   function wheel(e: WheelEvent) {
-    if (!onchange || e.deltaY === 0) return;
+    if (disabled || !onchange || e.deltaY === 0) return;
     e.preventDefault();
     e.stopPropagation();
     const step = wheelStep ?? max / 20;
@@ -57,6 +59,7 @@
   }
 
   function key(e: KeyboardEvent) {
+    if (disabled) return;
     const step = max / 20;
     if (e.key === "ArrowRight" || e.key === "ArrowUp") onchange?.(Math.min(max, value + step));
     else if (e.key === "ArrowLeft" || e.key === "ArrowDown") onchange?.(Math.max(0, value - step));
@@ -69,13 +72,14 @@
 <div
   bind:this={track}
   role="slider"
-  tabindex="0"
+  tabindex={disabled ? -1 : 0}
+  aria-disabled={disabled || undefined}
   aria-label={label}
   aria-valuemin={0}
   aria-valuemax={100}
   aria-valuenow={Math.round(pct)}
   aria-valuetext={valueText}
-  class="group relative flex h-4 cursor-pointer items-center {cls}"
+  class="relative flex h-4 items-center {disabled ? '' : 'group cursor-pointer'} {cls}"
   onpointerdown={down}
   onpointermove={move}
   onpointerup={up}

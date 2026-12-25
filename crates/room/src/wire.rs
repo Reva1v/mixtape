@@ -62,6 +62,9 @@ pub enum Message {
         queue: Vec<QueueItem>,
         plan: Option<Plan>,
         members: Vec<Member>,
+        /// The receiver's own id among them.
+        #[serde(default)]
+        you: Option<u32>,
         rights: Rights,
     },
     /// Host: the common place.
@@ -513,6 +516,7 @@ mod tests {
                     link: Link::Direct,
                 })
                 .collect(),
+            you: Some(1),
             rights: Rights::Everyone,
         }
     }
@@ -875,6 +879,7 @@ mod tests {
                 state: Listening::Listening,
                 link: Link::Relay,
             }],
+            you: Some(1),
             rights: Rights::HostOnly,
         };
         let text = format!("a{}", "b".repeat(MAX_TEXT_CHARS - 1));

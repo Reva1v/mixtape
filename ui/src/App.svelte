@@ -1,7 +1,7 @@
 <script lang="ts">
   import { net } from "$lib/stores/net.svelte";
   import { updates } from "$lib/stores/updates.svelte";
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { router, type Route } from "$lib/stores/router.svelte";
   import type { SharedLink } from "$lib/ipc/bindings/SharedLink";
   import { layout } from "$lib/stores/layout.svelte";
@@ -30,6 +30,8 @@
   import ContinueHint from "$lib/ui/ContinueHint.svelte";
   import { carry } from "$lib/stores/carry.svelte";
   import { eq } from "$lib/stores/eq.svelte";
+  import { room } from "$lib/stores/room.svelte";
+  import RoomPanel from "$lib/ui/room/RoomPanel.svelte";
   import EqPanel from "$lib/ui/eq/EqPanel.svelte";
   import ConnectAccount from "$lib/ui/ConnectAccount.svelte";
   import ImportUrlModal from "$lib/ui/ImportUrlModal.svelte";
@@ -54,6 +56,14 @@
    * floats there too. */
   const eqAsPage = $derived(embedded && !(layout.fullscreen && player.track));
 
+  // The room panel stands where the equalizer does: opening one closes the other.
+  $effect(() => {
+    if (eq.open) untrack(() => (room.open = false));
+  });
+  $effect(() => {
+    if (room.open) untrack(() => (eq.open = false));
+  });
+
   // The page covers the others, so going to one of them leaves it.
   onMount(() => router.onChange(() => { if (eqAsPage) eq.open = false; }));
 
@@ -65,6 +75,7 @@
     void updates.init();
     void mini.init();
     void carry.init().catch((e) => console.error("carry init failed", e));
+    void room.init().catch((e) => console.error("room init failed", e));
     // The bar's button and the Settings switch show whether the equalizer is on.
     void eq.start();
     const un = on<{ level: "info" | "error"; text: string }>("toast", (e) => toasts.push(e.text, e.level));
@@ -293,6 +304,9 @@
 
 {#if eq.open && !layout.mini && !eqAsPage}
   <EqPanel />
+{/if}
+{#if room.open && !layout.mini}
+  <RoomPanel />
 {/if}
 
 <ContextMenu />

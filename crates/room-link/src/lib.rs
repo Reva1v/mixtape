@@ -146,9 +146,9 @@ impl Host {
         self.ep.close().await;
     }
 
-    #[cfg(test)]
-    fn local_addr(&self) -> SocketAddr {
-        *self.ep.addr().ip_addrs().next().expect("bound")
+    /// Where a room opened with [`Options::local`] listens.
+    pub fn local_addr(&self) -> Option<SocketAddr> {
+        self.ep.addr().ip_addrs().next().copied()
     }
 }
 
@@ -176,6 +176,18 @@ impl Guest {
             addr = addr.with_relay_url(r.parse().map_err(|_| LinkError::BadAddress)?);
         }
         self.connect_to(addr, hello, limit).await
+    }
+
+    /// Tests on one machine: the host's address instead of a relay.
+    pub async fn connect_local(
+        &self,
+        key: &[u8; 32],
+        at: SocketAddr,
+        hello: &[u8],
+        limit: Duration,
+    ) -> Result<Link> {
+        let id = PublicKey::from_bytes(key).map_err(|_| LinkError::BadAddress)?;
+        self.connect_to(EndpointAddr::new(id).with_ip_addr(at), hello, limit).await
     }
 
     async fn connect_to(&self, addr: EndpointAddr, hello: &[u8], limit: Duration) -> Result<Link> {
@@ -227,62 +239,116 @@ pub struct Link {
 
 impl Link {
     pub async fn send(&mut self, frame: &[u8]) -> Result<()> {
-        let len = u32::try_from(frame.len())
-            .ok()
-            .filter(|_| frame.len() <= MAX_FRAME)
-            .ok_or(LinkError::TooLarge(frame.len()))?;
-        let closed = |e: String| LinkError::Closed(e);
-        let mut buf = Vec::with_capacity(4 + frame.len());
-        buf.extend_from_slice(&len.to_be_bytes());
-        buf.extend_from_slice(frame);
-        self.send
-            .write_all(&buf)
-            .await
-            .map_err(|e| closed(e.to_string()))
+        write_frame(&mut self.send, frame).await
     }
 
     /// The length is checked before memory is taken. Not cancel-safe: a dropped call may lose
     /// half a frame, so give up on the link after a timeout.
     pub async fn recv(&mut self) -> Result<Vec<u8>> {
-        let mut len = [0; 4];
-        self.recv
-            .read_exact(&mut len)
-            .await
-            .map_err(|e| LinkError::Closed(e.to_string()))?;
-        let len = u32::from_be_bytes(len) as usize;
-        if len > MAX_FRAME {
-            self.conn.close(1u8.into(), b"frame");
-            return Err(LinkError::TooLarge(len));
-        }
-        let mut buf = vec![0; len];
-        self.recv
-            .read_exact(&mut buf)
-            .await
-            .map_err(|e| LinkError::Closed(e.to_string()))?;
-        Ok(buf)
+        read_frame(&self.conn, &mut self.recv).await
     }
 
     /// The path in use now; `None` while nothing is selected.
     pub fn path(&self) -> Option<PathState> {
-        let paths = self.conn.paths();
-        let p = paths.iter().find(|p| p.is_selected())?;
-        Some(PathState {
-            kind: match p.remote_addr() {
-                TransportAddr::Relay(_) => PathKind::Relay,
-                _ => PathKind::Direct,
-            },
-            rtt: p.rtt(),
-        })
+        path_of(&self.conn)
     }
-
     pub fn close(self) {
         self.conn.close(0u8.into(), b"bye");
+    }
+
+    /// The other side's key, proved by the handshake.
+    pub fn peer(&self) -> [u8; 32] {
+        *self.conn.remote_id().as_bytes()
+    }
+
+    /// For a reader and a writer that work at the same time.
+    pub fn split(self) -> (Sender, Receiver) {
+        (
+            Sender { conn: self.conn.clone(), send: self.send },
+            Receiver { conn: self.conn, recv: self.recv },
+        )
     }
 
     /// Waits until the other side has closed.
     pub async fn closed(&self) {
         self.conn.closed().await;
     }
+}
+
+/// The writing half of a [`Link`].
+pub struct Sender {
+    conn: Connection,
+    send: SendStream,
+}
+
+impl Sender {
+    pub async fn send(&mut self, frame: &[u8]) -> Result<()> {
+        write_frame(&mut self.send, frame).await
+    }
+
+    pub fn path(&self) -> Option<PathState> {
+        path_of(&self.conn)
+    }
+
+    /// Ends the connection once the other side has read what was sent, or after `limit`.
+    pub async fn finish(mut self, limit: Duration) {
+        if self.send.finish().is_ok() {
+            let _ = tokio::time::timeout(limit, self.send.stopped()).await;
+        }
+        self.conn.close(0u8.into(), b"bye");
+    }
+}
+
+/// The reading half of a [`Link`].
+pub struct Receiver {
+    conn: Connection,
+    recv: RecvStream,
+}
+
+impl Receiver {
+    /// As [`Link::recv`].
+    pub async fn recv(&mut self) -> Result<Vec<u8>> {
+        read_frame(&self.conn, &mut self.recv).await
+    }
+}
+
+async fn write_frame(to: &mut SendStream, frame: &[u8]) -> Result<()> {
+    let len = u32::try_from(frame.len())
+        .ok()
+        .filter(|_| frame.len() <= MAX_FRAME)
+        .ok_or(LinkError::TooLarge(frame.len()))?;
+    let mut buf = Vec::with_capacity(4 + frame.len());
+    buf.extend_from_slice(&len.to_be_bytes());
+    buf.extend_from_slice(frame);
+    to.write_all(&buf)
+        .await
+        .map_err(|e| LinkError::Closed(e.to_string()))
+}
+
+async fn read_frame(conn: &Connection, from: &mut RecvStream) -> Result<Vec<u8>> {
+    let closed = |e: iroh::endpoint::ReadExactError| LinkError::Closed(e.to_string());
+    let mut len = [0; 4];
+    from.read_exact(&mut len).await.map_err(closed)?;
+    let len = u32::from_be_bytes(len) as usize;
+    if len > MAX_FRAME {
+        conn.close(1u8.into(), b"frame");
+        return Err(LinkError::TooLarge(len));
+    }
+    let mut buf = vec![0; len];
+    from.read_exact(&mut buf).await.map_err(closed)?;
+    Ok(buf)
+}
+
+fn path_of(conn: &Connection) -> Option<PathState> {
+    let paths = conn.paths();
+    let p = paths.iter().find(|p| p.is_selected())?;
+    Some(PathState {
+        kind: match p.remote_addr() {
+            TransportAddr::Relay(_) => PathKind::Relay,
+            _ => PathKind::Direct,
+        },
+        rtt: p.rtt(),
+    })
 }
 
 #[cfg(test)]
@@ -302,7 +368,7 @@ mod tests {
         let host = Host::open(&local()).await.unwrap();
         let guest = Guest::open(&local()).await.unwrap();
         let addr = EndpointAddr::new(PublicKey::from_bytes(&host.key()).unwrap())
-            .with_ip_addr(host.local_addr());
+            .with_ip_addr(host.local_addr().unwrap());
         (host, guest, addr)
     }
 
@@ -374,5 +440,31 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(Host::open(&o).await.err(), Some(LinkError::BadAddress));
+    }
+
+    #[tokio::test]
+    async fn halves_work_at_once_and_the_last_words_arrive() {
+        let (host, guest, addr) = pair().await;
+        let (h, g) = tokio::join!(host.accept(), guest.connect_to(addr, b"hi", LIMIT));
+        let (h, g) = (h.unwrap(), g.unwrap());
+        assert_ne!(h.peer(), host.key());
+        assert_eq!(g.peer(), host.key());
+        let ((mut htx, mut hrx), (gtx, mut grx)) = (h.split(), g.split());
+        assert_eq!(hrx.recv().await.unwrap(), b"hi");
+        assert_eq!(gtx.path().unwrap().kind, PathKind::Direct);
+        // More than fits on the way: the writer waits for the reader.
+        let end = tokio::spawn(async move {
+            for _ in 0..50 {
+                htx.send(&vec![3; 40_000]).await.unwrap();
+            }
+            htx.send(b"bye").await.unwrap();
+            htx.finish(LIMIT).await;
+        });
+        for _ in 0..50 {
+            assert_eq!(grx.recv().await.unwrap().len(), 40_000);
+        }
+        assert_eq!(grx.recv().await.unwrap(), b"bye");
+        assert!(matches!(grx.recv().await, Err(LinkError::Closed(_))));
+        end.await.unwrap();
     }
 }

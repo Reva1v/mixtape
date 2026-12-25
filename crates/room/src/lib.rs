@@ -22,7 +22,10 @@
 )]
 
 pub mod clock;
+pub mod deck;
 pub mod follow;
+pub mod guest;
+pub mod host;
 pub mod invite;
 pub mod limits;
 pub mod plan;

@@ -328,6 +328,10 @@ async fn play_linked(st: &Arc<Session>, id: TrackId) -> CmdResult<()> {
     }
     let st = st.clone();
     super::blocking(move || {
+        #[cfg(feature = "rooms")]
+        if st.room.press(|| crate::room::Press::PlayTracks(vec![track.id.clone()])) {
+            return Ok(());
+        }
         let player = st.player()?;
         let had_current = player.edit_queue(|q| {
             let had = q.current().is_some();

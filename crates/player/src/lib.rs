@@ -16,7 +16,7 @@ pub use autoplay::{AUTOPLAY_AHEAD, AUTOPLAY_TIMEOUT, Autoplay, AutoplayRequest};
 pub use eq_settings::{EqOutput, EqPreset, EqSettings, OutputCorrection, ProfileRef};
 pub use listen::Listen;
 pub use mix::{Cursor, CursorUpdate, Feed, MixChip, MixPage, MixSession, MorePage, MoreRequest};
-pub use player::{EndPreview, EventSink, Player, PlayerEvent, Snapshot};
+pub use player::{EndPreview, EventSink, Gate, Player, PlayerEvent, Snapshot, Spot, UserAction};
 pub use prefetch::{OpenError, Opened, StreamProvider};
 pub use queue::{Origin, Pass, Queue, QueueContext, QueueItem, QueueParts, Repeat};
 pub use sleep::{
