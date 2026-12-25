@@ -14,6 +14,10 @@ const OUTBOX: usize = 64;
 const LAST_WORDS: Duration = Duration::from_secs(2);
 const PATH_EVERY: Duration = Duration::from_secs(2);
 const CONNECT: Duration = Duration::from_secs(20);
+/// A member says a few things a second at most; who says more is read slowly.
+const READ_PER_SECOND: u32 = 40;
+/// Handshakes under way.
+const DOORS: usize = 8;
 /// Between two tries to come back.
 const AGAIN: Duration = Duration::from_secs(3);
 
@@ -70,7 +74,15 @@ pub(super) fn attach(conn: u32, link: Link, inbox: &Inbox) {
     });
     let to_room = inbox.clone();
     tokio::spawn(async move {
+        let (mut second, mut read) = (tokio::time::Instant::now(), 0u32);
         while let Ok(body) = rx.recv().await {
+            if second.elapsed() >= Duration::from_secs(1) {
+                (second, read) = (tokio::time::Instant::now(), 0);
+            }
+            read += 1;
+            if read > READ_PER_SECOND {
+                tokio::time::sleep_until(second + Duration::from_secs(1)).await;
+            }
             // What cannot be read is dropped; a room goes on (spec, story 5).
             if let Ok(message) = wire::decode(&body)
                 && !to_room.send(Ev::Message { conn, message })
@@ -78,19 +90,31 @@ pub(super) fn attach(conn: u32, link: Link, inbox: &Inbox) {
                 break;
             }
         }
-        to_room.send(Ev::Gone { conn });
+        // The room must hear of this, however busy it is.
+        while !to_room.send(Ev::Gone { conn }) && !to_room.is_over() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     });
 }
 
 /// Lets connections in until `over`.
 pub(super) async fn serve(host: Host, inbox: Inbox, mut over: watch::Receiver<bool>) {
-    let next = AtomicU32::new(1);
+    let next = Arc::new(AtomicU32::new(1));
+    let doors = Arc::new(tokio::sync::Semaphore::new(DOORS));
     loop {
         tokio::select! {
-            link = host.accept() => match link {
-                Some(link) => attach(next.fetch_add(1, Ordering::Relaxed), link, &inbox),
-                None => break,
-            },
+            knock = host.knock() => {
+                let Some(knock) = knock else { break };
+                // One who is slow at the door does not keep the others out.
+                let Ok(door) = doors.clone().try_acquire_owned() else { continue };
+                let (next, inbox) = (next.clone(), inbox.clone());
+                tokio::spawn(async move {
+                    if let Some(link) = knock.finish().await {
+                        attach(next.fetch_add(1, Ordering::Relaxed), link, &inbox);
+                    }
+                    drop(door);
+                });
+            }
             _ = over.changed() => break,
         }
     }

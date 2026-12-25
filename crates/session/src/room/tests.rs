@@ -79,7 +79,7 @@ fn side(tracks: std::ops::Range<usize>) -> (Side, std::sync::mpsc::Receiver<Ev>,
         }
     });
     let player = Player::start(db.clone(), dir.path().to_path_buf(), sink, Some(Arc::new(Never))).unwrap();
-    let deck = Deck { player: player.clone(), db: db.clone(), audio: Default::default() };
+    let deck = Deck::new(player.clone(), db.clone(), Default::default());
     (Side { _dir: dir, db, player, stage: Arc::default(), inbox }, rx, deck)
 }
 
@@ -149,9 +149,9 @@ async fn let_in(p: Pair) -> Pair {
 }
 
 fn leave_and_wait(s: &Side) {
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    assert!(s.inbox.send(Ev::Leave(tx)));
-    rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    let start = Instant::now();
+    s.inbox.leave(Duration::from_secs(3));
+    assert!(start.elapsed() < Duration::from_secs(3) && s.stage.closed.load(Ordering::SeqCst));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -169,6 +169,7 @@ async fn a_guest_gets_the_queue_controls_the_host_and_leaves_with_his_own() {
     until("a skip by the guest", || p.host.player.current_track().unwrap().id == id(2)).await;
     until("it comes back", || p.guest.player.spot().current == p.host.player.spot().current).await;
     p.guest.inbox.send(Ev::Press(Press::Add { tracks: vec![id(101)], next: true }));
+    until("the host completes it", || p.host.stage.unknown.lock().unwrap().contains(&id(101))).await;
     until("an added track", || p.host.player.queued_ids().contains(&id(101))).await;
     until("his name", || p.guest.stage.last().added_by.values().any(|n| n == "Anna")).await;
     assert_eq!(p.host.db.read(|c| repo::track(c, &id(101))).unwrap().unwrap().title, "Song 101");
@@ -262,4 +263,23 @@ fn the_invitation_can_be_read_back_and_says_whose_it_is() {
     for bad in ["", "привет", &text[..text.len() / 2]] {
         assert_eq!(room_check(bad.to_owned()).unwrap_err().kind, ErrorKind::Invalid);
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flood_neither_stops_the_room_nor_keeps_the_host_in_it() {
+    let p = admitted().await;
+    let flood = p.host.inbox.clone();
+    let stop = Arc::new(AtomicBool::new(false));
+    let done = stop.clone();
+    std::thread::spawn(move || {
+        while !done.load(Ordering::SeqCst) {
+            flood.send(Ev::Message { conn: 77, message: wire::Message::Unknown });
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    p.host.player.next();
+    until("the plan still goes out", || p.guest.player.spot().current == p.host.player.spot().current).await;
+    let host = p.host;
+    tokio::task::spawn_blocking(move || leave_and_wait(&host)).await.unwrap();
+    stop.store(true, Ordering::SeqCst);
 }

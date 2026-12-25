@@ -11,7 +11,8 @@ use mixtape_room::guest::{self, End, Guest, Press};
 use mixtape_room::host::{self, Host};
 use mixtape_room::wire::{ByeReason, Link, Listening, Member, Message};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::time::{Duration, Instant};
 
@@ -29,17 +30,34 @@ pub enum Ev {
     Admit(u32, bool),
     Remove(u32),
     HostOnly(bool),
-    /// The user ends or leaves the room; answered when it is done.
-    Leave(SyncSender<()>),
 }
 
+/// Set when the user ends or leaves the room; answered when it is done. Not an event, so that no
+/// crowd of events can keep him in.
+type Leave = Arc<Mutex<Option<SyncSender<()>>>>;
+
 #[derive(Clone)]
-pub struct Inbox(SyncSender<Ev>);
+pub struct Inbox(SyncSender<Ev>, Leave, Arc<AtomicBool>);
 
 impl Inbox {
     pub fn channel() -> (Self, Receiver<Ev>) {
         let (tx, rx) = sync_channel(INBOX);
-        (Self(tx), rx)
+        (Self(tx, Leave::default(), Arc::default()), rx)
+    }
+
+    /// Ends the room and waits until it is over, `limit` at most.
+    pub fn leave(&self, limit: Duration) {
+        let (tx, rx) = sync_channel(1);
+        *self.1.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+        let _ = rx.recv_timeout(limit);
+    }
+
+    pub fn is_over(&self) -> bool {
+        self.2.load(Ordering::SeqCst)
+    }
+
+    fn leaving(&self) -> Option<SyncSender<()>> {
+        self.1.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 
     /// `false` when the room is over (or drowning in events).
@@ -79,6 +97,7 @@ struct Actor {
     inbox: Inbox,
     /// A guest: his own connection, relayed or not.
     relay: bool,
+    next_tick: Instant,
 }
 
 /// Runs the room until it ends; `over` stops the network side when dropped.
@@ -91,6 +110,7 @@ pub fn run(role: Role, deck: Deck, stage: Arc<dyn Stage>, inbox: Inbox, rx: Rece
         shown: None,
         inbox,
         relay: false,
+        next_tick: Instant::now(),
     };
     let (ended, answer) = match role {
         Role::Host { room, invite } => a.host(room, invite, &rx),
@@ -99,6 +119,7 @@ pub fn run(role: Role, deck: Deck, stage: Arc<dyn Stage>, inbox: Inbox, rx: Rece
     // The queued last words are still sent: the writers see their queues end.
     a.outs.clear();
     let _ = over.send(true);
+    a.inbox.2.store(true, Ordering::SeqCst);
     a.stage.closed();
     a.stage.show(RoomView { ended, ..RoomView::default() });
     if let Some(tx) = answer {
@@ -113,10 +134,32 @@ impl Actor {
         u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
+    /// The next event, or `None` when a tick is due: events, however many, do not put it off.
+    fn next(&mut self, rx: &Receiver<Ev>) -> Result<Option<Ev>, ()> {
+        let wait = self.next_tick.saturating_duration_since(Instant::now());
+        if !wait.is_zero() {
+            match rx.recv_timeout(wait) {
+                Ok(ev) => return Ok(Some(ev)),
+                Err(RecvTimeoutError::Disconnected) => return Err(()),
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
+        self.next_tick = Instant::now() + TICK;
+        Ok(None)
+    }
+
     fn show(&mut self, view: RoomView) {
         if self.shown.as_ref() != Some(&view) {
             self.shown = Some(view.clone());
             self.stage.show(view);
+        }
+    }
+
+    /// Tracks this library met here first get their covers and true names.
+    fn complete(&self) {
+        let new = self.deck.take_fresh();
+        if !new.is_empty() {
+            self.stage.unknown(new);
         }
     }
 
@@ -125,36 +168,39 @@ impl Actor {
     fn host(&mut self, mut room: Host, invite: String, rx: &Receiver<Ev>) -> Ended {
         self.deck.player.set_plain_transitions(true);
         let answer = loop {
-            let ev = rx.recv_timeout(TICK);
+            if let Some(tx) = self.inbox.leaving() {
+                break Some(tx);
+            }
+            let ev = self.next(rx);
             let now = self.now();
             // Messages carry times of at most a day.
             if now >= mixtape_room::MAX_TIME_MS {
                 break None;
             }
             let out = match ev {
-                Ok(Ev::Connected { conn, key, relay, out }) => {
+                Ok(Some(Ev::Connected { conn, key, relay, out })) => {
                     self.outs.insert(conn, out);
                     room.connected(now, conn, key, relay)
                 }
-                Ok(Ev::Message { conn, message }) => room.message(now, conn, message, &self.deck),
-                Ok(Ev::Path { conn, relay }) => room.path(conn, relay),
-                Ok(Ev::Gone { conn }) => {
+                Ok(Some(Ev::Message { conn, message })) => room.message(now, conn, message, &self.deck),
+                Ok(Some(Ev::Path { conn, relay })) => room.path(conn, relay),
+                Ok(Some(Ev::Gone { conn })) => {
                     self.outs.remove(&conn);
                     room.gone(now, conn)
                 }
-                Ok(Ev::QueueChanged) => {
+                Ok(Some(Ev::QueueChanged)) => {
                     room.queue_changed();
                     room.tick(now, &self.deck)
                 }
-                Ok(Ev::Admit(id, allow)) => room.admit(now, id, allow),
-                Ok(Ev::Remove(id)) => room.remove(id),
-                Ok(Ev::HostOnly(on)) => room.set_host_only(on),
-                Ok(Ev::Press(_)) => Vec::new(),
-                Ok(Ev::Leave(tx)) => break Some(tx),
-                Err(RecvTimeoutError::Timeout) => room.tick(now, &self.deck),
-                Err(RecvTimeoutError::Disconnected) => break None,
+                Ok(Some(Ev::Admit(id, allow))) => room.admit(now, id, allow),
+                Ok(Some(Ev::Remove(id))) => room.remove(id),
+                Ok(Some(Ev::HostOnly(on))) => room.set_host_only(on),
+                Ok(Some(Ev::Press(_))) => Vec::new(),
+                Ok(None) => room.tick(now, &self.deck),
+                Err(()) => break None,
             };
             self.host_out(out, now, &mut room);
+            self.complete();
             let view = host_view(&room, &invite);
             self.show(view);
         };
@@ -191,27 +237,30 @@ impl Actor {
         let mut current: Option<u32> = None;
         let mut taken = false;
         let ended = loop {
-            let ev = rx.recv_timeout(TICK);
+            if let Some(tx) = self.inbox.leaving() {
+                break (None, Some(tx));
+            }
+            let ev = self.next(rx);
             let now = self.now();
             let mut state = false;
             let out = match ev {
-                Ok(Ev::Connected { conn, relay, out, .. }) => {
+                Ok(Some(Ev::Connected { conn, relay, out, .. })) => {
                     self.outs.clear();
                     self.outs.insert(conn, out);
                     current = Some(conn);
                     self.relay = relay;
                     room.connected(now)
                 }
-                Ok(Ev::Message { conn, message }) if current == Some(conn) => {
+                Ok(Some(Ev::Message { conn, message })) if current == Some(conn) => {
                     state = matches!(message, Message::State { .. });
                     room.message(now, message, &self.deck)
                 }
-                Ok(Ev::Path { conn, relay }) if current == Some(conn) => {
+                Ok(Some(Ev::Path { conn, relay })) if current == Some(conn) => {
                     self.relay = relay;
                     room.path_changed(now);
                     Vec::new()
                 }
-                Ok(Ev::Gone { conn }) if current == Some(conn) => {
+                Ok(Some(Ev::Gone { conn })) if current == Some(conn) => {
                     current = None;
                     self.outs.clear();
                     if room.is_admitted() {
@@ -219,11 +268,10 @@ impl Actor {
                     }
                     room.lost(now)
                 }
-                Ok(Ev::Press(p)) => room.press(now, p, &self.deck),
-                Ok(Ev::Leave(tx)) => break (None, Some(tx)),
-                Err(RecvTimeoutError::Disconnected) => break (None, None),
-                Ok(_) => Vec::new(),
-                Err(RecvTimeoutError::Timeout) => room.tick(now, &self.deck),
+                Ok(Some(Ev::Press(p))) => room.press(now, p, &self.deck),
+                Err(()) => break (None, None),
+                Ok(None) => room.tick(now, &self.deck),
+                Ok(Some(_)) => Vec::new(),
             };
             let mut over = None;
             for o in out {
@@ -250,12 +298,8 @@ impl Actor {
                 break (None, None);
             }
             if state && taken {
-                let queue = room.deck_queue();
-                let new = self.deck.learn(queue.iter().map(|(_, t)| t));
-                if !new.is_empty() {
-                    self.stage.unknown(new);
-                }
-                self.deck.set_queue(queue);
+                self.deck.set_queue(room.deck_queue());
+                self.complete();
             }
             let view = self.guest_view(&room, host_name.as_deref());
             self.show(view);

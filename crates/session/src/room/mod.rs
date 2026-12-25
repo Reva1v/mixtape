@@ -204,10 +204,7 @@ impl RoomState {
             s.inbox.take()
         };
         if let Some(inbox) = inbox {
-            let (tx, rx) = std::sync::mpsc::sync_channel(1);
-            if inbox.send(Ev::Leave(tx)) {
-                let _ = rx.recv_timeout(Duration::from_secs(3));
-            }
+            inbox.leave(Duration::from_secs(3));
         }
     }
 }
@@ -284,7 +281,8 @@ pub fn in_a_room() -> AppError {
 }
 
 fn no_network(e: &link::LinkError) -> AppError {
-    tracing::info!(error = %e, "a room did not connect");
+    // The library's own words may name addresses.
+    tracing::info!(kind = text::kind(e), "a room did not connect");
     AppError::new(ErrorKind::Network, text::link(e).to_owned())
 }
 
@@ -301,7 +299,7 @@ async fn ready(st: &Arc<Session>) -> CmdResult<Deck> {
         if player.is_previewing() {
             return Err(refuse(&text::busy()));
         }
-        Ok(Deck { player, db: st.db.clone(), audio: st.audio.clone() })
+        Ok(Deck::new(player, st.db.clone(), st.audio.clone()))
     })
     .await
 }

@@ -110,6 +110,9 @@ impl Follow {
     pub fn start(&mut self, now_ms: u64, plan: &Plan, offset_ms: i64) -> u64 {
         self.plan = Some(plan.clone());
         self.forget();
+        // A new load is a new chance.
+        self.failed = 0;
+        self.unsynced = false;
         if !plan.playing {
             self.phase = Phase::Paused { placed: true };
             return plan.anchor_pos_ms;
@@ -162,6 +165,8 @@ impl Follow {
             {
                 // Somebody paused, resumed or moved.
                 self.forget();
+                self.failed = 0;
+                self.unsynced = false;
                 self.phase = fresh;
                 // A guest who is silent just now is moved too, not left loading the old place.
                 if plan.playing && measured.is_none_or(|d| d.unsigned_abs() > SETTLE_JUMP_ABOVE_MS)

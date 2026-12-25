@@ -61,6 +61,18 @@ pub fn invite(e: InviteError) -> &'static str {
     }
 }
 
+/// For the log, without addresses.
+pub fn kind(e: &LinkError) -> &'static str {
+    match e {
+        LinkError::Start(_) => "no endpoint",
+        LinkError::NoRelay => "no relay",
+        LinkError::BadAddress => "bad address",
+        LinkError::Unreachable(_) => "not reached",
+        LinkError::Closed(_) => "closed",
+        LinkError::TooLarge(_) => "too large",
+    }
+}
+
 pub fn link(e: &LinkError) -> &'static str {
     match e {
         LinkError::Start(_) | LinkError::NoRelay => tr(
@@ -80,7 +92,7 @@ pub fn link(e: &LinkError) -> &'static str {
 pub fn invitation(link: &str) -> String {
     trf!(
         "Shall we listen together in Mixtape?\n{link}\nCopy this whole message and press «Join a room» in Mixtape.",
-        "Послухаємо разом у Mixtape?\n{link}\nСкопіюй усе це повідомлення й натисни в Mixtape «Увійти до кімнати».",
+        "Послухаємо разом у Mixtape?\n{link}\nСкопіюй усе це повідомлення й натисни в Mixtape «Увійти в кімнату».",
         "Послушаем вместе в Mixtape?\n{link}\nСкопируй всё это сообщение и нажми в Mixtape «Войти в комнату».",
     )
 }

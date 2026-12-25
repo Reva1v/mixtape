@@ -190,3 +190,46 @@ fn the_window_starts_at_the_current_item() {
     assert_eq!(w, ["t5", "t6"]);
     assert_eq!(player.queue_window(100).len(), 3);
 }
+
+#[test]
+fn the_end_of_a_track_is_not_a_pause() {
+    let (_dir, player, _events, _streams, _log) = guided_player();
+    let end = |id: &str| {
+        player.on_engine(EngineEvent::Ended { id: id.into(), played_ms: 200_000, completed: true });
+        player.on_engine(EngineEvent::StateChanged { playing: false });
+    };
+    // The next one is still being opened.
+    player.guided_load(71, 0, true);
+    started(&player, "t6");
+    end("t6");
+    assert_eq!((player.spot().current, player.spot().status), (Some(72), Status::Loading));
+    started(&player, "t7");
+    end("t7");
+    assert_eq!(player.spot().status, Status::Idle);
+}
+
+#[test]
+fn a_refused_successor_is_asked_for_once() {
+    let (_dir, player, _events, streams, _log) = guided_player();
+    player.guided_load(70, 0, true);
+    started(&player, "t5");
+    streams.fail("t6", refused(UnplayableKind::Region));
+    player.refresh_next();
+    let asked = |id: &str| streams.opened_ids().iter().filter(|t| *t == id).count();
+    assert_eq!(asked("t6"), 1);
+    // Due, it is tried again and then waited out.
+    player.on_engine(EngineEvent::Ended { id: "t5".into(), played_ms: 200_000, completed: true });
+    assert_eq!(asked("t6"), 2);
+    streams.fail("t6", refused(UnplayableKind::Region));
+    assert!(player.spot().failed);
+    assert_eq!(player.spot().current, Some(71));
+}
+
+#[test]
+fn a_hand_off_into_a_room_brings_the_transitions_back() {
+    let (_dir, player, _events, _streams, _log) = guided_player();
+    assert!(player.lock().plain);
+    let own = player.snapshot().0;
+    player.restore_snapshot(own, false);
+    assert!(!player.is_guided() && !player.lock().plain);
+}

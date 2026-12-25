@@ -90,6 +90,8 @@ pub struct Guest {
     status_at: u64,
     sync_at: Option<u64>,
     next_ask: u32,
+    /// «Play this»: once the request with this number is done, leave this item for the next.
+    then_skip: Option<(u32, u64)>,
     /// The path changed: the offset is measured anew, the old one serves meanwhile.
     offset: Option<i64>,
 }
@@ -118,6 +120,7 @@ impl Guest {
             status_at: 0,
             sync_at: None,
             next_ask: 0,
+            then_skip: None,
             offset: None,
         }
     }
@@ -249,7 +252,11 @@ impl Guest {
                 }
                 Vec::new()
             }
-            Message::Answer { result, .. } => match result {
+            Message::Answer { id, result } => match result {
+                AskResult::Done if self.then_skip.is_some_and(|(ask, _)| ask == id) => {
+                    let item = self.then_skip.take().map(|(_, item)| item);
+                    item.map(|item| self.ask(Action::Skip { item })).into_iter().collect()
+                }
                 AskResult::Denied => vec![Out::Note(Note::HostOnly)],
                 AskResult::Full => vec![Out::Note(Note::QueueFull)],
                 AskResult::Unsupported => vec![Out::Note(Note::NotHere)],
@@ -304,6 +311,7 @@ impl Guest {
         let spot = deck.spot();
         let Some(plan) = self.plan.clone() else {
             if matches!(spot.state, Playing::Playing | Playing::Loading | Playing::Stalled) {
+                self.ran = false;
                 deck.pause();
             }
             return Vec::new();
@@ -320,7 +328,8 @@ impl Guest {
             return Vec::new();
         }
         // Asleep by the timer, or a pause that did not come from here.
-        if spot.state == Playing::Paused && self.ran && plan.playing && spot.item == Some(plan.item) {
+        // The timer may have stopped at the start of the next item already.
+        if spot.state == Playing::Paused && self.ran && plan.playing {
             self.own_pause = true;
             self.ran = false;
         }
@@ -466,6 +475,10 @@ impl Guest {
         if press == Press::Play && self.own_pause {
             self.own_pause = false;
             self.ran = false;
+            if self.is_away() {
+                deck.play();
+                return vec![Out::Changed];
+            }
             if playing {
                 return self.tick(now, deck);
             }
@@ -490,11 +503,9 @@ impl Guest {
                 let Some(add) = self.add(&tracks, !own, deck) else {
                     return vec![Out::Note(Note::NotHere)];
                 };
-                let mut out = vec![add];
-                if !own {
-                    out.push(self.ask(Action::Skip { item }));
-                }
-                return out;
+                // Only once they are in the queue, or the room would lose its track for nothing.
+                self.then_skip = (!own).then_some((self.next_ask, item));
+                return vec![add];
             }
             Press::Other => return vec![Out::Note(Note::NotHere)],
             _ if own => return vec![Out::Note(Note::HostOnly)],
