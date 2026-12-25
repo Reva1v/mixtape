@@ -14,6 +14,8 @@ use iroh::{Endpoint, EndpointAddr, PublicKey, RelayMode, RelayUrl, SecretKey, Tr
 const ALPN: &[u8] = b"mixtape/room/0";
 /// The largest frame either side accepts (design.md, section 5).
 pub const MAX_FRAME: usize = 64 * 1024;
+/// What one connection may have on the way to us: a few of the largest frames.
+const WINDOW: u32 = 4 * MAX_FRAME as u32;
 /// A stranger has this long to finish the handshake and to open his stream.
 const HANDSHAKE: Duration = Duration::from_secs(10);
 
@@ -72,7 +74,16 @@ async fn bind(o: &Options) -> Result<Endpoint> {
     // The key is new for every room and every guest.
     b = b
         .secret_key(SecretKey::generate())
-        .alpns(vec![ALPN.to_vec()]);
+        .alpns(vec![ALPN.to_vec()])
+        // One stream of small messages: nobody makes this side hold more.
+        .transport_config(
+            iroh::endpoint::QuicTransportConfig::builder()
+                .max_concurrent_bidi_streams(1u8.into())
+                .max_concurrent_uni_streams(0u8.into())
+                .stream_receive_window(WINDOW.into())
+                .receive_window(WINDOW.into())
+                .build(),
+        );
     if let Some(relay) = &o.relay {
         let url: RelayUrl = relay.parse().map_err(|_| LinkError::BadAddress)?;
         b = b.relay_mode(RelayMode::custom([url]));
@@ -124,18 +135,15 @@ impl Host {
     /// closed. One bad connection never ends the loop.
     pub async fn accept(&self) -> Option<Link> {
         loop {
-            let incoming = self.ep.accept().await?;
-            let link = tokio::time::timeout(HANDSHAKE, async {
-                let conn = incoming.accept().ok()?.await.ok()?;
-                let (send, recv) = conn.accept_bi().await.ok()?;
-                Some(Link { conn, send, recv })
-            })
-            .await;
-            match link {
-                Ok(Some(link)) => return Some(link),
-                _ => tracing::debug!("a guest did not finish the handshake"),
+            if let Some(link) = self.knock().await?.finish().await {
+                return Some(link);
             }
         }
+    }
+
+    /// Somebody at the door; `None` when the room is closed. For letting in several at once.
+    pub async fn knock(&self) -> Option<Knock> {
+        self.ep.accept().await.map(Knock)
     }
 
     pub async fn network_change(&self) {
@@ -149,6 +157,27 @@ impl Host {
     /// Where a room opened with [`Options::local`] listens.
     pub fn local_addr(&self) -> Option<SocketAddr> {
         self.ep.addr().ip_addrs().next().copied()
+    }
+}
+
+/// A connection that has yet to finish the handshake and open its stream.
+pub struct Knock(iroh::endpoint::Incoming);
+
+impl Knock {
+    /// `None` when it failed or took too long.
+    pub async fn finish(self) -> Option<Link> {
+        let link = tokio::time::timeout(HANDSHAKE, async {
+            let conn = self.0.accept().ok()?.await.ok()?;
+            let (send, recv) = conn.accept_bi().await.ok()?;
+            Some(Link { conn, send, recv })
+        })
+        .await
+        .ok()
+        .flatten();
+        if link.is_none() {
+            tracing::debug!("a guest did not finish the handshake");
+        }
+        link
     }
 }
 

@@ -930,6 +930,11 @@ impl Player {
             if inner.next_request.as_ref() == Some(id) {
                 inner.next_request = None;
             }
+            // In a room nothing is passed over, so it stays the next one: not asked for again
+            // until it is due.
+            if inner.guide.is_some() && inner.queue.peek_next(true).is_some_and(|i| &i.track_id == id) {
+                inner.failed_next = Some(id.clone());
+            }
             inner.preview.is_none()
                 && (lined || inner.queue.upcoming(prefetch::RESOLVE_AHEAD).any(|i| &i.track_id == id))
         };
@@ -1914,6 +1919,14 @@ impl Player {
             }
             EngineEvent::StateChanged { playing } => {
                 let mut inner = self.lock();
+                // In a room «paused» means that somebody paused: a track that ran out or failed, or
+                // the next one still opening, is not that.
+                if !playing
+                    && inner.guide.is_some()
+                    && matches!(inner.state.status, Status::Idle | Status::Loading | Status::Error)
+                {
+                    return;
+                }
                 inner.set_status(if playing { Status::Playing } else { Status::Paused });
                 self.emit_state(&mut inner);
             }
@@ -2324,10 +2337,11 @@ impl Player {
         let (queue, position_ms, volume, mix) = restore(Some(snapshot), None);
         let current = queue.current().map(|i| i.track_id.clone());
         self.flush_skips(false);
+        let left_room;
         {
             let mut inner = self.lock();
             inner.preview = None;
-            inner.guide = None;
+            left_room = inner.guide.take().is_some();
             inner.queue = queue;
             inner.mix = mix;
             inner.autoplay.reset();
@@ -2342,6 +2356,9 @@ impl Player {
             inner.state.live = false;
             inner.set_status(if current.is_some() { Status::Paused } else { Status::Idle });
             inner.set_position(position_ms);
+        }
+        if left_room {
+            self.set_plain_transitions(false);
         }
         self.engine.set_volume(volume);
         (self.sink)(PlayerEvent::QueueChanged);

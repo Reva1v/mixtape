@@ -37,6 +37,8 @@ pub trait HostDeck {
     /// The current item and those after it, at most
     /// [`MAX_ITEMS_PER_MESSAGE`](crate::wire::MAX_ITEMS_PER_MESSAGE).
     fn queue(&self) -> Vec<(u64, TrackInfo)>;
+    /// Every item of the queue, also those beyond [`queue`](Self::queue).
+    fn all_items(&self) -> std::collections::HashSet<u64>;
     fn play(&self);
     fn pause(&self);
     fn seek(&self, ms: u64);

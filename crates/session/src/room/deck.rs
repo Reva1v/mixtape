@@ -7,12 +7,15 @@ use mixtape_player::{Player, QueueItem, Status};
 use mixtape_room::deck::{GuestDeck, HostDeck, Playing, Spot};
 use mixtape_room::wire::{MAX_ITEMS_PER_MESSAGE, TrackInfo};
 use mixtape_sync::audio_source::AudioMap;
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 
 pub struct Deck {
     pub player: Arc<Player>,
     pub db: Db,
     pub audio: AudioMap,
+    /// Rows made from what a member wrote, to be completed from YouTube.
+    pub fresh: Mutex<Vec<TrackId>>,
 }
 
 fn state(s: Status, failed: bool) -> Playing {
@@ -27,6 +30,14 @@ fn state(s: Status, failed: bool) -> Playing {
 }
 
 impl Deck {
+    pub fn new(player: Arc<Player>, db: Db, audio: AudioMap) -> Self {
+        Self { player, db, audio, fresh: Mutex::default() }
+    }
+
+    pub fn take_fresh(&self) -> Vec<TrackId> {
+        std::mem::take(&mut *self.fresh.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
     fn look(&self) -> Spot {
         let s = self.player.spot();
         Spot {
@@ -58,7 +69,7 @@ impl Deck {
     }
 
     /// The tracks this library does not know yet get a row with what the message says.
-    pub fn learn<'a>(&self, tracks: impl Iterator<Item = &'a TrackInfo>) -> Vec<TrackId> {
+    fn learn<'a>(&self, tracks: impl Iterator<Item = &'a TrackInfo>) {
         let tracks: Vec<&TrackInfo> = tracks.collect();
         let ids: Vec<TrackId> = tracks.iter().map(|t| t.id.clone()).collect();
         let known = self.tracks(&ids);
@@ -75,13 +86,14 @@ impl Deck {
                 cover_key: None,
             })
             .collect();
-        let new = fresh.iter().map(|t| t.id.clone()).collect();
-        if !fresh.is_empty()
-            && let Err(e) = self.db.write(move |c| fresh.iter().try_for_each(|t| repo::upsert_track(c, t)))
+        if fresh.is_empty() {
+            return;
+        }
+        self.fresh.lock().unwrap_or_else(|e| e.into_inner()).extend(fresh.iter().map(|t| t.id.clone()));
+        if let Err(e) = self.db.write(move |c| fresh.iter().try_for_each(|t| repo::upsert_track(c, t)))
         {
             tracing::warn!(error = %e, "a room's tracks were not stored");
         }
-        new
     }
 }
 
@@ -98,6 +110,10 @@ impl HostDeck for Deck {
             .into_iter()
             .filter_map(|i| Some((i.uid, self.info(tracks.get(&i.track_id)?.clone()))))
             .collect()
+    }
+
+    fn all_items(&self) -> HashSet<u64> {
+        self.player.queue_uids()
     }
 
     fn play(&self) {
@@ -137,7 +153,7 @@ impl HostDeck for Deck {
         self.learn(tracks.iter());
         let ids: Vec<TrackId> = tracks.into_iter().map(|t| t.id).collect();
         self.player.edit_queue(|q| {
-            let before: std::collections::HashSet<u64> = q.items().iter().map(|i| i.uid).collect();
+            let before: HashSet<u64> = q.items().iter().map(|i| i.uid).collect();
             if next {
                 q.play_next(ids);
             } else {
@@ -154,6 +170,7 @@ impl GuestDeck for Deck {
     }
 
     fn set_queue(&self, items: Vec<(u64, TrackInfo)>) {
+        self.learn(items.iter().map(|(_, t)| t));
         let items = items
             .into_iter()
             .map(|(uid, t)| QueueItem { uid, track_id: t.id, origin: mixtape_player::Origin::Context })

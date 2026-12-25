@@ -418,7 +418,8 @@ impl Host {
             if tracks.is_empty() {
                 return (AskResult::Unsupported, None);
             }
-            if deck.queue().len() + tracks.len() > MAX_QUEUE.min(MAX_ITEMS_PER_MESSAGE) {
+            // The host's own queue may be of any length; what guests put there is bounded.
+            if self.added_by.len() + tracks.len() > MAX_QUEUE {
                 return (AskResult::Full, None);
             }
             let n = tracks.len();
@@ -551,7 +552,10 @@ impl Host {
 
     fn read_queue(&mut self, deck: &dyn HostDeck) -> Vec<QueueItem> {
         let items = deck.queue();
-        self.added_by.retain(|item, _| items.iter().any(|(i, _)| i == item));
+        if !self.added_by.is_empty() {
+            let all = deck.all_items();
+            self.added_by.retain(|item, _| all.contains(item));
+        }
         let mut queue: Vec<QueueItem> = items
             .into_iter()
             .take(MAX_ITEMS_PER_MESSAGE)

@@ -141,6 +141,9 @@ impl HostDeck for Deck {
         let s = self.0.borrow();
         s.queue.iter().skip(s.at.unwrap_or(usize::MAX)).take(100).cloned().collect()
     }
+    fn all_items(&self) -> HashSet<u64> {
+        self.0.borrow().queue.iter().map(|(i, _)| *i).collect()
+    }
     fn play(&self) {
         self.set(Playing::Playing);
     }
@@ -370,7 +373,7 @@ impl Room {
                 self.guest_out(i, out);
             }
         }
-        if self.now % 100 == 0 {
+        if self.now.is_multiple_of(100) {
             let out = self.host.tick(self.now, &self.deck);
             self.host_out(out);
             for i in 0..self.members.len() {
@@ -834,12 +837,10 @@ fn a_long_evening_with_random_actions_ends_together() {
                     }
                 }
                 5 => r.deck.go(rnd(LONG)),
-                6 => {
-                    if r.members[who].conn.is_some() {
-                        r.cut(who);
-                        r.run(rnd(20_000));
-                        r.connect(who);
-                    }
+                6 if r.members[who].conn.is_some() => {
+                    r.cut(who);
+                    r.run(rnd(20_000));
+                    r.connect(who);
                 }
                 _ => {}
             }
@@ -898,4 +899,59 @@ fn rights_the_guest_does_not_know_are_the_hosts() {
     r.run(100);
     assert!(!r.members[0].guest.may_control());
     let _: HashMap<u64, String> = r.host.added_by().clone();
+}
+
+#[test]
+fn a_long_queue_of_the_host_takes_tracks_of_guests() {
+    let mut r = Room::pair(400, 50);
+    let one = |n: u64| vec![TrackId::new(yt(n))];
+    r.press(0, Press::PlayTracks(one(900)));
+    r.run(5_000);
+    assert_eq!(r.members[0].guest.queue()[0].track.id.as_str(), yt(900));
+    r.assert_together(0);
+    // Beyond the part that is sent: the name is kept until the item comes near.
+    r.press(0, Press::Add { tracks: one(901), next: false });
+    r.run(1_000);
+    r.host.queue_changed();
+    r.run(1_000);
+    assert!(r.host.added_by().values().any(|n| n == "Anna"));
+}
+
+#[test]
+fn a_refused_addition_does_not_skip_the_rooms_track() {
+    let mut r = Room::pair(5, 50);
+    let many = |from: u64| (from..from + 50).map(|n| TrackId::new(yt(n))).collect::<Vec<_>>();
+    for n in 0..10 {
+        r.press(0, Press::Add { tracks: many(1_000 + n * 50), next: false });
+        r.run(1_000);
+    }
+    let before = r.deck.see().item;
+    r.press(0, Press::PlayTracks(many(9_000)));
+    r.run(2_000);
+    assert_eq!(r.members[0].notes, [Note::QueueFull]);
+    assert_eq!(r.deck.see().item, before);
+}
+
+#[test]
+fn a_timer_that_stops_at_the_next_track_is_the_guests_own_pause() {
+    let mut r = Room::pair(4, 80);
+    // The guest's player waits at the start of the next item while the host finishes this one.
+    r.members[0].deck.start(2, 0, false);
+    r.run(3_000);
+    assert_eq!(r.members[0].deck.see().state, Playing::Paused);
+    r.run(70_000);
+    assert_eq!(r.members[0].deck.see().state, Playing::Paused, "asleep for the rest of the evening");
+}
+
+#[test]
+fn a_guest_without_a_connection_can_pause_and_go_on() {
+    let mut r = Room::pair(4, 80);
+    r.cut(0);
+    r.press(0, Press::Toggle);
+    assert_eq!(r.members[0].deck.see().state, Playing::Paused);
+    r.press(0, Press::Toggle);
+    assert_eq!(r.members[0].deck.see().state, Playing::Playing);
+    r.connect(0);
+    r.run(6_000);
+    r.assert_together(0);
 }

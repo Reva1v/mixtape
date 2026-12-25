@@ -89,7 +89,7 @@ impl Player {
             inner.deferred = None;
             inner.state.track_id = None;
             inner.state.live = false;
-            inner.state.duration_ms = 0;
+            // The length stays: the end of the old play is still on its way and is judged by it.
             inner.state.repeat = Repeat::Off;
             inner.state.shuffle = false;
             inner.set_status(Status::Idle);
@@ -229,6 +229,11 @@ impl Player {
     /// The queue that was set aside, for what must see the user's own.
     pub(super) fn guide_stash(inner: &Inner) -> Option<Snapshot> {
         inner.guide.as_ref().map(|g| Snapshot { volume: inner.state.volume, ..g.stash.clone() })
+    }
+
+    /// Every item of the queue, played ones too.
+    pub fn queue_uids(&self) -> HashSet<u64> {
+        self.lock().queue.items().iter().map(|i| i.uid).collect()
     }
 
     /// In a room tracks follow each other without blending, or the members' positions would
