@@ -793,3 +793,56 @@ fn an_empty_chip_page_does_not_dismiss_autoplay() {
     assert_eq!(ap_phase(&player), Phase::Active, "the mix itself ran dry, the owner did not remove it");
     assert!(player.mix().is_some());
 }
+
+// ----- the last track is still loading, not waiting at the end (gaps found by mutation checks) -----
+
+/// The request is out and the last track was started by hand: its stream has not opened yet.
+fn ap_last_track_loading() -> (tempfile::TempDir, Arc<Player>, Events, u64) {
+    let (dir, player, events, _streams, token) = ap_at_the_end_early();
+    player.next();
+    assert_eq!(ap_current(&player), "t4");
+    assert_eq!(player.state().status, Status::Loading);
+    (dir, player, events, token)
+}
+
+#[test]
+fn a_failed_fetch_never_stops_a_track_that_is_still_loading() {
+    let (_dir, player, _events, token) = ap_last_track_loading();
+    player.autoplay_failed(token, false);
+    assert_eq!(player.state().status, Status::Loading);
+    started(&player, "t4");
+    assert_eq!(player.state().status, Status::Playing);
+}
+
+#[test]
+fn a_page_with_nothing_new_never_stops_a_track_that_is_still_loading() {
+    let (_dir, player, _events, token) = ap_last_track_loading();
+    player.autoplay_accept(token, ap_page(&["t0", "t4"]));
+    assert_eq!(player.state().status, Status::Loading);
+    assert_eq!(ap_current(&player), "t4");
+}
+
+#[test]
+fn a_page_never_skips_a_track_that_is_still_loading() {
+    let (_dir, player, _events, token) = ap_last_track_loading();
+    player.autoplay_accept(token, ap_page(&["t5", "t6"]));
+    assert_eq!(ap_current(&player), "t4", "the last album track is played first");
+    assert_eq!(player.state().status, Status::Loading);
+    assert_eq!(ap_ids(&player).last(), Some(&"t6".to_owned()));
+}
+
+#[test]
+fn clear_never_stops_a_track_that_is_still_loading() {
+    let (_dir, player, _events, _token) = ap_last_track_loading();
+    player.autoplay_dismiss();
+    assert_eq!(player.state().status, Status::Loading);
+}
+
+#[test]
+fn the_network_coming_back_asks_nothing_during_a_fragment_of_the_game() {
+    let (_dir, player, events, _streams, token) = ap_at_the_end_early();
+    player.autoplay_failed(token, true);
+    player.preview(tid("t9"), 0, 30_000);
+    player.autoplay_retry();
+    assert_eq!(ap_due(&events).len(), 1, "only the first request");
+}
