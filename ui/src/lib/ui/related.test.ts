@@ -98,6 +98,7 @@ describe("rowLine", () => {
   it("has the artist and the plays, views for a video", () => {
     expect(sp(rowLine(row({ plays: 10_000_000 }), TR.ru, TAG.ru))).toBe("Король и Шут • 10 млн прослушиваний");
     expect(sp(rowLine(row({ plays: 251, video: true }), TR.ru, TAG.ru))).toBe("Король и Шут • 251 просмотр");
+    expect(sp(rowLine(row({ plays: 1 }), TR.ru, TAG.ru))).toBe("Король и Шут • 1 прослушивание");
     expect(sp(rowLine(row({ plays: 2000, video: true }), TR.en, TAG.en))).toBe("Король и Шут • 2K views");
   });
 

@@ -59,6 +59,28 @@ describe("a click on a song", () => {
     expect(texts()).toEqual(["no network"]);
   });
 
+  it("has words of its own when the failure brings none, or is no error at all", async () => {
+    vi.mocked(invoke).mockRejectedValueOnce(new Error(""));
+    await playRow(A);
+    expect(texts()).toEqual([t.trackMenu.failed]);
+    toasts.list = [];
+    vi.mocked(invoke).mockRejectedValueOnce({ message: "raw" });
+    await playRow(B);
+    expect(texts()).toEqual([t.trackMenu.failed]);
+  });
+
+  it("is done with the playing song only when the player has answered", async () => {
+    let answer!: (v: unknown) => void;
+    vi.mocked(invoke).mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    player.state.trackId = A;
+    let done = false;
+    const click = playRow(A).then(() => (done = true));
+    await settle();
+    expect(done).toBe(false);
+    answer(null);
+    await click;
+  });
+
   it("plays only the last of two quick clicks, also when the first answers later", async () => {
     let first!: (v: unknown) => void;
     vi.mocked(invoke).mockImplementationOnce(() => new Promise((r) => (first = r)));
