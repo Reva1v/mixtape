@@ -63,16 +63,24 @@ pub fn attach(conn: u32, link: Link, inbox: &Inbox) {
         let mut last_words = LAST_WORDS;
         loop {
             tokio::select! {
+                // A dead link first: its queue may have ended with it.
+                biased;
                 () = dead.notified() => {
                     last_words = Duration::ZERO;
                     break;
                 }
                 body = queue.recv() => match body {
-                    Some(body) => {
-                        if tx.send(&body).await.is_err() {
+                    Some(body) => tokio::select! {
+                        biased;
+                        // A write to a dead link may wait for ever.
+                        () = dead.notified() => {
+                            last_words = Duration::ZERO;
                             break;
                         }
-                    }
+                        sent = tx.send(&body) => if sent.is_err() {
+                            break;
+                        },
+                    },
                     None => break,
                 },
                 _ = look.tick() => {
@@ -180,6 +188,11 @@ pub async fn stay(
         loop {
             let link = tokio::select! {
                 link = dial(&guest, &to, &hello) => link,
+                // The dial under way is for the network that was left.
+                () = inbox.network() => {
+                    guest.network_change().await;
+                    continue;
+                }
                 _ = over.changed() => break,
             };
             match link {

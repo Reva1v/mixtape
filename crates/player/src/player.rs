@@ -242,6 +242,8 @@ struct Inner {
     autoplay: Autoplay,
     /// Bumped on every load, so a stream that resolves late does not replace a newer track.
     load_seq: u64,
+    /// The `load_seq` whose stream was asked for and has not answered: see [`Player::is_opening`].
+    opening: u64,
     /// A streamed track restored paused at startup: loaded on the first play, so launching
     /// the app does not start a download.
     deferred: Option<(TrackId, u64)>,
@@ -438,6 +440,7 @@ impl Player {
                 mix,
                 autoplay: Autoplay::default(),
                 load_seq: 0,
+                opening: 0,
                 deferred: None,
                 next_request: None,
                 failed_next: None,
@@ -696,12 +699,17 @@ impl Player {
         let Some(streams) = &self.streams else { return };
         let me = self.me.clone();
         let id2 = id.clone();
+        self.lock().opening = seq;
         streams.open(
             id,
             Box::new(move |res| {
                 let Some(p) = me.upgrade() else { return };
-                if p.lock().load_seq != seq {
-                    return;
+                {
+                    let mut inner = p.lock();
+                    if inner.load_seq != seq {
+                        return;
+                    }
+                    inner.opening = 0;
                 }
                 match res {
                     Ok(src) => p.stream_opened(&id2, seq, start_ms, src),
@@ -1604,6 +1612,13 @@ impl Player {
     /// find it stopped already): whoever holds the player for a while asks whether it was.
     pub fn stops(&self) -> u64 {
         self.lock().stops
+    }
+
+    /// A track was asked for and its stream is not here yet; it starts when it comes. The status
+    /// does not always say so: the end of the track before may still show «paused».
+    pub fn is_opening(&self) -> bool {
+        let inner = self.lock();
+        inner.opening != 0 && inner.opening == inner.load_seq
     }
 
     pub fn set_volume(&self, v: f32) {

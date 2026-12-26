@@ -93,6 +93,7 @@ pub struct Guest {
     lost_at: Option<u64>,
     /// When the host was last heard.
     heard: u64,
+    ticked: u64,
     /// Back after the host had let his place go: he waits to be let in again, in silence.
     knocking: bool,
     /// He stopped it for himself.
@@ -130,6 +131,7 @@ impl Guest {
             since: now,
             lost_at: None,
             heard: now,
+            ticked: now,
             knocking: false,
             own_pause: false,
             aside: false,
@@ -206,12 +208,6 @@ impl Guest {
     #[must_use]
     pub fn is_aside(&self) -> bool {
         self.aside
-    }
-
-    /// Whether the system's pause is his alone to take: he listens to a room that plays.
-    #[must_use]
-    pub fn can_step_aside(&self) -> bool {
-        self.aside || (self.admitted && !self.own_pause && self.plan.as_ref().is_some_and(|p| p.playing))
     }
 
     /// The pause of the system became his own (the sleep timer ran out meanwhile): nothing
@@ -322,6 +318,11 @@ impl Guest {
 
     /// A few times a second.
     pub fn tick(&mut self, now: u64, deck: &dyn GuestDeck) -> Vec<Out> {
+        // Woken up: what the host sent meanwhile is read first.
+        if now.saturating_sub(self.ticked) > crate::WAKE_GAP_MS {
+            self.heard = self.heard.max(now.saturating_sub(crate::SILENCE_MS - crate::WAKE_GRACE_MS));
+        }
+        self.ticked = now;
         if let Some(at) = self.lost_at {
             // The player goes on with what it has.
             return if now.saturating_sub(at) >= RETURN_MS {

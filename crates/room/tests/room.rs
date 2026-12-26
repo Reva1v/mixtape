@@ -1004,7 +1004,7 @@ fn state_of(r: &Room) -> Playing {
 #[test]
 fn aside_stops_one_member_whatever_his_rights_and_asks_nobody() {
     let mut r = Room::pair(4, 80);
-    assert!(r.members[0].guest.may_control() && r.members[0].guest.can_step_aside());
+    assert!(r.members[0].guest.may_control());
     assert_eq!(pressed_asks(&mut r, Press::Aside), 0);
     assert_eq!(state_of(&r), Playing::Paused, "at once");
     r.run(5_000);
@@ -1024,7 +1024,7 @@ fn aside_twice_and_back_twice_are_one_each() {
     let mut r = Room::pair(4, 80);
     r.press(0, Press::Aside);
     r.press(0, Press::Aside);
-    assert!(r.members[0].guest.can_step_aside(), "still his to take");
+    assert!(r.members[0].guest.is_aside(), "still his to take");
     r.run(2_000);
     r.press(0, Press::Back);
     r.press(0, Press::Back);
@@ -1117,10 +1117,40 @@ fn back_without_aside_does_nothing() {
     r.run(500);
     r.press(0, Press::Pause);
     r.press(0, Press::Aside);
-    assert!(!r.members[0].guest.is_aside() && !r.members[0].guest.can_step_aside());
+    assert!(!r.members[0].guest.is_aside(), "nothing of his changes");
     r.press(0, Press::Back);
     r.run(5_000);
     assert_eq!(state_of(&r), Playing::Paused);
+}
+
+#[test]
+fn a_call_in_a_paused_room_stays_silent_though_somebody_resumes_it() {
+    let mut r = Room::pair(4, 80);
+    r.deck.set(Playing::Paused);
+    r.run(3_000);
+    assert_eq!(pressed_asks(&mut r, Press::Aside), 0);
+    assert!(r.members[0].guest.is_aside(), "his to hold though the room stands");
+    r.deck.set(Playing::Playing);
+    r.run(6_000);
+    assert_eq!(state_of(&r), Playing::Paused);
+    assert_eq!(pressed_asks(&mut r, Press::Back), 0);
+    r.run(6_000);
+    r.assert_together(0);
+}
+
+#[test]
+fn a_call_after_the_sleep_timer_changes_nothing_and_asks_nobody() {
+    let mut r = Room::pair(4, 80);
+    assert!(r.members[0].guest.may_control());
+    // The timer stops his player, past the room.
+    r.members[0].deck.set(Playing::Paused);
+    r.run(2_000);
+    assert_eq!(pressed_asks(&mut r, Press::Aside), 0);
+    assert!(!r.members[0].guest.is_aside(), "the pause stays the timer's");
+    assert_eq!(pressed_asks(&mut r, Press::Back), 0);
+    r.run(5_000);
+    assert_eq!(state_of(&r), Playing::Paused);
+    assert_eq!(r.deck.see().state, Playing::Playing);
 }
 
 #[test]
@@ -1174,7 +1204,6 @@ fn a_kept_pause_is_not_ended_by_back_and_nobody_steps_aside_before_admission() {
     let mut r = Room::new(3);
     let a = r.join("Anna", 50, Deck::guest(700, 120));
     r.run(1_000);
-    assert!(!r.members[a].guest.can_step_aside());
     r.press(a, Press::Aside);
     assert!(!r.members[a].guest.is_aside());
 }
@@ -1276,21 +1305,42 @@ fn let_in_by_hand(beats: bool) -> (Host, Deck, Message) {
     (h, deck, state.unwrap())
 }
 
+/// Ticks every second after `from` and at `to`, as a room that is awake does; whether the link
+/// of conn 1 was closed meanwhile.
+fn host_closes(h: &mut Host, deck: &Deck, from: u64, to: u64) -> bool {
+    let times = (from + 1_000..to).step_by(1_000).chain([to]);
+    times.fold(false, |closed, at| h.tick(at, deck).contains(&host::Out::Close(1)) || closed)
+}
+
+/// The same for a guest and his «silent».
+fn guest_drops(g: &mut Guest, deck: &Deck, from: u64, to: u64) -> bool {
+    let times = (from + 1_000..to).step_by(1_000).chain([to]);
+    times.fold(false, |dropped, at| g.tick(at, deck).contains(&guest::Out::Silent) || dropped)
+}
+
 #[test]
 fn a_guest_of_0_15_is_given_the_longer_time_his_pings_need() {
     for (beats, patience) in [(true, mixtape_room::SILENCE_MS), (false, mixtape_room::OLD_SILENCE_MS)] {
         let (mut h, deck, _) = let_in_by_hand(beats);
-        for at in [24_000.min(patience), patience] {
-            assert!(!h.tick(at, &deck).contains(&host::Out::Close(1)), "beats {beats}, {at}");
-        }
-        assert!(h.tick(patience + 1, &deck).contains(&host::Out::Close(1)), "beats {beats}");
-        assert!(!h.tick(patience + 500, &deck).contains(&host::Out::Close(1)), "once");
+        assert!(!host_closes(&mut h, &deck, 0, 24_000), "beats {beats}");
+        assert!(!host_closes(&mut h, &deck, 24_000, patience), "beats {beats}");
+        assert!(!h.is_dead(1));
+        assert!(host_closes(&mut h, &deck, patience, patience + 1), "beats {beats}");
+        assert!(h.is_dead(1) && !h.is_dead(1), "said once: nothing is waited for on it");
+        assert!(!host_closes(&mut h, &deck, patience + 1, patience + 500), "once");
     }
     // Every word of his starts the count anew.
     let (mut h, deck, _) = let_in_by_hand(true);
+    assert!(!host_closes(&mut h, &deck, 0, 20_000));
     h.message(20_000, 1, Message::Status { state: Listening::Listening, diff_ms: 0 }, &deck);
-    assert!(!h.tick(45_000, &deck).contains(&host::Out::Close(1)));
-    assert!(h.tick(45_001, &deck).contains(&host::Out::Close(1)));
+    assert!(!host_closes(&mut h, &deck, 20_000, 45_000));
+    assert!(host_closes(&mut h, &deck, 45_000, 45_001));
+    // One the host lets go himself may still be reading: not dead.
+    let (mut h, deck, _) = let_in_by_hand(true);
+    let member = h.members()[1].id;
+    assert!(h.remove(member).contains(&host::Out::Close(1)));
+    assert!(!h.is_dead(1));
+    h.tick(100, &deck);
 }
 
 #[test]
@@ -1300,19 +1350,47 @@ fn a_guest_counts_from_the_last_word_of_his_host() {
     let mut g = Guest::new(0, "a".into(), "0".into(), SECRET);
     g.connected(0);
     g.message(1_000, state.clone(), &deck);
-    for at in [25_000, 26_000] {
-        assert!(!g.tick(at, &deck).contains(&guest::Out::Silent), "{at}");
-    }
-    assert!(g.tick(26_001, &deck).contains(&guest::Out::Silent));
+    assert!(!guest_drops(&mut g, &deck, 0, 26_000));
+    assert!(guest_drops(&mut g, &deck, 26_000, 26_001));
     assert!(g.is_away());
-    assert!(!g.tick(60_000, &deck).contains(&guest::Out::Silent));
+    assert!(!guest_drops(&mut g, &deck, 26_001, 60_000), "said once");
     // Told to wait again (the host had let his place go): that silence is no broken link.
     g.connected(70_000);
     g.message(70_100, Message::Wait { rev: 1 }, &deck);
-    assert!(!g.tick(200_000, &deck).contains(&guest::Out::Silent));
+    assert!(!guest_drops(&mut g, &deck, 70_000, 200_000));
     g.message(200_000, state, &deck);
-    assert!(!g.tick(225_000, &deck).contains(&guest::Out::Silent));
-    assert!(g.tick(225_001, &deck).contains(&guest::Out::Silent));
+    assert!(!guest_drops(&mut g, &deck, 200_000, 225_000));
+    assert!(guest_drops(&mut g, &deck, 225_000, 225_001));
+}
+
+#[test]
+fn a_device_that_slept_reads_what_waits_before_anybody_is_taken_for_silent() {
+    const WOKE: u64 = 10 * 60_000;
+    let grace = mixtape_room::WAKE_GRACE_MS;
+    // The host.
+    let (mut h, deck, _) = let_in_by_hand(true);
+    h.tick(1_000, &deck);
+    assert!(!h.tick(WOKE, &deck).contains(&host::Out::Close(1)), "the first tick after");
+    assert!(!host_closes(&mut h, &deck, WOKE, WOKE + grace));
+    assert!(host_closes(&mut h, &deck, WOKE + grace, WOKE + grace + 1), "nothing waited");
+    let (mut h, deck, _) = let_in_by_hand(true);
+    h.tick(WOKE, &deck);
+    h.message(WOKE + 100, 1, Message::Ping { t1: 1 }, &deck);
+    assert!(!host_closes(&mut h, &deck, WOKE, WOKE + 100 + mixtape_room::SILENCE_MS), "what waited counts");
+
+    // The guest.
+    let (_, _, state) = let_in_by_hand(true);
+    let deck = Deck::guest(0, 0);
+    let mut g = Guest::new(0, "a".into(), "0".into(), SECRET);
+    g.connected(0);
+    g.message(100, state.clone(), &deck);
+    g.tick(200, &deck);
+    assert!(!g.tick(WOKE, &deck).contains(&guest::Out::Silent));
+    assert!(!guest_drops(&mut g, &deck, WOKE, WOKE + grace));
+    assert!(guest_drops(&mut g, &deck, WOKE + grace, WOKE + grace + 1));
+    g.connected(WOKE * 2);
+    g.message(WOKE * 2 + 100, state, &deck);
+    assert!(!guest_drops(&mut g, &deck, WOKE * 2, WOKE * 2 + 100 + mixtape_room::SILENCE_MS));
 }
 
 #[test]

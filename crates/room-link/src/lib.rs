@@ -6,6 +6,8 @@
 
 use std::fmt;
 use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use iroh::endpoint::{Connection, RecvStream, SendStream, presets};
@@ -107,6 +109,7 @@ async fn bind(o: &Options) -> Result<Endpoint> {
 /// The host's side: exists only while the room is open.
 pub struct Host {
     ep: Endpoint,
+    changes: Arc<AtomicUsize>,
 }
 
 impl Host {
@@ -120,7 +123,7 @@ impl Host {
             ep.close().await;
             return Err(LinkError::NoRelay);
         }
-        Ok(Self { ep })
+        Ok(Self { ep, changes: Arc::default() })
     }
 
     pub fn key(&self) -> [u8; 32] {
@@ -148,6 +151,13 @@ impl Host {
 
     pub async fn network_change(&self) {
         self.ep.network_change().await;
+        self.changes.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Tests: how often [`network_change`](Self::network_change) ran.
+    #[doc(hidden)]
+    pub fn network_changes(&self) -> Arc<AtomicUsize> {
+        self.changes.clone()
     }
 
     pub async fn close(self) {
@@ -184,11 +194,12 @@ impl Knock {
 /// The guest's side.
 pub struct Guest {
     ep: Endpoint,
+    changes: Arc<AtomicUsize>,
 }
 
 impl Guest {
     pub async fn open(o: &Options) -> Result<Self> {
-        Ok(Self { ep: bind(o).await? })
+        Ok(Self { ep: bind(o).await?, changes: Arc::default() })
     }
 
     /// `hello` goes with the stream: the host learns of the stream from its first bytes.
@@ -240,6 +251,13 @@ impl Guest {
 
     pub async fn network_change(&self) {
         self.ep.network_change().await;
+        self.changes.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Tests: how often [`network_change`](Self::network_change) ran.
+    #[doc(hidden)]
+    pub fn network_changes(&self) -> Arc<AtomicUsize> {
+        self.changes.clone()
     }
 
     pub async fn close(self) {

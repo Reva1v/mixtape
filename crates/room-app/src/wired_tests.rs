@@ -20,6 +20,9 @@ struct Wired {
     /// Each side's sending end of the link was dropped.
     closed_by_host: Arc<AtomicBool>,
     closed_by_guest: Arc<AtomicBool>,
+    /// Each side asked for its link to be cut.
+    cut_by_host: Arc<tokio::sync::Notify>,
+    cut_by_guest: Arc<tokio::sync::Notify>,
 }
 
 /// An outbox whose messages arrive in `to`.
@@ -64,14 +67,16 @@ async fn wired() -> Wired {
     let hole = Arc::new(AtomicBool::new(false));
     let (closed_by_host, closed_by_guest) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
     let to_host = wire_to(host.inbox.clone(), pings.clone(), hole.clone(), closed_by_guest.clone());
+    let cut_by_guest = to_host.1.clone();
     guest.inbox.send(Ev::Connected { conn: 1, key: [2; 32], relay: false, out: to_host });
     let to_guest = wire_to(guest.inbox.clone(), Arc::default(), hole.clone(), closed_by_host.clone());
+    let cut_by_host = to_guest.1.clone();
     host.inbox.send(Ev::Connected { conn: 1, key: [1; 32], relay: false, out: to_guest });
     host.inbox.send(Ev::Message { conn: 1, message: hello });
     until("a request", || !host.stage.last().requests.is_empty()).await;
     host.inbox.send(Ev::Admit(host.stage.last().requests[0].id, true));
     until("following", || guest.stage.last().phase == RoomPhase::Following).await;
-    Wired { host, guest, pings, hole, again: redial, closed_by_host, closed_by_guest }
+    Wired { host, guest, pings, hole, again: redial, closed_by_host, closed_by_guest, cut_by_host, cut_by_guest }
 }
 
 impl Wired {
@@ -145,42 +150,51 @@ async fn ticks() {
     tokio::time::sleep(Duration::from_millis(500)).await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_guest_who_hears_nothing_for_25_seconds_drops_the_link_and_dials_again() {
-    let w = wired().await;
+/// The side's clock stands, and it is heard from at that moment; then it goes on in steps, as an
+/// awake device's does, to just 24 seconds of silence. Gives the moment.
+async fn quiet_for_24_seconds(side: &Side) -> u64 {
     let now = monotonic_ms().max(1);
-    w.guest.stage.frozen.store(now, Ordering::SeqCst);
+    side.stage.frozen.store(now, Ordering::SeqCst);
+    side.inbox.send(Ev::Message { conn: 1, message: Message::Unknown });
+    ticks().await;
+    for step in 1..=6 {
+        side.stage.frozen.store(now + step * 4_000, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    now
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guest_who_hears_nothing_for_25_seconds_cuts_the_link_and_dials_once_it_is_gone() {
+    let w = wired().await;
     w.hole.store(true, Ordering::SeqCst);
-    // The host's last word, at this moment.
-    w.guest.inbox.send(Ev::Message { conn: 1, message: Message::Unknown });
-    ticks().await;
-    w.guest.stage.frozen.store(now + 24_000, Ordering::SeqCst);
-    ticks().await;
+    let now = quiet_for_24_seconds(&w.guest).await;
     assert_eq!(w.guest.stage.last().phase, RoomPhase::Following, "24 s keep the link");
     assert!(!w.closed_by_guest.load(Ordering::SeqCst));
     w.guest.stage.frozen.store(now + 25_001, Ordering::SeqCst);
-    tokio::time::timeout(Duration::from_secs(5), w.again.notified()).await.expect("dials again");
+    let five = Duration::from_secs(5);
+    tokio::time::timeout(five, w.cut_by_guest.notified()).await.expect("cut");
     until("away", || w.guest.stage.last().phase == RoomPhase::Reconnecting).await;
     until("the dead link is dropped", || w.closed_by_guest.load(Ordering::SeqCst)).await;
+    let early = tokio::time::timeout(Duration::from_millis(500), w.again.notified()).await;
+    assert!(early.is_err(), "not before the old link is over");
+    // What its reader says once it is closed.
+    w.guest.inbox.send(Ev::Gone { conn: 1 });
+    tokio::time::timeout(five, w.again.notified()).await.expect("dials again");
     assert!(!w.guest.stage.closed.load(Ordering::SeqCst), "the room goes on");
     w.end();
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_host_who_hears_nothing_for_25_seconds_frees_the_link_and_keeps_the_place() {
+async fn a_host_who_hears_nothing_for_25_seconds_cuts_the_link_and_keeps_the_place() {
     let w = wired().await;
     let state = || w.host.stage.last().members.get(1).map(|m| m.state);
-    let now = monotonic_ms().max(1);
-    w.host.stage.frozen.store(now, Ordering::SeqCst);
     w.hole.store(true, Ordering::SeqCst);
-    // The guest's last word, at this moment.
-    w.host.inbox.send(Ev::Message { conn: 1, message: Message::Unknown });
-    ticks().await;
-    w.host.stage.frozen.store(now + 24_000, Ordering::SeqCst);
-    ticks().await;
+    let now = quiet_for_24_seconds(&w.host).await;
     assert_ne!(state(), Some(RoomMemberState::Offline), "24 s keep the link");
     assert!(!w.closed_by_host.load(Ordering::SeqCst));
     w.host.stage.frozen.store(now + 25_001, Ordering::SeqCst);
+    tokio::time::timeout(Duration::from_secs(5), w.cut_by_host.notified()).await.expect("cut");
     until("offline", || state() == Some(RoomMemberState::Offline)).await;
     until("the link is dropped", || w.closed_by_host.load(Ordering::SeqCst)).await;
     assert_eq!(w.host.stage.last().members.len(), 2);

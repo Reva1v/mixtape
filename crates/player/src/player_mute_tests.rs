@@ -156,3 +156,21 @@ fn a_pause_while_a_guided_player_opens_a_track_keeps_it_silent() {
     player.guided_play();
     assert_eq!(asked(), before + 1);
 }
+
+#[test]
+fn a_track_is_opening_until_its_stream_answers_or_it_is_given_up() {
+    let (_dir, player, _events, streams) = muting_player();
+    assert!(!player.is_opening());
+    player.next();
+    assert!(player.is_opening());
+    // The engine's word about the track it left changes nothing of that.
+    player.on_engine(EngineEvent::StateChanged { playing: false });
+    assert!(player.is_opening());
+    answer(&streams, "t1", fixture_file("t1"));
+    assert!(!player.is_opening());
+    // Dropped by a pause in a room: nothing is on its way any more.
+    player.next();
+    player.set_muted(true);
+    player.pause();
+    assert!(!player.is_opening());
+}

@@ -35,6 +35,8 @@ pub(crate) struct Watch {
     pub(crate) jumped: AtomicU64,
     /// Above 0, the clock stands at this time.
     pub(crate) frozen: AtomicU64,
+    /// The room's thread stands still when it next looks at the clock.
+    stalled: AtomicBool,
 }
 
 impl Stage for Watch {
@@ -51,6 +53,9 @@ impl Stage for Watch {
         self.closed.store(true, Ordering::SeqCst);
     }
     fn now_ms(&self) -> u64 {
+        while self.stalled.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         match self.frozen.load(Ordering::SeqCst) {
             0 => crate::monotonic_ms() + self.jumped.load(Ordering::SeqCst),
             at => at,
@@ -331,17 +336,14 @@ async fn a_cut_link_comes_back_without_a_new_admission() {
     leave_and_wait(&p.host);
 }
 
-/// As after flight mode: this side's clock is half a minute further and it has heard nothing
-/// meanwhile. Again, should a word arrive just then.
-async fn half_a_minute_of_silence(s: &Side, noticed: impl Fn() -> bool) {
-    for _ in 0..5 {
-        s.stage.jumped.fetch_add(30_000, Ordering::SeqCst);
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(2) {
-            if noticed() {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+/// As after flight mode: this side's clock runs far ahead and it hears nothing meanwhile. In
+/// steps, as the clock of an awake device goes.
+async fn silence_on(s: &Side, noticed: impl Fn() -> bool) {
+    for _ in 0..100 {
+        s.stage.jumped.fetch_add(4_000, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        if noticed() {
+            return;
         }
     }
     panic!("the silence was never noticed");
@@ -354,14 +356,17 @@ async fn a_silent_link_is_dropped_by_either_side_and_the_guest_comes_back() {
         let shown = p.guest.stage.views.lock().unwrap().len();
         let since = |phase| p.guest.stage.views.lock().unwrap().iter().skip(shown).any(|v| v.phase == phase);
         if guest_notices {
-            half_a_minute_of_silence(&p.guest, || since(RoomPhase::Reconnecting)).await;
+            // An app of the host that stands still: the link lives, and nothing is answered.
+            p.host.stage.stalled.store(true, Ordering::SeqCst);
+            silence_on(&p.guest, || since(RoomPhase::Reconnecting)).await;
+            p.host.stage.stalled.store(false, Ordering::SeqCst);
         } else {
             let shown = p.host.stage.views.lock().unwrap().len();
             let offline = || {
                 let views = p.host.stage.views.lock().unwrap();
                 views.iter().skip(shown).any(|v| v.members.iter().any(|m| m.state == RoomMemberState::Offline))
             };
-            half_a_minute_of_silence(&p.host, offline).await;
+            silence_on(&p.host, offline).await;
             until("the guest is told", || since(RoomPhase::Reconnecting)).await;
         }
         until("back", || p.guest.stage.last().phase == RoomPhase::Following).await;
@@ -373,4 +378,54 @@ async fn a_silent_link_is_dropped_by_either_side_and_the_guest_comes_back() {
     }
     leave_and_wait(&p.guest);
     leave_and_wait(&p.host);
+}
+
+/// A room without its thread: what is asked of it waits in the inbox.
+fn stalled(guest: bool) -> (RoomState, std::sync::mpsc::Receiver<Ev>) {
+    let state = RoomState::default();
+    let (turn, _) = state.begin(RoomPhase::Opening).unwrap();
+    let (inbox, rx) = Inbox::channel();
+    assert!(state.take(turn, &inbox, guest));
+    if guest {
+        state.lock().view.phase = RoomPhase::Following;
+    }
+    (state, rx)
+}
+
+fn asked(rx: &std::sync::mpsc::Receiver<Ev>) -> actor::Ask {
+    match rx.try_recv().expect("queued") {
+        Ev::SystemPause { ask, .. } | Ev::SystemResume(ask) | Ev::Unhold(ask) => ask,
+        _ => panic!("not a question"),
+    }
+}
+
+#[test]
+fn what_a_busy_room_did_not_answer_is_not_done_after_the_shell_did_its_own() {
+    let (state, rx) = stalled(false);
+    assert!(!state.system_pause());
+    assert!(asked(&rx).take().is_none(), "the shell paused: the room must not hold too");
+    assert!(!state.unhold());
+    assert!(asked(&rx).take().is_none());
+}
+
+#[test]
+fn a_busy_room_still_takes_a_guests_pause_and_its_end() {
+    let (state, rx) = stalled(true);
+    assert!(state.system_pause(), "the shell's «pause» would stop everybody");
+    assert!(asked(&rx).take().is_some(), "carried out when its turn comes, once");
+    assert!(state.system_resume());
+    assert!(asked(&rx).take().is_some());
+}
+
+#[test]
+fn an_answer_the_room_is_already_giving_is_waited_for() {
+    let (state, rx) = stalled(false);
+    let room = std::thread::spawn(move || {
+        let Ok(Ev::SystemPause { ask, .. }) = rx.recv() else { panic!("not asked") };
+        let answer = ask.take().unwrap();
+        std::thread::sleep(Duration::from_millis(1_500));
+        answer.send(true).unwrap();
+    });
+    assert!(state.system_pause());
+    room.join().unwrap();
 }

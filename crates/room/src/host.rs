@@ -65,6 +65,13 @@ struct Guest {
     bucket: TokenBucket,
 }
 
+impl Guest {
+    /// How long he may say nothing.
+    fn patience(&self) -> u64 {
+        if self.beats { crate::SILENCE_MS } else { crate::OLD_SILENCE_MS }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Knock {
     pub id: u32,
@@ -88,12 +95,17 @@ pub struct Host {
     guests: Vec<Guest>,
     removed: HashSet<[u8; 32]>,
     next_id: u32,
+    ticked: u64,
+    /// Closed for silence: not waited for.
+    dead: HashSet<Conn>,
 }
 
 impl Host {
     #[must_use]
     pub fn new(name: String, secret: [u8; 16]) -> Self {
         Self {
+            ticked: 0,
+            dead: HashSet::new(),
             name,
             secret,
             epoch: 1,
@@ -162,6 +174,12 @@ impl Host {
     }
 
     // ---------- connections ----------
+
+    /// Asked once for a connection to close: `true` when it said nothing any more, so that
+    /// nothing is to be waited for on it.
+    pub fn is_dead(&mut self, conn: Conn) -> bool {
+        self.dead.remove(&conn)
+    }
 
     pub fn connected(&mut self, now: u64, conn: Conn, key: [u8; 32], relay: bool) -> Vec<Out> {
         if self.strangers.len() >= MAX_WAITING {
@@ -494,6 +512,13 @@ impl Host {
 
     /// A few times a second, and after anything the player did.
     pub fn tick(&mut self, now: u64, deck: &dyn HostDeck) -> Vec<Out> {
+        // Woken up: what the guests sent meanwhile is read first.
+        if now.saturating_sub(self.ticked) > crate::WAKE_GAP_MS {
+            for g in &mut self.guests {
+                g.heard = g.heard.max(now.saturating_sub(g.patience() - crate::WAKE_GRACE_MS));
+            }
+        }
+        self.ticked = now;
         let mut out = self.expire(now);
         let mut whole = false;
         let spot = deck.spot();
@@ -605,14 +630,14 @@ impl Host {
         }
         // A dead link: closed, and the member keeps his place as after any cut.
         for g in &mut self.guests {
-            let patience = if g.beats { crate::SILENCE_MS } else { crate::OLD_SILENCE_MS };
-            if now.saturating_sub(g.heard) <= patience {
+            if now.saturating_sub(g.heard) <= g.patience() {
                 continue;
             }
             let Some(conn) = g.conn.take() else { continue };
             g.state = Listening::Offline;
             g.away_since = Some(now);
             self.members_dirty = true;
+            self.dead.insert(conn);
             out.push(Out::Close(conn));
             out.push(Out::Changed);
         }

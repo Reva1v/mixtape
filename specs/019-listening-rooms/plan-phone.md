@@ -32,7 +32,7 @@ pub fn invite_link(s: &dyn Shell) -> Option<String>;                            
 
 impl RoomState {                       // as today: is_open, queue_changed, press, leave; and
     pub fn admit(&self, id: u32, allow: bool); pub fn remove(&self, id: u32); pub fn rights(&self, host_only: bool);
-    pub fn system_pause(&self) -> bool;    // true: the room took it; false: the shell pauses as always
+    pub fn system_pause(&self) -> bool;    // true: the room took it (always for an admitted guest); false: the shell pauses as always
     pub fn system_resume(&self) -> bool;
     pub fn unhold(&self) -> bool;          // the user pressed play while held
     pub fn is_held(&self) -> bool;
@@ -55,7 +55,12 @@ Today a guest with rights who gets `pause` pauses everybody, and a host's pause 
 - **Host with at least one guest**: his player is the room's clock, queue, autoplay and gapless order. It therefore **plays on muted** («held»), and
   the plan needs no second logic. Rejected: a plan that runs without the player (it would have to repeat track ends, skipping, autoplay and mixes).
   Price: data and battery during a call.
-- Host without guests, or nothing playing: an ordinary pause (`false`).
+- Host without guests, or nothing playing: an ordinary pause (`false`). Nothing playing and the room took the pause before, which the system
+  has not ended (the last guest left during the call): `true` again, so that the shell starts nothing afterwards.
+- **An admitted guest never gets `false`** (review, 2026-12-26): the shell's «pause» would become `Ask Pause` for the whole room. Also while the
+  host loads, the room is paused (then he stays silent though somebody resumes it) or he paused himself, by the sleep timer too (then nothing
+  changes). The resume never asks `Play`. A room too busy to answer within a second still takes a guest's pause when its turn comes; a host's
+  unanswered pause is dropped, not carried out after the shell did its own.
 - Held ends by `system_resume`, `unhold`, the user's own pause (then the room pauses), the sleep timer, the end of the room, or the last guest
   leaving. In the last two cases the player is **paused first, then unmuted**: no sound may start by itself after a call.
 - `Player::set_muted(bool)` over a new engine command, with a 50 ms ramp, separate from volume and from the sleep fader (that one resets on play).
@@ -67,11 +72,14 @@ Today a guest with rights who gets `pause` pauses everybody, and a host's pause 
 The guest's clock is measured anew. A dead link is dropped before the new dial (iroh #4600). iroh's docs say Android does not tell native code
 about network changes, and that calling this is harmless **[V]**.
 
+A dial that hangs is started anew.
+
 **Silence rule** (2026-12-26). Without a relay iroh keeps a connection «open» for minutes after the other side went into flight mode, so
 `network_change()` alone is not enough. The host sends its plan every 10 s and an admitted guest now pings every 10 s (the ping every 0.15.0 host
 answers; the clock keeps 24 samples, so the best one is still taken from the last 4 minutes). A side that hears nothing for more than 25 s drops the
 link: the guest dials again, the host keeps the member's place for 2 minutes as after a normal cut. A guest of 0.15.0 pings every 30 s only, so his
-greeting says nothing of `beats` and the host gives him 75 s. Nobody is judged before admission: a waiting guest and the host say nothing to each other.
+greeting says nothing of `beats` and the host gives him 75 s. Nobody is judged before admission: a waiting guest and the host say nothing to each other. A silent link is closed without waiting for the other
+side, and dialled again only when it is gone. After a gap of over 5 s between two ticks (the device slept) what waits is read first: 3 s of grace.
 
 ## D4. QR code on the PC
 

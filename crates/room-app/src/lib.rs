@@ -8,6 +8,8 @@ mod deck;
 mod hold_tests;
 mod net;
 #[cfg(test)]
+mod net_tests;
+#[cfg(test)]
 #[path = "../../sync/src/qr_read.rs"]
 mod qr_read;
 #[cfg(test)]
@@ -18,7 +20,7 @@ mod text;
 #[cfg(test)]
 mod wired_tests;
 
-use actor::{Ev, Inbox, Role, Stage};
+use actor::{Ask, Ev, Inbox, Role, Stage};
 use mixtape_core::{AppError, ErrorKind, TrackId, tr, trf};
 use mixtape_room::guest::Guest;
 use mixtape_room::host::{Host, tidy};
@@ -28,7 +30,8 @@ use mixtape_room_link as link;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::runtime::Handle;
@@ -180,8 +183,17 @@ struct Slot {
     /// The invitation's link alone (host).
     link: Option<String>,
     /// The room took a pause of the system: the resume that follows is the room's too, also
-    /// when the hold ended meanwhile, so that the shell starts nothing by itself.
+    /// when the hold ended meanwhile, so that the shell starts nothing by itself. A second pause
+    /// before that resume does not forget it.
     took: bool,
+}
+
+/// What becomes of a question the room has not answered in time.
+enum Late {
+    /// It is carried out when its turn comes; the asker takes this for the answer.
+    Stays(bool),
+    /// It is dropped, so that it is not carried out after the shell did its own.
+    GivenUp,
 }
 
 /// In the shell's state.
@@ -206,6 +218,7 @@ impl RoomState {
         s.starting = true;
         s.view = RoomView { phase, ..RoomView::default() };
         s.link = None;
+        s.took = false;
         Ok((s.turn, s.view.clone()))
     }
 
@@ -287,12 +300,21 @@ impl RoomState {
     }
 
     /// The system takes the sound (a call, another app). `true`: the room took it; `false`: the
-    /// shell pauses as always.
+    /// shell pauses as always. For a guest who was let in it is always `true`: the shell's
+    /// «pause» would be asked of the whole room.
     ///
     /// This and the two below wait for the room's thread (a moment): not to be called from
-    /// [`Shell::show`] or [`Shell::toast`].
+    /// [`Shell::show`] or [`Shell::toast`], nor from the player's event sink, which the room's
+    /// own thread runs when it commands the player.
     pub fn system_pause(&self) -> bool {
-        let took = self.ask(Ev::SystemPause);
+        let (ours, guest) = {
+            let s = self.lock();
+            let admitted = matches!(s.view.phase, RoomPhase::Following | RoomPhase::Reconnecting);
+            (s.took, s.guest && admitted)
+        };
+        // A guest's stays queued however long the room is busy; a host's is given up.
+        let late = if guest { Late::Stays(true) } else { Late::GivenUp };
+        let took = self.ask(|ask| Ev::SystemPause { ask, ours }, late);
         self.lock().took = took;
         took
     }
@@ -302,7 +324,7 @@ impl RoomState {
     pub fn system_resume(&self) -> bool {
         let took = std::mem::take(&mut self.lock().took);
         if took {
-            self.ask(Ev::SystemResume);
+            self.ask(Ev::SystemResume, Late::Stays(true));
         }
         took
     }
@@ -310,13 +332,24 @@ impl RoomState {
     /// The user pressed play while held: `true` when the room brought him back, `false` when
     /// he was not held and the shell plays as always.
     pub fn unhold(&self) -> bool {
-        self.ask(Ev::Unhold)
+        self.ask(Ev::Unhold, Late::GivenUp)
     }
 
-    fn ask(&self, ev: impl FnOnce(SyncSender<bool>) -> Ev) -> bool {
+    fn ask(&self, ev: impl FnOnce(Ask) -> Ev, late: Late) -> bool {
         let Some(inbox) = self.lock().inbox.clone() else { return false };
-        let (tx, rx) = sync_channel(1);
-        inbox.send(ev(tx)) && rx.recv_timeout(Duration::from_secs(1)).unwrap_or(false)
+        let (ask, answer, taken) = Ask::new();
+        if !inbox.send(ev(ask)) {
+            return false;
+        }
+        match (answer.recv_timeout(Duration::from_secs(1)), late) {
+            (Ok(answer), _) => answer,
+            (Err(RecvTimeoutError::Disconnected), _) => false,
+            (Err(RecvTimeoutError::Timeout), Late::Stays(answer)) => answer,
+            // Never carried out after this, unless the room is at it already.
+            (Err(RecvTimeoutError::Timeout), Late::GivenUp) => {
+                taken.swap(true, Ordering::SeqCst) && answer.recv_timeout(Duration::from_secs(2)).unwrap_or(false)
+            }
+        }
     }
 
     pub fn is_held(&self) -> bool {

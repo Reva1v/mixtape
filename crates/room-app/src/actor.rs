@@ -5,7 +5,7 @@ use super::deck::Deck;
 use super::net::Outbox;
 use super::{RoomMember, RoomPhase, RoomRequest, RoomView, text};
 use mixtape_core::TrackId;
-use mixtape_player::UserAction;
+use mixtape_player::{Status, UserAction};
 use mixtape_room::deck::{GuestDeck, HostDeck, Playing};
 use mixtape_room::guest::{self, End, Guest, Press};
 use mixtape_room::host::{self, Host};
@@ -32,12 +32,33 @@ pub enum Ev {
     HostOnly(bool),
     /// The device moved to another network.
     NetworkChanged,
-    /// The system takes the sound; answered with whether the room took the pause.
-    SystemPause(SyncSender<bool>),
+    /// The system takes the sound; answered with whether the room took the pause. `ours`: it
+    /// took the one before, which the system has not ended yet.
+    SystemPause { ask: Ask, ours: bool },
     /// The system gives it back.
-    SystemResume(SyncSender<bool>),
+    SystemResume(Ask),
     /// The user pressed play; answered with whether he was held.
-    Unhold(SyncSender<bool>),
+    Unhold(Ask),
+}
+
+/// A question to the room that its asker may give up on.
+pub struct Ask {
+    answer: SyncSender<bool>,
+    /// Set by whoever comes first: the room that carries it out, or the asker who gives up.
+    taken: Arc<AtomicBool>,
+}
+
+impl Ask {
+    pub fn new() -> (Self, Receiver<bool>, Arc<AtomicBool>) {
+        let (answer, rx) = sync_channel(1);
+        let taken = Arc::new(AtomicBool::new(false));
+        (Self { answer, taken: taken.clone() }, rx, taken)
+    }
+
+    /// Where to answer, or `None` when nobody waits for it to be done any more.
+    pub fn take(self) -> Option<SyncSender<bool>> {
+        (!self.taken.swap(true, Ordering::SeqCst)).then_some(self.answer)
+    }
 }
 
 /// Set when the user ends or leaves the room; answered when it is done. Not an event, so that no
@@ -227,20 +248,31 @@ impl Actor {
                 Ok(Some(Ev::Remove(id))) => room.remove(id),
                 Ok(Some(Ev::HostOnly(on))) => room.set_host_only(on),
                 Ok(Some(Ev::Press(_) | Ev::NetworkChanged)) => Vec::new(),
-                Ok(Some(Ev::SystemPause(tx))) => {
-                    reply = Some((tx, self.hold_host(&room)));
-                    Vec::new()
-                }
-                Ok(Some(Ev::SystemResume(tx))) => {
-                    reply = Some((tx, self.unmute()));
-                    Vec::new()
-                }
-                Ok(Some(Ev::Unhold(tx))) => {
-                    let held = self.unmute();
-                    if held {
-                        self.deck.player.play();
+                Ok(Some(Ev::SystemPause { ask, ours })) => {
+                    if let Some(tx) = ask.take() {
+                        reply = Some((tx, self.hold_host(&room, ours)));
                     }
-                    reply = Some((tx, held));
+                    Vec::new()
+                }
+                Ok(Some(Ev::SystemResume(ask))) => {
+                    if let Some(tx) = ask.take() {
+                        reply = Some((tx, self.unmute()));
+                    }
+                    Vec::new()
+                }
+                Ok(Some(Ev::Unhold(ask))) => {
+                    if let Some(tx) = ask.take() {
+                        let held = self.unmute();
+                        // A track that is opening starts by itself; «play» would call it playing
+                        // already, and the others would run ahead of its sound.
+                        let status = self.deck.player.state().status;
+                        let on_its_way = self.deck.player.is_opening()
+                            || matches!(status, Status::Playing | Status::Loading | Status::Buffering);
+                        if held && !on_its_way {
+                            self.deck.player.play();
+                        }
+                        reply = Some((tx, held));
+                    }
                     Vec::new()
                 }
                 Ok(None) => room.tick(now, &self.deck),
@@ -268,18 +300,25 @@ impl Actor {
     }
 
     /// A host with somebody listening plays on without sound: his player is the room's clock,
-    /// queue, autoplay and gapless order.
-    fn hold_host(&mut self, room: &Host) -> bool {
+    /// queue, autoplay and gapless order. `ours`: a second pause before the first was ended;
+    /// stopped meanwhile (the last guest left), there is nothing to pause nor to start again.
+    fn hold_host(&mut self, room: &Host, ours: bool) -> bool {
         if self.held.is_some() {
             return true;
         }
         let spot = HostDeck::spot(&self.deck);
-        let playing = matches!(spot.state, Playing::Playing | Playing::Loading | Playing::Stalled);
-        if !playing || room.members().len() < 2 {
+        // A track that is opening will sound, whatever the status says meanwhile.
+        let opening = self.deck.player.is_opening();
+        if !opening && !matches!(spot.state, Playing::Playing | Playing::Loading | Playing::Stalled) {
+            return ours;
+        }
+        if room.members().len() < 2 {
             return false;
         }
+        // Read first: a pause that comes while muting is not missed.
+        let stops = self.deck.player.stops();
         self.deck.player.set_muted(true);
-        self.held = Some(self.deck.player.stops());
+        self.held = Some(stops);
         true
     }
 
@@ -292,12 +331,10 @@ impl Actor {
         held
     }
 
-    /// Ends a host's hold because there is nobody to play for: paused first, then unmuted, so
-    /// that no sound starts by itself after a call.
+    /// Ends a host's hold because there is nobody to play for.
     fn release_paused(&mut self) {
-        if self.held.is_some() {
-            self.deck.player.pause();
-            self.unmute();
+        if self.held.take().is_some() {
+            pause_then_unmute(&*self.deck.player);
         }
     }
 
@@ -311,7 +348,12 @@ impl Actor {
                     }
                 }
                 host::Out::Close(conn) => {
-                    self.outs.remove(&conn);
+                    let dead = room.is_dead(conn);
+                    if let Some(link) = self.outs.remove(&conn)
+                        && dead
+                    {
+                        link.cut();
+                    }
                 }
                 host::Out::Note(n) => self.stage.toast(text::note(&n)),
                 host::Out::Changed => {}
@@ -324,6 +366,8 @@ impl Actor {
     fn guest(&mut self, mut room: Guest, host_name: Option<String>, again: &tokio::sync::Notify, rx: &Receiver<Ev>) -> Ended {
         // Only the newest connection counts: an old one may end late.
         let mut current: Option<u32> = None;
+        // Cut for its silence: the next dial waits until it is gone.
+        let mut closing: Option<u32> = None;
         let mut taken = false;
         let ended = loop {
             if let Some(tx) = self.inbox.leaving() {
@@ -335,6 +379,7 @@ impl Actor {
             let mut reply = None;
             let out = match ev {
                 Ok(Some(Ev::Connected { conn, relay, out, .. })) => {
+                    closing = None;
                     self.outs.clear();
                     self.outs.insert(conn, out);
                     current = Some(conn);
@@ -358,30 +403,45 @@ impl Actor {
                     }
                     room.lost(now)
                 }
+                Ok(Some(Ev::Gone { conn })) if closing == Some(conn) => {
+                    closing = None;
+                    again.notify_one();
+                    Vec::new()
+                }
                 Ok(Some(Ev::Press(p))) => room.press(now, p, &self.deck),
-                Ok(Some(Ev::SystemPause(tx))) => {
-                    let takes = room.can_step_aside();
-                    reply = Some((tx, takes));
-                    if takes {
+                // Once let in, a pause of the system is never the shell's to make: its «pause»
+                // would be asked of the whole room.
+                Ok(Some(Ev::SystemPause { ask, .. })) => match ask.take() {
+                    Some(tx) if room.is_admitted() => {
+                        reply = Some((tx, true));
                         let new = !room.is_aside();
                         let out = room.press(now, Press::Aside, &self.deck);
-                        if new {
+                        if new && room.is_aside() {
                             self.held = Some(self.deck.player.stops());
                         }
                         out
-                    } else {
+                    }
+                    Some(tx) => {
+                        reply = Some((tx, false));
                         Vec::new()
                     }
-                }
-                Ok(Some(Ev::SystemResume(tx))) => {
-                    reply = Some((tx, room.is_aside()));
-                    room.press(now, Press::Back, &self.deck)
-                }
-                Ok(Some(Ev::Unhold(tx))) => {
-                    let held = room.is_aside();
-                    reply = Some((tx, held));
-                    if held { room.press(now, Press::Play, &self.deck) } else { Vec::new() }
-                }
+                    None => Vec::new(),
+                },
+                Ok(Some(Ev::SystemResume(ask))) => match ask.take() {
+                    Some(tx) => {
+                        reply = Some((tx, room.is_aside()));
+                        room.press(now, Press::Back, &self.deck)
+                    }
+                    None => Vec::new(),
+                },
+                Ok(Some(Ev::Unhold(ask))) => match ask.take() {
+                    Some(tx) => {
+                        let held = room.is_aside();
+                        reply = Some((tx, held));
+                        if held { room.press(now, Press::Play, &self.deck) } else { Vec::new() }
+                    }
+                    None => Vec::new(),
+                },
                 Ok(Some(Ev::NetworkChanged)) => {
                     // Other delays on the new path: the common time is measured anew.
                     room.path_changed(now);
@@ -410,8 +470,10 @@ impl Actor {
                         tracing::info!("the room's host was not heard from: dialling again");
                         self.outs.values().for_each(Outbox::cut);
                         self.outs.clear();
-                        current = None;
-                        again.notify_one();
+                        closing = current.take();
+                        if closing.is_none() {
+                            again.notify_one();
+                        }
                     }
                     guest::Out::Over(e) => over = Some(text::end(e)),
                 }
@@ -477,6 +539,27 @@ impl Actor {
     }
 }
 
+/// The player as the end of a hold needs it.
+trait Hush {
+    fn pause(&self);
+    fn set_muted(&self, muted: bool);
+}
+
+impl Hush for mixtape_player::Player {
+    fn pause(&self) {
+        mixtape_player::Player::pause(self);
+    }
+    fn set_muted(&self, muted: bool) {
+        mixtape_player::Player::set_muted(self, muted);
+    }
+}
+
+/// Paused first, then unmuted: no sound may start by itself after a call.
+fn pause_then_unmute(player: &impl Hush) {
+    player.pause();
+    player.set_muted(false);
+}
+
 /// Answered after the view says the same.
 fn answer_to(reply: Option<(SyncSender<bool>, bool)>) {
     if let Some((tx, answer)) = reply {
@@ -526,5 +609,29 @@ fn member(m: &Member, me: Option<u32>, relay: bool) -> RoomMember {
             Listening::Listening | Listening::Unknown => super::RoomMemberState::Listening,
         },
         relay: if m.id == 0 { relay } else { m.link == Link::Relay },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Said(Mutex<Vec<&'static str>>);
+
+    impl Hush for Said {
+        fn pause(&self) {
+            self.0.lock().unwrap().push("pause");
+        }
+        fn set_muted(&self, muted: bool) {
+            self.0.lock().unwrap().push(if muted { "mute" } else { "unmute" });
+        }
+    }
+
+    #[test]
+    fn a_hold_without_listeners_is_paused_before_it_is_unmuted() {
+        let player = Said::default();
+        pause_then_unmute(&player);
+        assert_eq!(*player.0.lock().unwrap(), ["pause", "unmute"]);
     }
 }

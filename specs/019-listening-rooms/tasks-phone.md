@@ -31,7 +31,7 @@ through the watchdog. Who must change a contract of the plan stops and reports.
 - [x] C05 `crates/audio` + `crates/player`: mute (plan D2). Tests with the fake output: silence after the ramp while the position goes on; gapless change, a seek and a reopened output
   stay muted; volume and sleep fader untouched, also a fade that runs meanwhile; not in the snapshot; no play and no listen while muted, counting goes on after
 - [x] C06 `room-app`: `system_pause`, `system_resume`, `unhold`, `held` in the view. Tests (two players, real link): held host → the guest's plan plays on and the
-  next track comes; host alone → `false`; before admission → `false`; a paused room → `false` and Back does not start it; the last guest leaves, the room
+  next track comes; host alone → `false`; before admission → `false`; a paused room → `false` for the host, `true` for an admitted guest (never `false` for him: also host loading, his sleep timer), who stays silent until the call ends; the last guest leaves, the room
   ends, a guest presses pause while held → paused, then unmuted, never audible; own pause while held pauses the room; sleep timer while held; no room → `false`
 - [x] C07 `network_changed` (plan D3). Tests: the guest's clock is reset; ten calls in a second do no harm; after the end nothing happens; a cut link comes back without
   a new admission
@@ -42,7 +42,8 @@ through the watchdog. Who must change a contract of the plan stops and reports.
 - [x] C09 `invite_link`, command `room_qr` (`lib.rs`, `build.rs`, permission, bindings). Tests: guest and no room → `null`; the decoded link passes `check` and names the
   host; the whole message is not in the code
 - [ ] C10 Gates of the set: tests and clippy of the touched crates; `mixtape-session` without `rooms` has no `iroh` in `cargo tree`; `cargo check` of `room-app` for
-  `aarch64-linux-android` and `x86_64-linux-android`
+  `aarch64-linux-android` and `x86_64-linux-android` (2026-12-26: not run here to the end, the
+  owner of the job stopped it; the phone's APK build compiles the same crates for Android)
 
 ## Q. QR code on the PC
 
