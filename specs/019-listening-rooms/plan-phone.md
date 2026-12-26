@@ -67,6 +67,12 @@ Today a guest with rights who gets `pause` pauses everybody, and a host's pause 
 The guest's clock is measured anew. A dead link is dropped before the new dial (iroh #4600). iroh's docs say Android does not tell native code
 about network changes, and that calling this is harmless **[V]**.
 
+**Silence rule** (2026-12-26). Without a relay iroh keeps a connection «open» for minutes after the other side went into flight mode, so
+`network_change()` alone is not enough. The host sends its plan every 10 s and an admitted guest now pings every 10 s (the ping every 0.15.0 host
+answers; the clock keeps 24 samples, so the best one is still taken from the last 4 minutes). A side that hears nothing for more than 25 s drops the
+link: the guest dials again, the host keeps the member's place for 2 minutes as after a normal cut. A guest of 0.15.0 pings every 30 s only, so his
+greeting says nothing of `beats` and the host gives him 75 s. Nobody is judged before admission: a waiting guest and the host say nothing to each other.
+
 ## D4. QR code on the PC
 
 - Content: the `https://github.com/Reva1v/mixtape#room=…` link alone, not the whole message and never `mixtape://` (owner's rule).

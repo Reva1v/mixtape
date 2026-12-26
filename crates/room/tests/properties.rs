@@ -173,13 +173,15 @@ fn message() -> impl Strategy<Value = Message> {
             any::<u32>(),
             text(20),
             text(MAX_NAME_CHARS),
-            any::<[u8; 16]>()
+            any::<[u8; 16]>(),
+            any::<bool>()
         )
-            .prop_map(|(rev, app, name, secret)| Message::Hello {
+            .prop_map(|(rev, app, name, secret, beats)| Message::Hello {
                 rev,
                 app,
                 name,
-                secret: Secret::new(secret)
+                secret: Secret::new(secret),
+                beats
             }),
         any::<u32>().prop_map(|rev| Message::Wait { rev }),
         (any::<u32>(), refusal).prop_map(|(rev, reason)| Message::Refused { rev, reason }),

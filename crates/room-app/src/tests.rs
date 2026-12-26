@@ -330,3 +330,47 @@ async fn a_cut_link_comes_back_without_a_new_admission() {
     p.guest.inbox.network_changed();
     leave_and_wait(&p.host);
 }
+
+/// As after flight mode: this side's clock is half a minute further and it has heard nothing
+/// meanwhile. Again, should a word arrive just then.
+async fn half_a_minute_of_silence(s: &Side, noticed: impl Fn() -> bool) {
+    for _ in 0..5 {
+        s.stage.jumped.fetch_add(30_000, Ordering::SeqCst);
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(2) {
+            if noticed() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    panic!("the silence was never noticed");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_link_is_dropped_by_either_side_and_the_guest_comes_back() {
+    let p = admitted().await;
+    for guest_notices in [true, false] {
+        let shown = p.guest.stage.views.lock().unwrap().len();
+        let since = |phase| p.guest.stage.views.lock().unwrap().iter().skip(shown).any(|v| v.phase == phase);
+        if guest_notices {
+            half_a_minute_of_silence(&p.guest, || since(RoomPhase::Reconnecting)).await;
+        } else {
+            let shown = p.host.stage.views.lock().unwrap().len();
+            let offline = || {
+                let views = p.host.stage.views.lock().unwrap();
+                views.iter().skip(shown).any(|v| v.members.iter().any(|m| m.state == RoomMemberState::Offline))
+            };
+            half_a_minute_of_silence(&p.host, offline).await;
+            until("the guest is told", || since(RoomPhase::Reconnecting)).await;
+        }
+        until("back", || p.guest.stage.last().phase == RoomPhase::Following).await;
+        until("both here", || p.host.stage.last().members.iter().all(|m| m.state != RoomMemberState::Offline)).await;
+        assert_eq!(p.host.stage.last().members.len(), 2);
+        assert!(p.host.stage.last().requests.is_empty(), "no new admission");
+        p.host.player.next();
+        until("followed", || p.guest.player.spot().current == p.host.player.spot().current).await;
+    }
+    leave_and_wait(&p.guest);
+    leave_and_wait(&p.host);
+}

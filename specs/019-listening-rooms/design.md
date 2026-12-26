@@ -192,7 +192,7 @@ A guest's sound and his membership are separate states. That is the main rule ag
 
 ## 7. Synchronisation
 
-- **Common time**: the host's monotonic clock since the room opened. A guest measures the difference with four timestamps: 3 samples a second apart, then one every 30 s; keeps 8, uses the one with the smallest delay. Measured anew after a network change or a move between relay and direct path. On Android the clock must also count sleep; Rust's `Instant` has to be checked for that.
+- **Common time**: the host's monotonic clock since the room opened. A guest measures the difference with four timestamps: 3 samples a second apart, then one every 10 s (also the sign that the link lives, see the silence rule in plan-phone.md); keeps 24, uses the one with the smallest delay. Measured anew after a network change or a move between relay and direct path. On Android the clock must also count sleep; Rust's `Instant` has to be checked for that.
 - **Plan**: `position(t) = anchor_pos + (t − anchor_at)`. Sent on every change and every 10 s with the host's measured position. Old revisions are dropped.
 - **System pause on the host's phone**: the plan goes on, the host follows it like a guest and jumps back in.
 - **Guest**: loads at `position(now) + his usual start delay`; checks after 1 s, one jump if off by more than 250 ms; then once a second, median of 5, jump above 400 ms at most every 10 s; smaller differences above 80 ms are fixed at the next track border. After three failed corrections he is marked «без точной синхронизации» instead of jumping on.

@@ -405,6 +405,14 @@ impl Actor {
                     }
                     guest::Out::Note(n) => self.stage.toast(text::note(&n)),
                     guest::Out::Changed => {}
+                    // The link is gone before he dials again (iroh #4600).
+                    guest::Out::Silent => {
+                        tracing::info!("the room's host was not heard from: dialling again");
+                        self.outs.values().for_each(Outbox::cut);
+                        self.outs.clear();
+                        current = None;
+                        again.notify_one();
+                    }
                     guest::Out::Over(e) => over = Some(text::end(e)),
                 }
             }

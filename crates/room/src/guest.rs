@@ -43,6 +43,9 @@ pub enum Out {
     Admitted,
     Note(Note),
     Changed,
+    /// Nothing was heard for over [`crate::SILENCE_MS`]: drop the link and dial again. The guest
+    /// already counts it as lost.
+    Silent,
     Over(End),
 }
 
@@ -88,6 +91,10 @@ pub struct Guest {
     rights: Rights,
     since: u64,
     lost_at: Option<u64>,
+    /// When the host was last heard.
+    heard: u64,
+    /// Back after the host had let his place go: he waits to be let in again, in silence.
+    knocking: bool,
     /// He stopped it for himself.
     own_pause: bool,
     /// The system did it for him: only then [`Press::Back`] ends it.
@@ -122,6 +129,8 @@ impl Guest {
             rights: Rights::HostOnly,
             since: now,
             lost_at: None,
+            heard: now,
+            knocking: false,
             own_pause: false,
             aside: false,
             ran: false,
@@ -143,6 +152,7 @@ impl Guest {
             app: self.app.clone(),
             name: self.name.clone(),
             secret: Secret::new(self.secret),
+            beats: true,
         }
     }
 
@@ -215,6 +225,8 @@ impl Guest {
     /// A connection stands (again); [`hello`](Self::hello) went with it.
     pub fn connected(&mut self, now: u64) -> Vec<Out> {
         self.lost_at = None;
+        self.heard = now;
+        self.knocking = false;
         self.clock.reset(now);
         self.follow.reset();
         self.status = None;
@@ -235,7 +247,13 @@ impl Guest {
     }
 
     pub fn message(&mut self, now: u64, message: Message, deck: &dyn GuestDeck) -> Vec<Out> {
+        self.heard = now;
         match message {
+            // The first time nothing is judged anyway.
+            Message::Wait { .. } => {
+                self.knocking = self.admitted;
+                Vec::new()
+            }
             Message::Refused { reason, .. } => vec![Out::Over(End::Refused(reason))],
             Message::Bye { reason } => vec![Out::Over(match reason {
                 ByeReason::Removed => End::Removed,
@@ -245,6 +263,7 @@ impl Guest {
                 if !compatible(rev) {
                     return vec![Out::Over(End::Refused(Refusal::Version))];
                 }
+                self.knocking = false;
                 let mut out = Vec::new();
                 if !self.admitted {
                     self.admitted = true;
@@ -317,6 +336,10 @@ impl Guest {
             } else {
                 Vec::new()
             };
+        }
+        if !self.knocking && now.saturating_sub(self.heard) > crate::SILENCE_MS {
+            self.lost_at = Some(now);
+            return vec![Out::Silent, Out::Changed];
         }
         let mut out = Vec::new();
         if self.clock.ping_due(now) {

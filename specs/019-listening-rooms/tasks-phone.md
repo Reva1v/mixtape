@@ -35,6 +35,8 @@ through the watchdog. Who must change a contract of the plan stops and reports.
   ends, a guest presses pause while held → paused, then unmuted, never audible; own pause while held pauses the room; sleep timer while held; no room → `false`
 - [x] C07 `network_changed` (plan D3). Tests: the guest's clock is reset; ten calls in a second do no harm; after the end nothing happens; a cut link comes back without
   a new admission
+- [x] C11 silence rule (plan D3, «Silence rule»): over 25 s without a message the side drops the link, the guest dials again, the host keeps the place; the guest
+  pings every 10 s; 75 s for a guest of 0.15.0; not before admission. Tests: 24 s keep, over 25 s drop; return without a new admission; a quiet room; a waiting guest
 - [ ] C08 `mixtape_sync::qr::svg`, used by pairing too. Tests: begins with `<svg`; pure black and white, quiet zone 4; the pairing code is byte for byte as before; the longest
   invitation (553 characters) and an empty text; the matrix decodes back to the text (decoder as dev-dependency only, e.g. `rqrr`)
 - [ ] C09 `invite_link`, command `room_qr` (`lib.rs`, `build.rs`, permission, bindings). Tests: guest and no room → `null`; the decoded link passes `check` and names the

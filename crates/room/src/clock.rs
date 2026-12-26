@@ -4,12 +4,13 @@
 
 use std::collections::VecDeque;
 
-/// Samples kept; the one with the smallest round trip is used.
-pub const KEPT_SAMPLES: usize = 8;
+/// Samples kept, the last four minutes; the one with the smallest round trip is used.
+pub const KEPT_SAMPLES: usize = 24;
 /// Until this many samples, pings go every [`QUICK_PING_MS`].
 pub const QUICK_SAMPLES: usize = 3;
 pub const QUICK_PING_MS: u64 = 1_000;
-pub const PING_MS: u64 = 30_000;
+/// Also how a guest shows the host that his link lives ([`crate::SILENCE_MS`]).
+pub const PING_MS: u64 = 10_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Estimate {
@@ -164,7 +165,7 @@ mod tests {
     }
 
     #[test]
-    fn only_eight_samples_are_kept() {
+    fn only_the_newest_samples_are_kept() {
         let mut f = ClockFilter::new();
         ping(&mut f, 0, 111, 1, 1);
         for i in 1..KEPT_SAMPLES as u64 {
@@ -173,10 +174,10 @@ mod tests {
         assert_eq!(
             f.estimate().unwrap().offset_ms,
             111,
-            "eighth: the best one still there"
+            "the last that fits: the best one still there"
         );
-        ping(&mut f, 8_000, 222, 50, 50);
-        assert_eq!(f.estimate().unwrap().offset_ms, 222, "ninth pushes it out");
+        ping(&mut f, KEPT_SAMPLES as u64 * 1_000, 222, 50, 50);
+        assert_eq!(f.estimate().unwrap().offset_ms, 222, "one more pushes it out");
     }
 
     #[test]

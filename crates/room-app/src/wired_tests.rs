@@ -6,17 +6,24 @@ use super::tests::{Side, side, until};
 use super::*;
 use mixtape_player::QueueContext;
 use mixtape_room::wire::Message;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 struct Wired {
     host: Side,
     guest: Side,
     /// Pings the guest sent.
     pings: Arc<AtomicUsize>,
+    /// Nothing gets through either way, and neither side is told.
+    hole: Arc<AtomicBool>,
+    /// The guest asked for a new dial.
+    again: Arc<tokio::sync::Notify>,
+    /// Each side's sending end of the link was dropped.
+    closed_by_host: Arc<AtomicBool>,
+    closed_by_guest: Arc<AtomicBool>,
 }
 
 /// An outbox whose messages arrive in `to`.
-fn wire_to(to: Inbox, pings: Arc<AtomicUsize>) -> Outbox {
+fn wire_to(to: Inbox, pings: Arc<AtomicUsize>, hole: Arc<AtomicBool>, closed: Arc<AtomicBool>) -> Outbox {
     let (out, mut from) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
     std::thread::spawn(move || {
         while let Some(body) = from.blocking_recv() {
@@ -24,10 +31,13 @@ fn wire_to(to: Inbox, pings: Arc<AtomicUsize>) -> Outbox {
             if matches!(message, Message::Ping { .. }) {
                 pings.fetch_add(1, Ordering::SeqCst);
             }
-            to.send(Ev::Message { conn: 1, message });
+            if !hole.load(Ordering::SeqCst) {
+                to.send(Ev::Message { conn: 1, message });
+            }
         }
+        closed.store(true, Ordering::SeqCst);
     });
-    Outbox(out)
+    Outbox(out, Arc::default())
 }
 
 /// A host who plays and a guest who was let in.
@@ -45,20 +55,23 @@ async fn wired() -> Wired {
     let hello = room.hello();
     let (over, _stop) = tokio::sync::watch::channel(false);
     let again = Arc::new(tokio::sync::Notify::new());
+    let redial = again.clone();
     let role = Role::Guest { room: Box::new(room), host_name: Some("Ivan".into()), again };
     let (stage, inbox) = (guest.stage.clone(), guest.inbox.clone());
     std::thread::spawn(move || actor::run(role, deck, stage, inbox, rx, over));
 
     let pings = Arc::new(AtomicUsize::new(0));
-    let to_host = wire_to(host.inbox.clone(), pings.clone());
+    let hole = Arc::new(AtomicBool::new(false));
+    let (closed_by_host, closed_by_guest) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let to_host = wire_to(host.inbox.clone(), pings.clone(), hole.clone(), closed_by_guest.clone());
     guest.inbox.send(Ev::Connected { conn: 1, key: [2; 32], relay: false, out: to_host });
-    let to_guest = wire_to(guest.inbox.clone(), Arc::default());
+    let to_guest = wire_to(guest.inbox.clone(), Arc::default(), hole.clone(), closed_by_host.clone());
     host.inbox.send(Ev::Connected { conn: 1, key: [1; 32], relay: false, out: to_guest });
     host.inbox.send(Ev::Message { conn: 1, message: hello });
     until("a request", || !host.stage.last().requests.is_empty()).await;
     host.inbox.send(Ev::Admit(host.stage.last().requests[0].id, true));
     until("following", || guest.stage.last().phase == RoomPhase::Following).await;
-    Wired { host, guest, pings }
+    Wired { host, guest, pings, hole, again: redial, closed_by_host, closed_by_guest }
 }
 
 impl Wired {
@@ -125,4 +138,51 @@ async fn a_network_change_measures_the_guests_clock_anew() {
     // After the end nothing happens.
     w.guest.inbox.network_changed();
     w.host.inbox.network_changed();
+}
+
+/// Long enough for several ticks of the room.
+async fn ticks() {
+    tokio::time::sleep(Duration::from_millis(500)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guest_who_hears_nothing_for_25_seconds_drops_the_link_and_dials_again() {
+    let w = wired().await;
+    let now = monotonic_ms().max(1);
+    w.guest.stage.frozen.store(now, Ordering::SeqCst);
+    w.hole.store(true, Ordering::SeqCst);
+    // The host's last word, at this moment.
+    w.guest.inbox.send(Ev::Message { conn: 1, message: Message::Unknown });
+    ticks().await;
+    w.guest.stage.frozen.store(now + 24_000, Ordering::SeqCst);
+    ticks().await;
+    assert_eq!(w.guest.stage.last().phase, RoomPhase::Following, "24 s keep the link");
+    assert!(!w.closed_by_guest.load(Ordering::SeqCst));
+    w.guest.stage.frozen.store(now + 25_001, Ordering::SeqCst);
+    tokio::time::timeout(Duration::from_secs(5), w.again.notified()).await.expect("dials again");
+    until("away", || w.guest.stage.last().phase == RoomPhase::Reconnecting).await;
+    until("the dead link is dropped", || w.closed_by_guest.load(Ordering::SeqCst)).await;
+    assert!(!w.guest.stage.closed.load(Ordering::SeqCst), "the room goes on");
+    w.end();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_who_hears_nothing_for_25_seconds_frees_the_link_and_keeps_the_place() {
+    let w = wired().await;
+    let state = || w.host.stage.last().members.get(1).map(|m| m.state);
+    let now = monotonic_ms().max(1);
+    w.host.stage.frozen.store(now, Ordering::SeqCst);
+    w.hole.store(true, Ordering::SeqCst);
+    // The guest's last word, at this moment.
+    w.host.inbox.send(Ev::Message { conn: 1, message: Message::Unknown });
+    ticks().await;
+    w.host.stage.frozen.store(now + 24_000, Ordering::SeqCst);
+    ticks().await;
+    assert_ne!(state(), Some(RoomMemberState::Offline), "24 s keep the link");
+    assert!(!w.closed_by_host.load(Ordering::SeqCst));
+    w.host.stage.frozen.store(now + 25_001, Ordering::SeqCst);
+    until("offline", || state() == Some(RoomMemberState::Offline)).await;
+    until("the link is dropped", || w.closed_by_host.load(Ordering::SeqCst)).await;
+    assert_eq!(w.host.stage.last().members.len(), 2);
+    w.end();
 }

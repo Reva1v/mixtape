@@ -36,3 +36,11 @@ pub use text::{MAX_NAME_CHARS, MAX_TEXT_CHARS};
 
 /// The largest time or position a message may carry: 24 hours.
 pub const MAX_TIME_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// A link with no message for longer than this is dead: without a relay iroh keeps a connection
+/// «open» for minutes after the other side lost its network. Between admitted members something
+/// goes each way every 10 s (the host's plan or a pong, the guest's ping).
+pub const SILENCE_MS: u64 = 25_000;
+/// The host's patience with a guest whose greeting says nothing of
+/// [`beats`](wire::Message::Hello): one of 0.15.0 pings every 30 s only.
+pub const OLD_SILENCE_MS: u64 = 75_000;

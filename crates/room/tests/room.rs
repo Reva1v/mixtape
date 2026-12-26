@@ -234,6 +234,15 @@ struct Member {
     joined_at: u64,
     over: Option<End>,
     notes: Vec<Note>,
+    /// Nothing gets through either way, and neither side is told: a phone in flight mode.
+    hole: bool,
+    /// Links he dropped as silent.
+    silent: u32,
+    /// The room's time of the last message that reached him, and of his last that reached the host.
+    got: u64,
+    told: u64,
+    /// The longest either side went without hearing the other.
+    longest: u64,
 }
 
 struct Room {
@@ -297,6 +306,11 @@ impl Room {
             joined_at: self.now,
             over: None,
             notes: Vec::new(),
+            hole: false,
+            silent: 0,
+            got: 0,
+            told: 0,
+            longest: 0,
         });
         self.connect(i);
         i
@@ -339,6 +353,11 @@ impl Room {
                 }
                 guest::Out::Note(n) => self.members[i].notes.push(n),
                 guest::Out::Over(e) => self.members[i].over = Some(e),
+                // Dropped by him; the host is told nothing.
+                guest::Out::Silent => {
+                    self.members[i].conn = None;
+                    self.members[i].silent += 1;
+                }
                 guest::Out::Admitted | guest::Out::Changed => {}
             }
         }
@@ -359,6 +378,16 @@ impl Room {
         let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.air).into_iter().partition(|a| a.0 <= self.now);
         self.air = later;
         for (_, to_host, conn, m) in due {
+            if let Some(x) = self.members.iter_mut().find(|x| x.conn == Some(conn)) {
+                if x.hole {
+                    continue;
+                }
+                let last = if to_host { &mut x.told } else { &mut x.got };
+                if *last > 0 && x.guest.is_admitted() {
+                    x.longest = x.longest.max(self.now - *last);
+                }
+                *last = self.now;
+            }
             if to_host {
                 let out = self.host.message(self.now, conn, m, &self.deck);
                 self.host_out(out);
@@ -782,7 +811,7 @@ fn removing_a_member_and_ending_the_room() {
 fn an_older_or_unknown_member_is_told_so() {
     let mut r = Room::new(1);
     r.host.connected(0, 1, [1; 32], false);
-    let hello = Message::Hello { rev: 0, app: String::new(), name: "x".into(), secret: Secret::new(SECRET) };
+    let hello = Message::Hello { rev: 0, app: String::new(), name: "x".into(), secret: Secret::new(SECRET), beats: true };
     let out = r.host.message(0, 1, hello, &r.deck);
     assert!(matches!(out[0], host::Out::Send(1, Message::Refused { reason: Refusal::Version, .. })));
     // An unknown message changes nothing.
@@ -1148,4 +1177,155 @@ fn a_kept_pause_is_not_ended_by_back_and_nobody_steps_aside_before_admission() {
     assert!(!r.members[a].guest.can_step_aside());
     r.press(a, Press::Aside);
     assert!(!r.members[a].guest.is_aside());
+}
+
+// ---------- the silence rule ----------
+
+impl Room {
+    /// Lets the time run up to `at` of the room's clock.
+    fn until(&mut self, at: u64) {
+        while self.now < at {
+            self.step();
+        }
+    }
+}
+
+#[test]
+fn a_quiet_room_that_lives_is_never_taken_for_dead() {
+    // A paused host, and one with nothing to play at all: no plan goes out then.
+    for tracks in [3, 0] {
+        let mut r = Room::pair(tracks, 80);
+        r.deck.set(Playing::Paused);
+        r.run(8_000);
+        r.members[0].longest = 0;
+        r.run(10 * 60_000);
+        let m = &r.members[0];
+        assert!(m.longest <= mixtape_room::clock::PING_MS + 300, "{} ms of silence, {tracks} tracks", m.longest);
+        assert_eq!((m.silent, m.over, m.guest.is_away()), (0, None, false), "{tracks} tracks");
+        assert!(r.closed.is_empty());
+        assert_ne!(r.host.members()[1].state, Listening::Offline);
+    }
+}
+
+#[test]
+fn a_guest_drops_a_silent_link_after_25_seconds_and_comes_back() {
+    let mut r = Room::pair(8, 80);
+    r.members[0].hole = true;
+    let heard = r.members[0].got;
+    r.until(heard + mixtape_room::SILENCE_MS);
+    assert_eq!((r.members[0].silent, r.members[0].guest.is_away()), (0, false));
+    r.run(200);
+    assert_eq!((r.members[0].silent, r.members[0].guest.is_away()), (1, true));
+    assert_eq!(r.members[0].over, None, "his place is kept");
+    r.run(20_000);
+    assert_eq!(r.members[0].silent, 1, "said once for a link");
+
+    r.members[0].hole = false;
+    r.connect(0);
+    r.run(8_000);
+    r.assert_together(0);
+    assert!(!r.members[0].guest.is_away());
+    assert!(r.host.knocks().is_empty(), "no new admission");
+    assert_eq!(r.host.members().len(), 2);
+    r.run(60_000);
+    assert_eq!(r.members[0].silent, 1);
+
+    // The new link dies too: counted from its own last word.
+    r.members[0].hole = true;
+    let heard = r.members[0].got;
+    r.until(heard + mixtape_room::SILENCE_MS);
+    assert_eq!(r.members[0].silent, 1);
+    r.run(200);
+    assert_eq!(r.members[0].silent, 2);
+}
+
+#[test]
+fn the_host_closes_a_silent_link_and_keeps_the_place_as_after_a_cut() {
+    let mut r = Room::pair(8, 80);
+    r.members[0].hole = true;
+    let conn = r.members[0].conn.unwrap();
+    let told = r.members[0].told;
+    r.until(told + mixtape_room::SILENCE_MS);
+    assert!(r.closed.is_empty());
+    assert_ne!(r.host.members()[1].state, Listening::Offline);
+    r.run(200);
+    assert_eq!(r.closed.iter().copied().collect::<Vec<_>>(), [conn]);
+    assert_eq!(r.host.members()[1].state, Listening::Offline);
+    assert!(!r.notes.contains(&Note::Left("Anna".into())), "not gone yet");
+    // A late word of the closed link, and its end, change nothing.
+    let out = r.host.message(r.now, conn, Message::Ping { t1: 0 }, &r.deck);
+    assert!(out.is_empty());
+    assert!(r.host.gone(r.now, conn).is_empty());
+    r.run(host::AWAY_MS + 500);
+    assert!(r.notes.contains(&Note::Left("Anna".into())));
+    assert_eq!(r.host.members().len(), 1);
+}
+
+/// A host with one guest let in at 0, by hand: `beats` as his greeting says.
+fn let_in_by_hand(beats: bool) -> (Host, Deck, Message) {
+    let (mut h, deck) = (Host::new("Ivan".into(), SECRET), Deck::host(3));
+    h.tick(0, &deck);
+    h.connected(0, 1, [1; 32], false);
+    let hello = Message::Hello { rev: 1, app: "0".into(), name: "a".into(), secret: Secret::new(SECRET), beats };
+    h.message(0, 1, hello, &deck);
+    let id = h.knocks()[0].id;
+    let state = h.admit(0, id, true).into_iter().find_map(|o| match o {
+        host::Out::Send(_, m @ Message::State { .. }) => Some(m),
+        _ => None,
+    });
+    (h, deck, state.unwrap())
+}
+
+#[test]
+fn a_guest_of_0_15_is_given_the_longer_time_his_pings_need() {
+    for (beats, patience) in [(true, mixtape_room::SILENCE_MS), (false, mixtape_room::OLD_SILENCE_MS)] {
+        let (mut h, deck, _) = let_in_by_hand(beats);
+        for at in [24_000.min(patience), patience] {
+            assert!(!h.tick(at, &deck).contains(&host::Out::Close(1)), "beats {beats}, {at}");
+        }
+        assert!(h.tick(patience + 1, &deck).contains(&host::Out::Close(1)), "beats {beats}");
+        assert!(!h.tick(patience + 500, &deck).contains(&host::Out::Close(1)), "once");
+    }
+    // Every word of his starts the count anew.
+    let (mut h, deck, _) = let_in_by_hand(true);
+    h.message(20_000, 1, Message::Status { state: Listening::Listening, diff_ms: 0 }, &deck);
+    assert!(!h.tick(45_000, &deck).contains(&host::Out::Close(1)));
+    assert!(h.tick(45_001, &deck).contains(&host::Out::Close(1)));
+}
+
+#[test]
+fn a_guest_counts_from_the_last_word_of_his_host() {
+    let (_, _, state) = let_in_by_hand(true);
+    let deck = Deck::guest(0, 0);
+    let mut g = Guest::new(0, "a".into(), "0".into(), SECRET);
+    g.connected(0);
+    g.message(1_000, state.clone(), &deck);
+    for at in [25_000, 26_000] {
+        assert!(!g.tick(at, &deck).contains(&guest::Out::Silent), "{at}");
+    }
+    assert!(g.tick(26_001, &deck).contains(&guest::Out::Silent));
+    assert!(g.is_away());
+    assert!(!g.tick(60_000, &deck).contains(&guest::Out::Silent));
+    // Told to wait again (the host had let his place go): that silence is no broken link.
+    g.connected(70_000);
+    g.message(70_100, Message::Wait { rev: 1 }, &deck);
+    assert!(!g.tick(200_000, &deck).contains(&guest::Out::Silent));
+    g.message(200_000, state, &deck);
+    assert!(!g.tick(225_000, &deck).contains(&guest::Out::Silent));
+    assert!(g.tick(225_001, &deck).contains(&guest::Out::Silent));
+}
+
+#[test]
+fn nobody_is_judged_while_he_waits_to_be_let_in() {
+    // Music enough for the whole wait.
+    let mut r = Room::new(8);
+    r.join("Anna", 80, Deck::guest(700, 120));
+    r.run(4 * 60_000);
+    assert_eq!((r.members[0].silent, r.members[0].over), (0, None));
+    assert_eq!(r.host.knocks().len(), 1);
+    assert!(r.closed.is_empty());
+    r.admit_all();
+    r.run(8_000);
+    r.assert_together(0);
+    assert_eq!(r.members[0].silent, 0);
 }

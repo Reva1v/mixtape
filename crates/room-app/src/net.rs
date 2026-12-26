@@ -23,9 +23,15 @@ const AGAIN: Duration = Duration::from_secs(3);
 
 /// Sends to one connection. Dropping it ends the connection after what was sent.
 #[derive(Clone)]
-pub struct Outbox(pub(crate) mpsc::Sender<Vec<u8>>);
+pub struct Outbox(pub(crate) mpsc::Sender<Vec<u8>>, pub(crate) Arc<tokio::sync::Notify>);
 
 impl Outbox {
+    /// Drops a link that says nothing any more: closed at once, without waiting for the other
+    /// side to read.
+    pub fn cut(&self) {
+        self.1.notify_one();
+    }
+
     /// `false` when the connection is over or hopelessly behind.
     pub fn send(&self, message: &Message) -> bool {
         match wire::encode(message) {
@@ -48,7 +54,7 @@ pub fn attach(conn: u32, link: Link, inbox: &Inbox) {
     let broken = Arc::new(tokio::sync::Notify::new());
     let dead = broken.clone();
     let (out, mut queue) = mpsc::channel::<Vec<u8>>(OUTBOX);
-    if !inbox.send(Ev::Connected { conn, key, relay, out: Outbox(out) }) {
+    if !inbox.send(Ev::Connected { conn, key, relay, out: Outbox(out, broken.clone()) }) {
         return;
     }
     let to_room = inbox.clone();
