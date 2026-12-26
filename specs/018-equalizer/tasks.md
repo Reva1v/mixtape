@@ -178,7 +178,7 @@ F is merged before wave 1; A, B, U before wave 2. Files are disjoint inside a wa
 - [X] T051 Mutation check (skill `mutation-check`): `eq.rs`, `eq_stage.rs`, `spectrum.rs`, `edit.ts`, session sanitising; close survivors with
   tests
 - [X] T052 Code review of the diff by `opus-5.6-medium`, focus on the callback rules
-- [ ] T053 Screenshots from the mock (skill `ui-screenshots`), 3 languages: simple, expert, picker, over the full-screen player, 940×600, the
+- [ ] T053 (2026-12-26: screenshots checked, nothing cut; the 60 fps check while dragging left, needs a quiet PC) Screenshots from the mock (skill `ui-screenshots`), 3 languages: simple, expert, picker, over the full-screen player, 940×600, the
   island's narrow frame, reduced motion; 60 fps check while dragging. Then `show-whats-new` for the owner
 - [X] T054 (closed by the owner 2026-12-25) Owner listens (no agent plays sound), on a build started when he agrees: dragging and presets on bass-heavy music, compare, seek, crossfade
   and smart transition, live broadcast, K11 ↔ another output, Zero Red profiles and strength (SC-008); preset values corrected from

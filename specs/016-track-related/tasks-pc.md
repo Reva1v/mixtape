@@ -75,7 +75,7 @@ Files, nobody else's: everything under `ui/src` except `ui/src/lib/ipc/bindings/
 
 - [X] M01 Merge R, then U; workspace `cargo test`, `cargo clippy --workspace --all-targets -- -D warnings`, `pnpm -C ui check`,
   `pnpm -C ui test`, `pnpm -C ui build`
-- [ ] M02 Mutation check of `crates/sync/src/related.rs`, `commands/related.rs`, `related.ts`, `related.svelte.ts`, `relatedActions.ts`
+- [ ] M02 (2026-12-26: the three `.ts` files done, survivors have tests; the two Rust files left) Mutation check of `crates/sync/src/related.rs`, `commands/related.rs`, `related.ts`, `related.svelte.ts`, `relatedActions.ts`
 - [X] M03 Code review of the merged diff; show the owner the scenes (skill `show-whats-new`), fix his remarks
 - [ ] M04 Island (`../../Droplet-projects/droplet-island`): the two permissions in `src-tauri/capabilities/mixtape-embed.json`, build,
   release with the Mixtape version
