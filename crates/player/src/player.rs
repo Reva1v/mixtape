@@ -3409,6 +3409,42 @@ mod tests {
     }
 
     #[test]
+    fn a_new_start_shows_the_saved_queue_paused_where_it_was() {
+        let (dir, player, _events, _streams) = busy_player();
+        player.set_repeat(Repeat::All);
+        player.set_shuffle(true);
+        player.pause();
+        player.save_snapshot(true);
+        let (snapshot, pos) = saved(&player);
+        assert!(pos.position_ms > 0, "the fixture must stand inside the track");
+        let db = player.db.clone();
+        drop(player);
+
+        let again = Player::start(db, dir.path().to_path_buf(), Arc::new(|_| {}), None).unwrap();
+        let state = again.state();
+        assert_eq!(state.track_id, snapshot.queue.current().map(|i| i.track_id.clone()));
+        assert_eq!(state.status, Status::Paused);
+        assert_eq!(state.position_ms, pos.position_ms);
+        assert_eq!(state.repeat, Repeat::All);
+        assert!(state.shuffle);
+        assert!(state.timestamp_ms > 0);
+    }
+
+    #[test]
+    fn the_state_of_a_playing_track_moves_on_between_the_engine_reports() {
+        let (_dir, player, _events, _streams) = stream_player(1);
+        player.play_tracks(vec![tid("t0")], 0, QueueContext::Search);
+        started(&player, "t0");
+        {
+            let mut inner = player.lock();
+            inner.state.position_ms = 1_000;
+            inner.position_at = Instant::now().checked_sub(Duration::from_secs(5)).unwrap();
+        }
+        let ms = player.state().position_ms;
+        assert!((6_000..20_000).contains(&ms), "{ms}");
+    }
+
+    #[test]
     fn a_preview_logs_nothing_and_saves_nothing_however_long_it_plays() {
         let (_dir, player, events, streams) = busy_player();
         let before = saved(&player);
