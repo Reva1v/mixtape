@@ -366,7 +366,7 @@ pub async fn peer_pair_start(state: State<'_, Arc<Session>>) -> CmdResult<PairSt
         let fw = firewall_check().await;
         st.peer.lock().firewall = Some(fw);
     }
-    let svg = qr_svg(&uri)?;
+    let svg = mixtape_sync::qr::svg(&uri)?;
     emit_status(&st);
     Ok(PairStart { uri, svg, expires_at })
 }
@@ -407,25 +407,6 @@ pub async fn peer_firewall_add(state: State<'_, Arc<Session>>) -> CmdResult<Peer
 }
 
 // ---- The pairing code ----
-
-fn qr_svg(uri: &str) -> CmdResult<String> {
-    use qrcode::render::svg;
-    let code = qrcode::QrCode::with_error_correction_level(uri, qrcode::EcLevel::M).map_err(|e| {
-        AppError::new(ErrorKind::Internal, trf!("QR code failed: {e}", "QR-код не вдався: {e}", "QR-код не получился: {e}"))
-    })?;
-    let svg = code
-        .render::<svg::Color<'_>>()
-        .module_dimensions(1, 1)
-        .quiet_zone(true)
-        .dark_color(svg::Color("#000000"))
-        .light_color(svg::Color("#ffffff"))
-        .build();
-    // Inline in the page: no XML declaration.
-    Ok(match svg.find("<svg") {
-        Some(i) => svg[i..].to_owned(),
-        None => svg,
-    })
-}
 
 /// Where the phone can reach this PC, best first: LAN addresses, then Tailscale ones
 /// (`100.64.0.0/10`), then the Tailscale MagicDNS name.
@@ -637,12 +618,5 @@ mod tests {
         assert_eq!(dns.as_deref(), Some("desk.tail1234.ts.net"));
         assert_eq!(ips, vec!["100.90.1.2".parse::<Ipv4Addr>().unwrap()]);
         assert!(parse_tailscale(b"not json").is_none());
-    }
-
-    #[test]
-    fn qr_is_inline_svg() {
-        let svg = qr_svg("mixtape://pair?v=1&k=abc").unwrap();
-        assert!(svg.starts_with("<svg"));
-        assert!(svg.contains("#ffffff"));
     }
 }

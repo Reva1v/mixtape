@@ -42,9 +42,8 @@ tokio = { workspace = true, features = ["net", "process", "io-util", "rt"] }
 tracing.workspace = true
 reqwest = { version = "0.13", default-features = false }
 ts-rs.workspace = true
-# Stats sync with the phone (commands/peer.rs): the pairing QR code as SVG and this PC's
-# addresses for it (the version mdns-sd already pulls in).
-qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+# Stats sync with the phone (commands/peer.rs): this PC's addresses for the pairing code (the
+# version mdns-sd already pulls in).
 if-addrs = "0.15"
 
 # The firewall rule for the phone sync is added through UAC (ShellExecuteExW "runas"); the

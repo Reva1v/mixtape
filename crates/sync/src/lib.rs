@@ -17,6 +17,9 @@ pub mod live;
 pub mod lyrics;
 pub mod mixtape_link;
 pub mod peer;
+pub mod qr;
+#[cfg(test)]
+mod qr_read;
 pub mod radio_mix;
 pub mod search;
 pub mod sources;

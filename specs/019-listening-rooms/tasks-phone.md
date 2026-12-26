@@ -37,7 +37,7 @@ through the watchdog. Who must change a contract of the plan stops and reports.
   a new admission
 - [x] C11 silence rule (plan D3, «Silence rule»): over 25 s without a message the side drops the link, the guest dials again, the host keeps the place; the guest
   pings every 10 s; 75 s for a guest of 0.15.0; not before admission. Tests: 24 s keep, over 25 s drop; return without a new admission; a quiet room; a waiting guest
-- [ ] C08 `mixtape_sync::qr::svg`, used by pairing too. Tests: begins with `<svg`; pure black and white, quiet zone 4; the pairing code is byte for byte as before; the longest
+- [x] C08 `mixtape_sync::qr::svg`, used by pairing too. Tests: begins with `<svg`; pure black and white, quiet zone 4; the pairing code is byte for byte as before; the longest
   invitation (553 characters) and an empty text; the matrix decodes back to the text (decoder as dev-dependency only, e.g. `rqrr`)
 - [ ] C09 `invite_link`, command `room_qr` (`lib.rs`, `build.rs`, permission, bindings). Tests: guest and no room → `null`; the decoded link passes `check` and names the
   host; the whole message is not in the code
