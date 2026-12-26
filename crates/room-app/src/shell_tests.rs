@@ -217,3 +217,27 @@ async fn an_open_that_fails_leaves_no_room() {
     assert_eq!(open(s.clone(), "Ivan".into()).await.unwrap().phase, RoomPhase::Hosting);
     quit(&s).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_code_is_the_hosts_invitation_link_alone() {
+    let (host, guest) = two();
+    assert_eq!(invite_qr(&*host).unwrap(), None, "no room");
+    // Nothing while the room is still being opened.
+    host.state.begin(RoomPhase::Opening).unwrap();
+    assert_eq!(invite_qr(&*host).unwrap(), None);
+    host.state.leave();
+    let message = open_findable(&host, &guest).await.invite.unwrap();
+    let svg = invite_qr(&*host).unwrap().unwrap();
+    assert!(svg.starts_with("<svg"));
+    let held = super::qr_read::read(&svg);
+    assert_eq!(Some(&held), invite_link(&*host).as_ref());
+    assert!(held.starts_with("https://") && held.contains("#room="), "not mixtape://");
+    assert!(message.contains(&held) && message != held && !held.contains(char::is_whitespace));
+    assert_eq!(check(&held).unwrap().host_name.as_deref(), Some("Ivan"));
+
+    join(guest.clone(), held, "Anna".into()).await.unwrap();
+    assert_eq!(invite_qr(&*guest).unwrap(), None, "a guest has none");
+    quit(&guest).await;
+    quit(&host).await;
+    assert_eq!(invite_qr(&*host).unwrap(), None, "gone with the room");
+}

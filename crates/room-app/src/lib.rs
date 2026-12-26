@@ -8,6 +8,9 @@ mod deck;
 mod hold_tests;
 mod net;
 #[cfg(test)]
+#[path = "../../sync/src/qr_read.rs"]
+mod qr_read;
+#[cfg(test)]
 mod shell_tests;
 #[cfg(test)]
 mod tests;
@@ -368,6 +371,12 @@ pub fn check(text: &str) -> Result<RoomInvite, AppError> {
 pub fn invite_link(s: &dyn Shell) -> Option<String> {
     let slot = s.room().lock();
     slot.link.clone().filter(|_| slot.inbox.is_some() && !slot.guest)
+}
+
+/// [`invite_link`] as a QR code (SVG), for the host of an open room. The link alone: a phone's
+/// camera opens nothing else of the message.
+pub fn invite_qr(s: &dyn Shell) -> Result<Option<String>, AppError> {
+    invite_link(s).map(|link| mixtape_sync::qr::svg(&link)).transpose()
 }
 
 /// Opens a room with what plays now.

@@ -87,6 +87,7 @@
     "mixtape:allow-room-admit",
     "mixtape:allow-room-remove",
     "mixtape:allow-room-rights",
+    "mixtape:allow-room-qr",
     "mixtape:allow-carry-status",
     "mixtape:allow-carry-send",
     "mixtape:allow-carry-hint",

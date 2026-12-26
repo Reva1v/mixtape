@@ -122,6 +122,12 @@ pub fn room_remove(state: St<'_>, id: u32) {
     state.room.remove(id);
 }
 
+/// The invitation's link as a QR code (SVG); `null` unless this side hosts a room.
+#[tauri::command]
+pub fn room_qr(state: St<'_>) -> CmdResult<Option<String>> {
+    app::invite_qr(&*shell(&state))
+}
+
 #[tauri::command]
 pub fn room_rights(state: St<'_>, host_only: bool) {
     state.room.rights(host_only);

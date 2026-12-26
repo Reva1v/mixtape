@@ -4121,6 +4121,7 @@ dependencies = [
  "mixtape-room",
  "mixtape-room-link",
  "mixtape-sync",
+ "rqrr",
  "serde",
  "tempfile",
  "tokio",
