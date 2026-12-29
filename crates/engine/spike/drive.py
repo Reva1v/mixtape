@@ -1,0 +1,298 @@
+"""Spike 052 driver. `drive.py <work-dir> <target-debug-dir> m1|m2|m5`. Everything runs on a
+synthetic library in <work-dir>, with the network pointed at a dead proxy."""
+import json, os, pathlib, shutil, struct, subprocess, sys, time, wave
+
+work, exe_dir, what = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
+here = pathlib.Path(__file__).resolve().parent
+data, seed, wavs = work / "data", work / "seed", work / "wav"
+PIPE = rf"\\.\pipe\mx-spike-{os.getpid()}"
+ENV = dict(os.environ, MIXTAPE_DATA_DIR=str(data), HTTP_PROXY="http://127.0.0.1:9",
+           HTTPS_PROXY="http://127.0.0.1:9", ALL_PROXY="http://127.0.0.1:9", NO_PROXY="",
+           WEBVIEW2_USER_DATA_FOLDER=str(work / "webview"), MIXTAPE_ENGINE_NO_SMTC="1")
+NO_WINDOW = 0x08000000
+
+
+class Engine:
+    def __init__(self, env=ENV):
+        self.proc = subprocess.Popen([str(exe_dir / "mixtape-engine.exe"), PIPE, "60"], env=env,
+                                     creationflags=NO_WINDOW)
+        self.buf, self.n, self.seen = b"", 0, []
+        for _ in range(200):
+            try:
+                self.f = open(PIPE, "r+b", buffering=0)
+                return
+            except OSError:
+                if self.proc.poll() is not None:
+                    raise SystemExit(f"engine exited {self.proc.returncode}")
+                time.sleep(0.05)
+        raise SystemExit("no pipe")
+
+    def send(self, msg):
+        self.f.write((json.dumps(msg) + "\n").encode())
+
+    def read(self):
+        while b"\n" not in self.buf:
+            chunk = self.f.read(1 << 16)
+            if not chunk:
+                raise SystemExit("pipe closed")
+            self.buf += chunk
+        line, self.buf = self.buf.split(b"\n", 1)
+        return json.loads(line)
+
+    def ask(self, msg):
+        self.n += 1
+        self.send(dict(msg, id=self.n))
+        while True:
+            m = self.read()
+            if m.get("id") == self.n and m["t"] in ("result", "cover"):
+                return m
+            self.seen.append(m)
+
+    def call(self, cmd, args=None):
+        return self.ask({"t": "call", "cmd": cmd, "args": args or {}})
+
+    def quit(self):
+        self.send({"t": "quit"})
+        try:
+            self.proc.wait(15)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+        self.f.close()
+
+
+def make_seed():
+    """A library of three silent files, imported once; every run starts from a copy of it."""
+    shutil.rmtree(work, ignore_errors=True)
+    wavs.mkdir(parents=True)
+    for i, name in enumerate(["Alpha - One", "Beta - Two", "Gamma - Three"]):
+        with wave.open(str(wavs / f"{name}.wav"), "wb") as w:
+            w.setnchannels(2), w.setsampwidth(2), w.setframerate(44100)
+            w.writeframes(b"\0" * 4 * 44100 * (3 + i))
+    e = Engine()
+    r = e.call("dev_import_folder", {"path": str(wavs)})
+    assert r["ok"] and r["value"] == 3, r
+    e.quit()
+    shutil.copytree(data, seed)
+
+
+def reset():
+    for _ in range(50):
+        try:
+            shutil.rmtree(data)
+            break
+        except FileNotFoundError:
+            break
+        except OSError:
+            time.sleep(0.1)
+    shutil.copytree(seed, data)
+
+
+# Not called for real: what it would do outside the process.
+EXCLUDED = {
+    "account_connect_webview": "opens a sign-in window",
+    "peer_firewall_add": "asks for UAC",
+    "peer_pair_start": "opens a listening socket (firewall prompt)",
+    "open_data_dir": "opens Explorer",
+    "extension_open_folder": "opens Explorer",
+    "recognize_settings": "opens Windows settings",
+    "recognize_start": "records the microphone",
+    "eq_credit_open": "opens a browser",
+    "open_url": "opens a browser",
+}
+
+
+def cases():
+    reset()
+    e = Engine()
+    view = e.call("library_view", {"kind": "tracks"})["value"]
+    rows = e.call("library_rows", {"viewId": view["viewId"], "offset": 0, "limit": 10})["value"]
+    e.quit()
+    items = rows.get("rows") or rows.get("items") or rows.get("tracks")
+    ids = [t["id"] for t in items]
+    assert len(ids) == 3, rows
+    track, other = ids[0], ids[1]
+    by_type = {"String": "x", "TrackId": track, "AlbumId": "nope", "ArtistId": "nope",
+               "PlaylistId": "nope", "u32": 0, "u64": 0, "i32": 180, "f32": 0.5, "bool": True,
+               "Vec<TrackId>": [track, other]}
+    over = {
+        "library_view": {"kind": "tracks"},
+        "library_rows": {"viewId": view["viewId"], "offset": 0, "limit": 10},
+        "library_search": {"query": "alp", "limit": 5},
+        "play": {"source": {"kind": "tracks", "trackIds": ids}, "startIndex": 0},
+        "queue_add": {"trackIds": [track], "position": "next"},
+        "playlist_edit": {"edit": {"op": "create", "title": "Spike"}},
+        "catalog_search": {"query": "x", "kind": "all"},
+        "catalog_more": {"kind": "tracks", "continuation": "x"},
+        "catalog_download": {"kind": "album", "id": "x"},
+        "prefs_set": {"prefs": {}},
+        "player_set_repeat": {"repeat": "all"},
+        "player_sleep_set": {"request": {"kind": "after", "minutes": 30}},
+        "stats_get": {"period": "week", "tzOffsetMin": 180},
+        "link_parse": {"text": "https://music.youtube.com/watch?v=abcdefghijk"},
+        "link_share_url": {"kind": "track", "id": "abcdefghijk"},
+        "player_subscribe": {"channel": "__CHANNEL__:11"},
+        "downloads_subscribe": {"channel": "__CHANNEL__:12"},
+        "eq_spectrum": {"channel": "__CHANNEL__:13"},
+        "recent_add": {"item": {"kind": "query", "text": "hello"}},
+        "recent_remove": {"item": {"kind": "query", "text": "hello"}},
+        "recent_import": {"items": []},
+        "sync_start": {"liked": False, "playlistIds": [], "albums": False, "artists": False},
+        "download_retry": {"jobId": 1},
+        "discover_start": {"size": 5},
+        "discover_judge": {"roundId": "x", "trackId": track, "verdict": "skip"},
+        "eq_text_parse": {"text": "Preamp: -3 dB\nFilter 1: ON PK Fc 100 Hz Gain 2 dB Q 1.0"},
+        "eq_text_format": {"bands": []},
+        "spotify_import": {"source": {"kind": "lines", "text": "Alpha - One", "name": "s"}},
+        "dev_import_folder": {"path": str(wavs)},
+        "import_url": {"url": "not a url"},
+    }
+    sigs = json.loads((here.parent / "commands.json").read_text())
+    out, skipped = [], []
+    for c in sigs:
+        name, params = c["name"], c["params"]
+        if params:  # the error path: nothing runs without its arguments
+            required = any(not t.startswith("Option<") for _, t in params)
+            if required:
+                out.append({"cmd": name, "args": {}, "label": f"{name}:missing"})
+                key, t = params[0]
+                if "Channel" not in t and t not in ("String", "Option<String>"):
+                    out.append({"cmd": name, "args": {key: {"bad": 1}}, "label": f"{name}:badtype"})
+        if name in EXCLUDED:
+            skipped.append((name, EXCLUDED[name]))
+            continue
+        args = over.get(name)
+        if args is None:
+            args = {}
+            for key, t in params:
+                base = t.split("<", 1)[1][:-1] if t.startswith("Option<") else t
+                if not t.startswith("Option<"):
+                    args[key] = by_type.get(base, {})
+        out.append({"cmd": name, "args": args, "label": name})
+    out.append({"cmd": "no_such_command", "args": {}, "label": "no_such_command"})
+    return out, skipped
+
+
+def normal(label, v):
+    """Differences that are time, not the engine."""
+    volatile = {"viewId", "positionMs", "uid", "sentAt", "at", "ts", "checkedAt", "updatedAt",
+                "startedAt", "endsAt", "remainingMs", "addedAt", "createdAt"}
+    if isinstance(v, dict):
+        return {k: ("~" if k in volatile else normal(label, x)) for k, x in v.items()}
+    if isinstance(v, list):
+        return [normal(label, x) for x in v]
+    return v
+
+
+def m1():
+    make_seed()
+    all_cases, skipped = cases()
+    (work / "cases.json").write_text(json.dumps(all_cases))
+    reset()
+    subprocess.run([str(exe_dir / "probe.exe"), str(work / "cases.json"), str(work / "builtin.json")],
+                   env=ENV, check=True, timeout=900, creationflags=NO_WINDOW)
+    builtin = json.loads((work / "builtin.json").read_text())
+    reset()
+    e = Engine()
+    engine = []
+    for c in all_cases:
+        r = e.call(c["cmd"], c["args"])
+        engine.append({"label": c["label"], "cmd": c["cmd"], "ok": r["ok"], "value": r["value"]})
+    channels = sorted({m["channel"] for m in e.seen if m["t"] == "channel"})
+    e.quit()
+    (work / "engine.json").write_text(json.dumps(engine, indent=1))
+    lines, same = ["| case | built-in | engine | same |", "|---|---|---|---|"], 0
+    def short(r):
+        s = json.dumps(r["value"], ensure_ascii=False)
+        return ("ok " if r["ok"] is True else "err " if r["ok"] is False else "timeout ") + \
+            s[:70].replace("|", "\\|")
+    differ = []
+    for b, g in zip(builtin, engine):
+        eq = b["ok"] == g["ok"] and normal(b["label"], b["value"]) == normal(g["label"], g["value"])
+        if b["label"] == "no_such_command":
+            eq = b["ok"] is False and g["ok"] is False
+        same += eq
+        if not eq:
+            differ.append({"label": b["label"], "builtin": b, "engine": g})
+        lines.append(f"| {b['label']} | {short(b)} | {short(g)} | {'yes' if eq else 'NO'} |")
+    lines += ["", "Not run for real: " + ", ".join(f"{n} ({w})" for n, w in skipped)]
+    (here / "m1-table.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (work / "differ.json").write_text(json.dumps(differ, indent=1))
+    cmds = {c["cmd"] for c in all_cases if c["label"] == c["cmd"]} - {"no_such_command"}
+    print(f"cases {len(builtin)} same {same} differ {len(differ)}; commands run for real {len(cmds)}, "
+          f"not run {len(skipped)}; ok answers {sum(r['ok'] is True for r in engine)}; channels {channels}")
+    for d in differ:
+        print(" ", d["label"], "| built-in:", short(d["builtin"]), "| engine:", short(d["engine"]))
+
+
+def p95(ms):
+    s = sorted(ms)
+    return s[int(len(s) * 0.95) - 1]
+
+
+def m2():
+    """Added time of the pipe: the same 200 calls (four kinds) built-in and over the pipe."""
+    view = None
+    kinds = [("net_status", {}), ("prefs_get", {}), ("library_rows", None), ("player_toggle", {})]
+    reset()
+    e = Engine()
+    view = e.call("library_view", {"kind": "tracks"})["value"]["viewId"]
+    e.quit()
+    kinds[2] = ("library_rows", {"viewId": view, "offset": 0, "limit": 100})
+    calls = [{"cmd": c, "args": a, "label": c} for c, a in kinds * 50]
+    head = [{"cmd": "library_view", "args": {"kind": "tracks"}, "label": "view"}]
+    (work / "m2.json").write_text(json.dumps(head + calls))
+    reset()
+    subprocess.run([str(exe_dir / "probe.exe"), str(work / "m2.json"), str(work / "m2-builtin.json")],
+                   env=ENV, check=True, timeout=300, creationflags=NO_WINDOW)
+    built = json.loads((work / "m2-builtin.json").read_text())[1:]
+    reset()
+    e = Engine()
+    e.call("library_view", {"kind": "tracks"})
+    mine = []
+    for c in calls:
+        t = time.perf_counter()
+        r = e.call(c["cmd"], c["args"])
+        mine.append((time.perf_counter() - t) * 1000)
+        assert r["ok"], r
+    e.quit()
+    for c, _ in kinds:
+        b = [x["ms"] for x in built if x["cmd"] == c]
+        g = [m for m, x in zip(mine, calls) if x["cmd"] == c]
+        print(f"{c}: built-in p95 {p95(b):.2f} ms, pipe p95 {p95(g):.2f} ms")
+    print(f"all 200: built-in p95 {p95([x['ms'] for x in built]):.2f} ms, pipe p95 {p95(mine):.2f} ms")
+
+
+def m5():
+    """One Windows media entry, its fields and cover, five buttons. Lives under a minute."""
+    import sqlite3
+    reset()
+    cover = data / "covers" / "spikecover"
+    cover.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["pwsh", "-NoProfile", "-Command",
+                    "Add-Type -AssemblyName System.Drawing; $b = New-Object Drawing.Bitmap 300,300; "
+                    "$g = [Drawing.Graphics]::FromImage($b); $g.Clear([Drawing.Color]::Orange); "
+                    f"$b.Save('{cover / '300.jpg'}', [Drawing.Imaging.ImageFormat]::Jpeg)"],
+                   check=True, creationflags=NO_WINDOW)
+    for size in (64, 1024):
+        shutil.copy(cover / "300.jpg", cover / f"{size}.jpg")
+    db = next(p for p in data.iterdir() if p.suffix in (".db", ".sqlite"))
+    con = sqlite3.connect(db)
+    con.execute("UPDATE tracks SET cover_key = 'spikecover'")
+    con.commit()
+    ids = [r[0] for r in con.execute("SELECT id FROM tracks ORDER BY title")]
+    con.close()
+    env = dict(ENV)
+    del env["MIXTAPE_ENGINE_NO_SMTC"]
+    e = Engine(env)
+    print("smtc installed:", e.ask({"t": "smtc"})["value"])
+    r = e.call("play", {"source": {"kind": "tracks", "trackIds": ids}, "startIndex": 0})
+    assert r["ok"], r
+    time.sleep(1.5)
+    subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(here / "smtc.ps1")],
+                   check=False, timeout=60, creationflags=NO_WINDOW)
+    r = e.ask({"t": "cover", "path": "/spikecover/300"})
+    print("cover over the pipe:", r["status"], r["type"], len(r["body"]), "base64 chars")
+    e.quit()
+
+
+{"m1": m1, "m2": m2, "m5": m5}[what]()

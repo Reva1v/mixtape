@@ -1,0 +1,1089 @@
+[
+ {
+  "name": "host_caps",
+  "params": [],
+  "async": false
+ },
+ {
+  "name": "library_view",
+  "params": [
+   [
+    "kind",
+    "ViewKind"
+   ],
+   [
+    "sort",
+    "Option<ViewSort>"
+   ],
+   [
+    "filter",
+    "Option<String>"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "library_rows",
+  "params": [
+   [
+    "viewId",
+    "u64"
+   ],
+   [
+    "offset",
+    "u32"
+   ],
+   [
+    "limit",
+    "u32"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "library_search",
+  "params": [
+   [
+    "query",
+    "String"
+   ],
+   [
+    "limit",
+    "Option<u32>"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "track_get",
+  "params": [
+   [
+    "id",
+    "TrackId"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "album_get",
+  "params": [
+   [
+    "id",
+    "AlbumId"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "artist_get",
+  "params": [
+   [
+    "id",
+    "ArtistId"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "playlist_get",
+  "params": [
+   [
+    "id",
+    "PlaylistId"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "playlist_edit",
+  "params": [
+   [
+    "edit",
+    "PlaylistEdit"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "catalog_search",
+  "params": [
+   [
+    "query",
+    "String"
+   ],
+   [
+    "kind",
+    "CatalogKind"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "catalog_more",
+  "params": [
+   [
+    "kind",
+    "CatalogKind"
+   ],
+   [
+    "continuation",
+    "String"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "catalog_suggest",
+  "params": [
+   [
+    "query",
+    "String"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "recognize_start",
+  "params": [
+   [
+    "source",
+    "CaptureSource"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "recognize_cancel",
+  "params": [],
+  "async": true
+ },
+ {
+  "name": "recognize_level",
+  "params": [],
+  "async": false
+ },
+ {
+  "name": "recognize_settings",
+  "params": [],
+  "async": true
+ },
+ {
+  "name": "artist_catalog",
+  "params": [
+   [
+    "id",
+    "ArtistId"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "artist_songs",
+  "params": [
+   [
+    "id",
+    "ArtistId"
+   ],
+   [
+    "load",
+    "bool"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "catalog_download",
+  "params": [
+   [
+    "kind",
+    "DownloadKind"
+   ],
+   [
+    "id",
+    "String"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "track_set_audio_version",
+  "params": [
+   [
+    "id",
+    "TrackId"
+   ],
+   [
+    "version",
+    "AudioVersion"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "audio_versions",
+  "params": [],
+  "async": true
+ },
+ {
+  "name": "library_remove",
+  "params": [
+   [
+    "id",
+    "TrackId"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "library_restore",
+  "params": [
+   [
+    "id",
+    "TrackId"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "track_set_liked",
+  "params": [
+   [
+    "id",
+    "TrackId"
+   ],
+   [
+    "liked",
+    "bool"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "track_download",
+  "params": [
+   [
+    "id",
+    "TrackId"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "mix_start",
+  "params": [
+   [
+    "trackId",
+    "TrackId"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "mix_start_seeds",
+  "params": [
+   [
+    "trackIds",
+    "Vec<TrackId>"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "mix_select_chip",
+  "params": [
+   [
+    "chipId",
+    "String"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "mix_continue_local",
+  "params": [],
+  "async": true
+ },
+ {
+  "name": "home_get",
+  "params": [
+   [
+    "tzOffsetMin",
+    "Option<i32>"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "home_shelves",
+  "params": [
+   [
+    "force",
+    "Option<bool>"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "mix_start_playlist",
+  "params": [
+   [
+    "playlistId",
+    "String"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "player_subscribe",
+  "params": [
+   [
+    "channel",
+    "Channel<PlaybackState>"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "play",
+  "params": [
+   [
+    "source",
+    "PlaySource"
+   ],
+   [
+    "startIndex",
+    "Option<u32>"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "player_toggle",
+  "params": [],
+  "async": false
+ },
+ {
+  "name": "player_next",
+  "params": [],
+  "async": true
+ },
+ {
+  "name": "player_prev",
+  "params": [],
+  "async": true
+ },
+ {
+  "name": "player_seek",
+  "params": [
+   [
+    "positionMs",
+    "u64"
+   ]
+  ],
+  "async": false
+ },
+ {
+  "name": "player_set_volume",
+  "params": [
+   [
+    "volume",
+    "f32"
+   ]
+  ],
+  "async": false
+ },
+ {
+  "name": "player_set_repeat",
+  "params": [
+   [
+    "repeat",
+    "Repeat"
+   ]
+  ],
+  "async": false
+ },
+ {
+  "name": "player_set_shuffle",
+  "params": [
+   [
+    "on",
+    "bool"
+   ]
+  ],
+  "async": false
+ },
+ {
+  "name": "player_sleep_set",
+  "params": [
+   [
+    "request",
+    "SleepRequest"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "player_sleep_cancel",
+  "params": [],
+  "async": false
+ },
+ {
+  "name": "queue_get",
+  "params": [],
+  "async": true
+ },
+ {
+  "name": "queue_add",
+  "params": [
+   [
+    "trackIds",
+    "Vec<TrackId>"
+   ],
+   [
+    "position",
+    "QueuePosition"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "queue_remove",
+  "params": [
+   [
+    "uid",
+    "u64"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "queue_move",
+  "params": [
+   [
+    "uid",
+    "u64"
+   ],
+   [
+    "toIndex",
+    "u32"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "queue_clear",
+  "params": [],
+  "async": true
+ },
+ {
+  "name": "queue_jump",
+  "params": [
+   [
+    "uid",
+    "u64"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "lyrics_get",
+  "params": [
+   [
+    "trackId",
+    "TrackId"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "stats_get",
+  "params": [
+   [
+    "period",
+    "StatsPeriod"
+   ],
+   [
+    "tzOffsetMin",
+    "i32"
+   ],
+   [
+    "device",
+    "Option<String>"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "peer_status",
+  "params": [],
+  "async": true
+ },
+ {
+  "name": "peer_pair_start",
+  "params": [],
+  "async": true
+ },
+ {
+  "name": "peer_pair_cancel",
+  "params": [],
+  "async": true
+ },
+ {
+  "name": "peer_unpair",
+  "params": [],
+  "async": true
+ },
+ {
+  "name": "peer_firewall_add",
+  "params": [],
+  "async": true
+ },
+ {
+  "name": "carry_status",
+  "params": [],
+  "async": true
+ },
+ {
+  "name": "carry_send",
+  "params": [],
+  "async": true
+ },
+ {
+  "name": "carry_hint",
+  "params": [],
+  "async": true
+ },
+ {
+  "name": "carry_accept_hint",
+  "params": [
+   [
+    "stamp",
+    "u64"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "carry_dismiss_hint",
+  "params": [
+   [
+    "stamp",
+    "u64"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "recent_searches",
+  "params": [],
+  "async": true
+ },
+ {
+  "name": "recent_add",
+  "params": [
+   [
+    "item",
+    "RecentItem"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "recent_remove",
+  "params": [
+   [
+    "item",
+    "RecentItem"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "recent_clear",
+  "params": [],
+  "async": true
+ },
+ {
+  "name": "recent_import",
+  "params": [
+   [
+    "items",
+    "Vec<RecentItem>"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "dev_import_folder",
+  "params": [
+   [
+    "path",
+    "String"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "prefs_get",
+  "params": [],
+  "async": true
+ },
+ {
+  "name": "prefs_set",
+  "params": [
+   [
+    "prefs",
+    "Prefs"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "stream_links_status",
+  "params": [],
+  "async": false
+ },
+ {
+  "name": "storage_get",
+  "params": [],
+  "async": true
+ },
+ {
+  "name": "storage_set_cache_limit",
+  "params": [
+   [
+    "bytes",
+    "u64"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "storage_set_autosave",
+  "params": [
+   [
+    "plays",
+    "Option<u32>"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "cache_clear",
+  "params": [],
+  "async": true
+ },
+ {
+  "name": "net_status",
+  "params": [],
+  "async": false
+ },
+ {
+  "name": "open_data_dir",
+  "params": [],
+  "async": false
+ },
+ {
+  "name": "integrations_status",
+  "params": [],
+  "async": false
+ },
+ {
+  "name": "lastfm_connect",
+  "params": [],
+  "async": true
+ },
+ {
+  "name": "lastfm_confirm",
+  "params": [],
+  "async": true
+ },
+ {
+  "name": "lastfm_disconnect",
+  "params": [],
+  "async": true
+ },
+ {
+  "name": "account_status",
+  "params": [],
+  "async": true
+ },
+ {
+  "name": "account_connect_cookies",
+  "params": [
+   [
+    "cookiesTxt",
+    "String"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "account_connect_webview",
+  "params": [],
+  "async": true
+ },
+ {
+  "name": "account_disconnect",
+  "params": [],
+  "async": true
+ },
+ {
+  "name": "sync_preview",
+  "params": [],
+  "async": true
+ },
+ {
+  "name": "sync_start",
+  "params": [
+   [
+    "liked",
+    "bool"
+   ],
+   [
+    "playlistIds",
+    "Vec<PlaylistId>"
+   ],
+   [
+    "albums",
+    "bool"
+   ],
+   [
+    "artists",
+    "bool"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "import_url",
+  "params": [
+   [
+    "url",
+    "String"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "link_parse",
+  "params": [
+   [
+    "text",
+    "String"
+   ]
+  ],
+  "async": false
+ },
+ {
+  "name": "link_track",
+  "params": [
+   [
+    "id",
+    "TrackId"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "link_share_url",
+  "params": [
+   [
+    "kind",
+    "SharedKind"
+   ],
+   [
+    "id",
+    "String"
+   ]
+  ],
+  "async": false
+ },
+ {
+  "name": "extension_open_folder",
+  "params": [],
+  "async": false
+ },
+ {
+  "name": "spotify_import",
+  "params": [
+   [
+    "source",
+    "SpotifySource"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "spotify_cancel",
+  "params": [],
+  "async": false
+ },
+ {
+  "name": "spotify_download",
+  "params": [
+   [
+    "id",
+    "PlaylistId"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "downloads_pause",
+  "params": [],
+  "async": true
+ },
+ {
+  "name": "downloads_resume",
+  "params": [],
+  "async": true
+ },
+ {
+  "name": "download_retry",
+  "params": [
+   [
+    "jobId",
+    "RetryTarget"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "downloads_failed",
+  "params": [],
+  "async": true
+ },
+ {
+  "name": "downloads_subscribe",
+  "params": [
+   [
+    "channel",
+    "Channel<DownloadsProgress>"
+   ]
+  ],
+  "async": false
+ },
+ {
+  "name": "discover_status",
+  "params": [],
+  "async": true
+ },
+ {
+  "name": "discover_start",
+  "params": [
+   [
+    "size",
+    "u32"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "discover_play",
+  "params": [
+   [
+    "roundId",
+    "String"
+   ],
+   [
+    "trackId",
+    "TrackId"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "discover_replay",
+  "params": [],
+  "async": true
+ },
+ {
+  "name": "discover_full",
+  "params": [],
+  "async": true
+ },
+ {
+  "name": "discover_judge",
+  "params": [
+   [
+    "roundId",
+    "String"
+   ],
+   [
+    "trackId",
+    "TrackId"
+   ],
+   [
+    "verdict",
+    "Verdict"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "discover_undo",
+  "params": [
+   [
+    "roundId",
+    "String"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "discover_end",
+  "params": [
+   [
+    "roundId",
+    "String"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "discover_close",
+  "params": [],
+  "async": true
+ },
+ {
+  "name": "discover_play_finds",
+  "params": [
+   [
+    "roundId",
+    "String"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "discover_mix_finds",
+  "params": [
+   [
+    "roundId",
+    "String"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "eq_get",
+  "params": [],
+  "async": true
+ },
+ {
+  "name": "eq_apply",
+  "params": [
+   [
+    "settings",
+    "EqSettings"
+   ]
+  ],
+  "async": false
+ },
+ {
+  "name": "eq_save",
+  "params": [
+   [
+    "settings",
+    "EqSettings"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "eq_compare",
+  "params": [
+   [
+    "on",
+    "bool"
+   ]
+  ],
+  "async": false
+ },
+ {
+  "name": "eq_spectrum",
+  "params": [
+   [
+    "channel",
+    "Channel<SpectrumFrames>"
+   ]
+  ],
+  "async": false
+ },
+ {
+  "name": "eq_spectrum_stop",
+  "params": [],
+  "async": false
+ },
+ {
+  "name": "eq_text_parse",
+  "params": [
+   [
+    "text",
+    "String"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "eq_text_format",
+  "params": [
+   [
+    "bands",
+    "Vec<EqBand>"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "eq_credit_open",
+  "params": [
+   [
+    "what",
+    "EqCredit"
+   ]
+  ],
+  "async": false
+ },
+ {
+  "name": "headphones_search",
+  "params": [
+   [
+    "query",
+    "String"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "headphones_profiles",
+  "params": [
+   [
+    "modelId",
+    "String"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "track_related",
+  "params": [
+   [
+    "id",
+    "TrackId"
+   ]
+  ],
+  "async": true
+ },
+ {
+  "name": "open_url",
+  "params": [
+   [
+    "url",
+    "String"
+   ]
+  ],
+  "async": true
+ }
+]
