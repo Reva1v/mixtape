@@ -23,7 +23,15 @@ Show 'start'
 $p = Await ($s.TryGetMediaPropertiesAsync()) $propsType
 if ($p.Thumbnail) {
     $st = Await ($p.Thumbnail.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType])
-    "cover: $($st.Size) bytes $($st.ContentType)"
+    $read = ([System.IO.WindowsRuntimeStreamExtensions].GetMethods() | Where-Object {
+            $_.Name -eq 'AsStreamForRead' -and $_.GetParameters().Count -eq 1 })[0]
+    $m = New-Object IO.MemoryStream
+    $read.Invoke($null, @($st)).CopyTo($m)
+    $b = $m.ToArray()
+    Add-Type -AssemblyName System.Drawing
+    $img = [Drawing.Image]::FromStream((New-Object IO.MemoryStream(, $b)))
+    $px = (New-Object Drawing.Bitmap($img)).GetPixel(10, 10)
+    "cover: $($b.Length) bytes, $($img.Width)x$($img.Height), pixel rgb $($px.R),$($px.G),$($px.B) (orange is 255,165,0)"
 } else { 'cover: none' }
 $c = $s.GetPlaybackInfo().Controls
 "enabled: play=$($c.IsPlayEnabled) pause=$($c.IsPauseEnabled) next=$($c.IsNextEnabled) previous=$($c.IsPreviousEnabled) stop=$($c.IsStopEnabled)"

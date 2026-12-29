@@ -280,8 +280,9 @@ def m5():
     r = e.call("play", {"source": {"kind": "tracks", "trackIds": ids}, "startIndex": 0})
     assert r["ok"], r
     time.sleep(1.5)
-    subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(here / "smtc.ps1")],
-                   check=False, timeout=60, creationflags=NO_WINDOW)
+    out = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(here / "smtc.ps1")],
+                         check=False, timeout=60, creationflags=NO_WINDOW, capture_output=True)
+    print(out.stdout.decode("utf-8", "replace"), out.stderr.decode("utf-8", "replace")[:1500], "exit", out.returncode)
     r = e.ask({"t": "cover", "path": f"/{ids[0]}/300"})
     print("cover over the pipe:", r["status"], r["type"], len(r["body"]), "base64 chars")
     e.quit()
