@@ -2,6 +2,7 @@
 synthetic library in <work-dir>, with the network pointed at a dead proxy."""
 import json, os, pathlib, shutil, struct, subprocess, sys, time, wave
 
+sys.stdout.reconfigure(encoding="utf-8")
 work, exe_dir, what = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
 here = pathlib.Path(__file__).resolve().parent
 data, seed, wavs = work / "data", work / "seed", work / "wav"
@@ -16,6 +17,7 @@ class Engine:
     def __init__(self, env=ENV):
         self.proc = subprocess.Popen([str(exe_dir / "mixtape-engine.exe"), PIPE, "60"], env=env,
                                      creationflags=NO_WINDOW)
+        STARTED.append(self.proc)
         self.buf, self.n, self.seen = b"", 0, []
         for _ in range(200):
             try:
@@ -65,9 +67,11 @@ def make_seed():
     shutil.rmtree(work, ignore_errors=True)
     wavs.mkdir(parents=True)
     for i, name in enumerate(["Alpha - One", "Beta - Two", "Gamma - Three"]):
-        with wave.open(str(wavs / f"{name}.wav"), "wb") as w:
-            w.setnchannels(2), w.setsampwidth(2), w.setframerate(44100)
-            w.writeframes(b"\0" * 4 * 44100 * (3 + i))
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+                        "-t", str(3 + i), "-c:a", "libopus", str(wavs / f"{name}.ogg")],
+                       check=True, creationflags=NO_WINDOW)
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=orange:s=600x600",
+                        "-frames:v", "1", str(wavs / f"{name}.jpg")], check=True, creationflags=NO_WINDOW)
     e = Engine()
     r = e.call("dev_import_folder", {"path": str(wavs)})
     assert r["ok"] and r["value"] == 3, r
@@ -76,14 +80,11 @@ def make_seed():
 
 
 def reset():
-    for _ in range(50):
-        try:
-            shutil.rmtree(data)
+    for _ in range(100):
+        shutil.rmtree(data, ignore_errors=True)
+        if not data.exists():
             break
-        except FileNotFoundError:
-            break
-        except OSError:
-            time.sleep(0.1)
+        time.sleep(0.1)
     shutil.copytree(seed, data)
 
 
@@ -146,7 +147,7 @@ def cases():
         "dev_import_folder": {"path": str(wavs)},
         "import_url": {"url": "not a url"},
     }
-    sigs = json.loads((here.parent / "commands.json").read_text())
+    sigs = json.loads((here.parent / "commands.json").read_text(encoding="utf-8"))
     out, skipped = [], []
     for c in sigs:
         name, params = c["name"], c["params"]
@@ -175,7 +176,9 @@ def cases():
 def normal(label, v):
     """Differences that are time, not the engine."""
     volatile = {"viewId", "positionMs", "uid", "sentAt", "at", "ts", "checkedAt", "updatedAt",
-                "startedAt", "endsAt", "remainingMs", "addedAt", "createdAt"}
+                "startedAt", "endsAt", "remainingMs", "addedAt", "createdAt", "deadlineMs", "fadeStartMs"}
+    if isinstance(v, str) and v.startswith("local:"):  # a new playlist's id is made from the time
+        return "local:~"
     if isinstance(v, dict):
         return {k: ("~" if k in volatile else normal(label, x)) for k, x in v.items()}
     if isinstance(v, list):
@@ -186,11 +189,11 @@ def normal(label, v):
 def m1():
     make_seed()
     all_cases, skipped = cases()
-    (work / "cases.json").write_text(json.dumps(all_cases))
+    (work / "cases.json").write_text(json.dumps(all_cases), encoding="utf-8")
     reset()
     subprocess.run([str(exe_dir / "probe.exe"), str(work / "cases.json"), str(work / "builtin.json")],
                    env=ENV, check=True, timeout=900, creationflags=NO_WINDOW)
-    builtin = json.loads((work / "builtin.json").read_text())
+    builtin = json.loads((work / "builtin.json").read_text(encoding="utf-8"))
     reset()
     e = Engine()
     engine = []
@@ -199,7 +202,7 @@ def m1():
         engine.append({"label": c["label"], "cmd": c["cmd"], "ok": r["ok"], "value": r["value"]})
     channels = sorted({m["channel"] for m in e.seen if m["t"] == "channel"})
     e.quit()
-    (work / "engine.json").write_text(json.dumps(engine, indent=1))
+    (work / "engine.json").write_text(json.dumps(engine, indent=1), encoding="utf-8")
     lines, same = ["| case | built-in | engine | same |", "|---|---|---|---|"], 0
     def short(r):
         s = json.dumps(r["value"], ensure_ascii=False)
@@ -216,7 +219,7 @@ def m1():
         lines.append(f"| {b['label']} | {short(b)} | {short(g)} | {'yes' if eq else 'NO'} |")
     lines += ["", "Not run for real: " + ", ".join(f"{n} ({w})" for n, w in skipped)]
     (here / "m1-table.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    (work / "differ.json").write_text(json.dumps(differ, indent=1))
+    (work / "differ.json").write_text(json.dumps(differ, indent=1), encoding="utf-8")
     cmds = {c["cmd"] for c in all_cases if c["label"] == c["cmd"]} - {"no_such_command"}
     print(f"cases {len(builtin)} same {same} differ {len(differ)}; commands run for real {len(cmds)}, "
           f"not run {len(skipped)}; ok answers {sum(r['ok'] is True for r in engine)}; channels {channels}")
@@ -240,11 +243,11 @@ def m2():
     kinds[2] = ("library_rows", {"viewId": view, "offset": 0, "limit": 100})
     calls = [{"cmd": c, "args": a, "label": c} for c, a in kinds * 50]
     head = [{"cmd": "library_view", "args": {"kind": "tracks"}, "label": "view"}]
-    (work / "m2.json").write_text(json.dumps(head + calls))
+    (work / "m2.json").write_text(json.dumps(head + calls), encoding="utf-8")
     reset()
     subprocess.run([str(exe_dir / "probe.exe"), str(work / "m2.json"), str(work / "m2-builtin.json")],
                    env=ENV, check=True, timeout=300, creationflags=NO_WINDOW)
-    built = json.loads((work / "m2-builtin.json").read_text())[1:]
+    built = json.loads((work / "m2-builtin.json").read_text(encoding="utf-8"))[1:]
     reset()
     e = Engine()
     e.call("library_view", {"kind": "tracks"})
@@ -266,19 +269,8 @@ def m5():
     """One Windows media entry, its fields and cover, five buttons. Lives under a minute."""
     import sqlite3
     reset()
-    cover = data / "covers" / "spikecover"
-    cover.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["pwsh", "-NoProfile", "-Command",
-                    "Add-Type -AssemblyName System.Drawing; $b = New-Object Drawing.Bitmap 300,300; "
-                    "$g = [Drawing.Graphics]::FromImage($b); $g.Clear([Drawing.Color]::Orange); "
-                    f"$b.Save('{cover / '300.jpg'}', [Drawing.Imaging.ImageFormat]::Jpeg)"],
-                   check=True, creationflags=NO_WINDOW)
-    for size in (64, 1024):
-        shutil.copy(cover / "300.jpg", cover / f"{size}.jpg")
-    db = next(p for p in data.iterdir() if p.suffix in (".db", ".sqlite"))
+    db = data / "mixtape.db"
     con = sqlite3.connect(db)
-    con.execute("UPDATE tracks SET cover_key = 'spikecover'")
-    con.commit()
     ids = [r[0] for r in con.execute("SELECT id FROM tracks ORDER BY title")]
     con.close()
     env = dict(ENV)
@@ -290,9 +282,42 @@ def m5():
     time.sleep(1.5)
     subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(here / "smtc.ps1")],
                    check=False, timeout=60, creationflags=NO_WINDOW)
-    r = e.ask({"t": "cover", "path": "/spikecover/300"})
+    r = e.ask({"t": "cover", "path": f"/{ids[0]}/300"})
     print("cover over the pipe:", r["status"], r["type"], len(r["body"]), "base64 chars")
     e.quit()
 
 
-{"m1": m1, "m2": m2, "m5": m5}[what]()
+def events():
+    """Events and the channel over the pipe for one pass through the queue (12 s, no sound).
+    Not M4: that is 30 minutes with a real output."""
+    reset()
+    e = Engine()
+    for name in ("track:changed", "queue:changed", "plays:changed"):
+        e.ask({"t": "listen", "event": name})
+    view = e.call("library_view", {"kind": "tracks"})["value"]["viewId"]
+    rows = e.call("library_rows", {"viewId": view, "offset": 0, "limit": 10})["value"]
+    ids = [t["id"] for t in (rows.get("rows") or rows.get("items") or rows.get("tracks"))]
+    e.call("player_subscribe", {"channel": "__CHANNEL__:5"})
+    e.call("play", {"source": {"kind": "tracks", "trackIds": ids}, "startIndex": 0})
+    time.sleep(14)
+    e.call("net_status")
+    e.quit()
+    chan = [m["raw"] for m in e.seen if m["t"] == "channel"]
+    idx = [c["index"] for c in chan]
+    names = {}
+    for m in e.seen:
+        if m["t"] == "event":
+            names[m["event"]] = names.get(m["event"], 0) + 1
+    statuses = [c["message"].get("status") for c in chan]
+    print(f"channel messages {len(chan)}, gaps {sum(b != a + 1 for a, b in zip(idx, idx[1:]))}; events {names}")
+    print("statuses", sorted(set(statuses)), "host state", sum(m["t"] == "state" for m in e.seen),
+          "host track", sum(m["t"] == "track" for m in e.seen))
+
+
+STARTED = []
+try:
+    {"m1": m1, "m2": m2, "m5": m5, "events": events}[what]()
+finally:
+    for proc in STARTED:  # only what this run started
+        if proc.poll() is None:
+            proc.kill()
