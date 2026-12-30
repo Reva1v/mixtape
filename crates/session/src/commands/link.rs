@@ -190,13 +190,27 @@ enum Action {
     Track(TrackId),
     /// Show a page; the interface routes.
     Route(SharedLink),
+    /// An invitation to a listening room: the interface shows it, nothing connects yet.
+    #[cfg(feature = "rooms")]
+    Room(String),
     /// Nothing the app understands.
     Failed,
+}
+
+/// `mixtape://room#…`, whatever follows: what the invitation's page opens (spec 020).
+pub fn is_room_link(url: &str) -> bool {
+    const ROOM: &str = "mixtape://room";
+    url.get(..ROOM.len()).is_some_and(|p| p.eq_ignore_ascii_case(ROOM))
+        && matches!(url.as_bytes().get(ROOM.len()), None | Some(b'#' | b'/'))
 }
 
 /// What `url` asks for: a `mixtape://` link, else a plain YouTube Music link (a link given
 /// on the command line works too). A `play` link plays its first track here.
 fn decide(url: &str) -> Action {
+    #[cfg(feature = "rooms")]
+    if is_room_link(url) {
+        return Action::Room(url.to_owned());
+    }
     let link = match mixtape_link::parse(url) {
         Some(MixtapeLink::Play { ids, .. }) => ids.into_iter().next().map(Link::Track),
         Some(MixtapeLink::Open(link)) => Some(link),
@@ -301,6 +315,16 @@ fn failed(st: &Session, text: String) {
 async fn act(st: &Arc<Session>, url: &str) {
     match decide(url) {
         Action::Route(link) => crate::host::emit(&st.app, "link://route", link),
+        #[cfg(feature = "rooms")]
+        Action::Room(text) => {
+            let s = st.clone();
+            let prefs = super::blocking(move || Ok(super::settings::Prefs::load(&s))).await;
+            if prefs.is_ok_and(|p| p.rooms) {
+                crate::host::emit(&st.app, "link://room", text);
+            } else {
+                failed(st, mixtape_room_app::turned_off().message);
+            }
+        }
         Action::Track(id) => {
             if let Err(e) = play_linked(st, id).await {
                 failed(st, e.to_string());
@@ -629,6 +653,20 @@ mod tests {
             decide(&format!("https://music.youtube.com/channel/{UC}")),
             Action::Route(shared(SharedKind::Artist, UC))
         );
+    }
+
+    #[test]
+    fn decide_an_invitation_opens_only_where_there_are_rooms() {
+        for u in ["mixtape://room#abc", "MIXTAPE://ROOM/#abc", "mixtape://room"] {
+            assert!(is_room_link(u), "{u}");
+            #[cfg(feature = "rooms")]
+            assert_eq!(decide(u), Action::Room(u.to_owned()));
+            #[cfg(not(feature = "rooms"))]
+            assert_eq!(decide(u), Action::Failed);
+        }
+        for u in ["", "mixtape://roo", "mixtape://rooms#abc", "mixtape://open?url=mixtape://room#a", "xmixtape://room#a"] {
+            assert!(!is_room_link(u), "{u}");
+        }
     }
 
     #[test]

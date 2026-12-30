@@ -15,11 +15,13 @@ export const room = {
     create: "Create a room",
     join: "Join a room",
     inviteField: "Invitation",
-    inviteHint: "Paste the whole message your friend sent",
+    inviteHint: "Paste the link your friend sent",
     paste: "Paste",
     invites: (name: string) => `${name} invites you to listen together`,
     invitesUnknown: "You are invited to listen together",
     notice:
+      "People in the room won't see your IP address: its messages go encrypted through the n0 connection service. n0 itself sees the addresses, but not what you listen to.",
+    noticeDirect:
       "People in a room connect directly and will see each other's IP address (it shows the internet provider and roughly the city). The n0 connection service sees the addresses too, but not what you listen to.",
     noticeHost: "Send the invitation only to people you trust.",
     noticeHide: "Don't show again",
@@ -72,8 +74,11 @@ export const room = {
     by: (name: string) => `from ${name}`,
     locked: "Only the host controls this room",
     guestOnly: "Not available in a room",
+    leaveFirst: "You are in a room already. Leave it to join another",
     settingTitle: "Rooms",
     settingHint: "Listen to music with friends: «Listen together» in the «⋯» menu of the player",
+    directTitle: "Direct connection in rooms",
+    directHint: "Less delay, but people in the room will see your IP address. Applies from the next room",
     failed: "Something went wrong",
   },
 };

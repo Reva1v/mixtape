@@ -284,8 +284,8 @@ fn an_opening_that_was_given_up_is_not_taken() {
 
 #[test]
 fn the_invitation_can_be_read_back_and_says_whose_it_is() {
-    let invite = Invite { host_key: [5; 32], secret: [6; 16], relay: None, host_name: Some("Іван".into()) };
-    let text = text::invitation(&invite.link().unwrap());
+    let invite = Invite { host_key: [5; 32], secret: [6; 16], relay: None, host_name: Some("Іван".into()), hidden: false };
+    let text = invite.link().unwrap();
     assert_eq!(room_check(&text).unwrap().host_name.as_deref(), Some("Іван"));
     for bad in ["", "привет", &text[..text.len() / 2]] {
         assert_eq!(room_check(bad).unwrap_err().kind, ErrorKind::Invalid);

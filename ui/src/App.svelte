@@ -31,6 +31,7 @@
   import { carry } from "$lib/stores/carry.svelte";
   import { eq } from "$lib/stores/eq.svelte";
   import { room } from "$lib/stores/room.svelte";
+  import { openInvite } from "$lib/ui/room/panel.svelte";
   import RoomPanel from "$lib/ui/room/RoomPanel.svelte";
   import EqPanel from "$lib/ui/eq/EqPanel.svelte";
   import BarEditor from "$lib/ui/BarEditor.svelte";
@@ -96,12 +97,14 @@
     // A link handed to the app from outside (mixtape://, the browser extension): an album,
     // playlist or artist opens its page; a failure says why. Tracks are played in Rust.
     const unRoute = on<SharedLink>("link://route", (l) => router.go({ name: l.kind, id: l.id } as Route));
+    const unRoom = on<string>("link://room", (text) => void openInvite(room, text));
     const unFailed = on<string>("link://failed", (text) => toasts.push(text, "error"));
     return () => {
       void un.then((f) => f());
       void unSettings.then((f) => f());
       void unRoute.then((f) => f());
       void unFailed.then((f) => f());
+      void unRoom.then((f) => f());
     };
   });
 

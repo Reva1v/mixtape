@@ -15,6 +15,8 @@ pub(super) struct Fake {
     /// Leaves the room as soon as this phase is shown.
     give_up_at: Mutex<Option<RoomPhase>>,
     network: Mutex<Network>,
+    /// The setting «Direct connection».
+    direct: AtomicBool,
 }
 
 impl Shell for Fake {
@@ -42,14 +44,24 @@ impl Shell for Fake {
     fn complete(&self, tracks: Vec<TrackId>) {
         self.completed.lock().unwrap().extend(tracks);
     }
+    fn direct(&self) -> bool {
+        self.direct.load(Ordering::SeqCst)
+    }
     fn network(&self) -> Network {
         self.network.lock().unwrap().clone()
     }
 }
 
 impl Fake {
+    /// A side that comes late to the plan loads the track already playing, and «playing» is then
+    /// said by the sound device, which the tests have not: a file that is open counts as playing.
+    /// A track without a file is still being asked for and stays «loading».
     pub(super) fn status(&self) -> mixtape_player::Status {
-        self.side.player.state().status
+        use mixtape_player::Status;
+        match self.side.player.state().status {
+            Status::Loading if !self.side.player.is_opening() => Status::Playing,
+            status => status,
+        }
     }
 
     fn views(&self) -> Vec<RoomView> {
@@ -92,6 +104,7 @@ fn fake(tracks: std::ops::Range<usize>) -> Arc<Fake> {
             link: LinkOptions { local: Some(([127, 0, 0, 1], 0).into()), ..Default::default() },
             host_at: None,
         }),
+        direct: AtomicBool::new(false),
     })
 }
 
@@ -206,6 +219,31 @@ async fn why_a_room_ended_is_shown_once() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_room_hides_addresses_unless_its_host_allows_direct_connections() {
+    for direct in [false, true] {
+        let (host, guest) = two();
+        host.direct.store(direct, Ordering::SeqCst);
+        let text = open_findable(&host, &guest).await.invite.unwrap();
+        assert_eq!(check(&text).unwrap().hidden, !direct);
+        // The guest gets in with either setting of his own.
+        guest.direct.store(true, Ordering::SeqCst);
+        assert_eq!(join(guest.clone(), text, "Anna".into()).await.unwrap().phase, RoomPhase::Waiting);
+        quit(&guest).await;
+        quit(&host).await;
+    }
+}
+
+#[test]
+fn a_guest_connects_directly_only_when_both_sides_allow_it() {
+    let invite = |hidden| Invite { host_key: [5; 32], secret: [6; 16], relay: None, host_name: None, hidden };
+    assert!(!guest_hides(&invite(false), true));
+    assert!(guest_hides(&invite(false), false) && guest_hides(&invite(true), true) && guest_hides(&invite(true), false));
+    let network = Network { link: LinkOptions { portmap: true, ..Default::default() }, host_at: None };
+    assert!(link_options(&network, true).relay_only && link_options(&network, true).portmap);
+    assert!(!link_options(&network, false).relay_only);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_open_that_fails_leaves_no_room() {
     let s = alone();
     // Refused before anything is bound or looked up.
@@ -226,13 +264,14 @@ async fn the_code_is_the_hosts_invitation_link_alone() {
     host.state.begin(RoomPhase::Opening).unwrap();
     assert_eq!(invite_qr(&*host).unwrap(), None);
     host.state.leave();
-    let message = open_findable(&host, &guest).await.invite.unwrap();
+    let invite = open_findable(&host, &guest).await.invite.unwrap();
     let svg = invite_qr(&*host).unwrap().unwrap();
     assert!(svg.starts_with("<svg"));
     let held = super::qr_read::read(&svg);
     assert_eq!(Some(&held), invite_link(&*host).as_ref());
     assert!(held.starts_with("https://") && held.contains("#room="), "not mixtape://");
-    assert!(message.contains(&held) && message != held && !held.contains(char::is_whitespace));
+    assert_eq!(invite, held, "the copied text is the link alone");
+    assert!(!held.contains(char::is_whitespace));
     assert_eq!(check(&held).unwrap().host_name.as_deref(), Some("Ivan"));
 
     join(guest.clone(), held, "Anna".into()).await.unwrap();

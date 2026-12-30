@@ -2481,6 +2481,33 @@ impl Player {
         self.save_snapshot(true);
     }
 
+    /// Stops and empties the player: no track, no queue, no mix, no sleep timer; the volume and
+    /// the repeat mode stay. The next start of the app is empty too. Nothing while a room or a
+    /// preview has the player.
+    pub fn clear(&self) {
+        if self.gated(UserAction::Other) || self.lock().preview.is_some() {
+            return;
+        }
+        // The play ends here like with «next»: counted and logged.
+        if is_active(self.lock().state.status) {
+            self.record_end(false);
+        }
+        self.finish_listens();
+        self.cancel_sleep();
+        let empty = {
+            let mut inner = self.lock();
+            inner.stops += 1;
+            // A stream still being opened is not wanted when it comes.
+            inner.load_seq += 1;
+            inner.deferred = None;
+            inner.next_request = None;
+            let mut queue = Queue::new();
+            queue.set_repeat(inner.queue.repeat());
+            Snapshot { queue, position_ms: 0, volume: inner.state.volume, mix: None }
+        };
+        self.restore_snapshot(empty, false);
+    }
+
     // ---------- preview ----------
 
     /// Plays `id` from `from_ms` as a fragment outside the queue, until `until_ms` (the
@@ -3783,6 +3810,42 @@ mod tests {
         // And a second leave has nothing to do.
         player.end_preview(EndPreview::Restore);
         assert_eq!(player.state().track_id, Some(tid("t1")));
+    }
+
+    #[test]
+    fn clear_leaves_nothing_to_play_now_or_after_a_restart() {
+        let (_dir, player, events, streams) = stream_player(4);
+        player.set_volume(0.25);
+        player.set_repeat(Repeat::All);
+        player.play_tracks(tids(&["t0", "t1", "t2"]), 1, QueueContext::Library);
+        started(&player, "t1");
+        player.set_sleep(SleepRequest::After { minutes: 30 }).unwrap();
+        let stops = player.stops();
+        events.lock().unwrap().clear();
+        player.clear();
+        let st = player.state();
+        assert_eq!((st.track_id, st.status, st.position_ms), (None, Status::Idle, 0));
+        assert_eq!((st.volume, st.repeat, st.sleep.is_none()), (0.25, Repeat::All, true));
+        assert!(player.queued_ids().is_empty() && player.mix().is_none());
+        assert!(player.stops() > stops);
+        assert!(events.lock().unwrap().iter().any(|e| matches!(e, PlayerEvent::QueueChanged)));
+        let (snap, _) = saved(&player);
+        assert!(snap.queue.current().is_none(), "the next start is empty");
+        // It plays again as ever.
+        player.play_tracks(tids(&["t3"]), 0, QueueContext::Library);
+        assert_eq!(player.state().track_id, Some(tid("t3")));
+        assert!(streams.opened.lock().unwrap().contains(&"t3".to_owned()));
+    }
+
+    #[test]
+    fn a_stream_that_opens_after_clear_starts_nothing() {
+        let (_dir, player, _events, _streams) = stream_player(2);
+        player.play_tracks(tids(&["t0"]), 0, QueueContext::Library);
+        assert!(player.is_opening());
+        player.clear();
+        assert!(!player.is_opening());
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!((player.state().track_id, player.state().status), (None, Status::Idle));
     }
 
     #[test]

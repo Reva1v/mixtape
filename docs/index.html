@@ -1,0 +1,78 @@
+<!doctype html>
+<!-- https://reva1v.github.io/mixtape/ (GitHub Pages, main:/docs): what an invitation to a listening
+     room opens (specs/020). The invitation is after «#», which a browser never sends to a server;
+     this page asks nothing of the network and keeps nothing. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<meta name="color-scheme" content="dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta property="og:title" content="Mixtape">
+<meta property="og:description" content="Listen together">
+<title>Mixtape</title>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  body { min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: 24px; background: #000; color: #f5f5f7; font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { width: 100%; max-width: 360px; text-align: center; }
+  svg.logo { width: 72px; height: 72px; border-radius: 18px; background: #1b0a10; }
+  h1 { margin-top: 20px; font-size: 24px; line-height: 1.2; letter-spacing: -.01em; text-wrap: balance; }
+  p { margin-top: 8px; color: #a1a1a6; text-wrap: balance; }
+  a { display: block; margin-top: 10px; padding: 13px 20px; border-radius: 999px; background: #232326; color: inherit; font-weight: 600; text-decoration: none; transition: opacity .15s, transform .15s; }
+  a:hover { opacity: .88; }
+  a:active { transform: scale(.97); }
+  a:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+  #open { margin-top: 24px; background: #fff; color: #000; }
+  .get { margin-top: 28px; font-size: 14px; }
+  [hidden] { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <svg class="logo" viewBox="0 0 72 72" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round" aria-hidden="true"><path d="M18 32v8M27 24v24M36 28v16M45 20v32M54 32v8"/></svg>
+  <h1 id="title">Mixtape</h1>
+  <p id="text"></p>
+  <a id="open" hidden></a>
+  <p class="get" id="none"></p>
+  <a id="android" href="https://github.com/Reva1v/mixtape-android-releases/releases/latest"></a>
+  <a id="windows" href="https://github.com/Reva1v/mixtape/releases/latest"></a>
+</main>
+<script>
+  "use strict";
+  const WORDS = {
+    en: { title: "You are invited to listen together", text: "Mixtape opens, and there you press “Join”.", open: "Open Mixtape", none: "No Mixtape yet? Install it, then open this link again.", android: "Download for Android", windows: "Download for Windows", bad: "This link is cut or damaged. Ask your friend to send it again.", home: "A music player for listening alone and together.", get: "Install" },
+    ru: { title: "Вас приглашают слушать вместе", text: "Откроется Mixtape, там нажмите «Войти».", open: "Открыть Mixtape", none: "Ещё нет Mixtape? Установите его и откройте эту ссылку снова.", android: "Скачать для Android", windows: "Скачать для Windows", bad: "Ссылка обрезана или повреждена. Попросите друга прислать её ещё раз.", home: "Плеер, чтобы слушать музыку одному и вместе.", get: "Установить" },
+    uk: { title: "Вас запрошують слухати разом", text: "Відкриється Mixtape, там натисніть «Увійти».", open: "Відкрити Mixtape", none: "Ще немає Mixtape? Встановіть його й відкрийте це посилання знову.", android: "Завантажити для Android", windows: "Завантажити для Windows", bad: "Посилання обрізане або пошкоджене. Попросіть друга надіслати його ще раз.", home: "Плеєр, щоб слухати музику самому й разом.", get: "Встановити" },
+  };
+  const lang = (navigator.languages || [navigator.language]).map((l) => String(l).slice(0, 2).toLowerCase()).find((l) => l in WORDS) || "en";
+  const w = WORDS[lang];
+  const $ = (id) => document.getElementById(id);
+  document.documentElement.lang = lang;
+  const phone = /android/i.test(navigator.userAgent);
+  // The visitor's own system first.
+  if (!phone) $("android").before($("windows"));
+
+  function show(first) {
+    const hash = location.hash;
+    // The same limits as crates/room/src/invite.rs; nothing else ever gets into the app's address.
+    const code = /^#room=([A-Za-z0-9_-]{71,514})$/.exec(hash)?.[1];
+    const invited = /^#room=/.test(hash);
+    $("title").textContent = invited ? w.title : "Mixtape";
+    $("text").textContent = code ? w.text : invited ? w.bad : w.home;
+    $("none").textContent = code ? w.none : w.get;
+    $("android").textContent = w.android;
+    $("windows").textContent = w.windows;
+    $("open").textContent = w.open;
+    $("open").hidden = !code;
+    if (!code) return $("open").removeAttribute("href");
+    $("open").href = "mixtape://room#" + code;
+    // Some browsers and messengers open an app only by a press: then the button is there.
+    if (first) setTimeout(() => $("open").click(), 300);
+  }
+  addEventListener("hashchange", () => show(true));
+  show(true);
+</script>
+</body>
+</html>

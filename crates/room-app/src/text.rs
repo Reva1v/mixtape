@@ -87,12 +87,3 @@ pub fn link(e: &LinkError) -> &'static str {
         ),
     }
 }
-
-/// The message to copy.
-pub fn invitation(link: &str) -> String {
-    trf!(
-        "Shall we listen together in Mixtape?\n{link}\nCopy this whole message and press «Join a room» in Mixtape.",
-        "Послухаємо разом у Mixtape?\n{link}\nСкопіюй усе це повідомлення й натисни в Mixtape «Увійти в кімнату».",
-        "Послушаем вместе в Mixtape?\n{link}\nСкопируй всё это сообщение и нажми в Mixtape «Войти в комнату».",
-    )
-}

@@ -279,12 +279,13 @@ fn nearly_a_message() -> impl Strategy<Value = String> {
 fn invite() -> impl Strategy<Value = Invite> {
     let relay = option::of("https://[a-z][a-z0-9-]{0,20}\\.[a-z]{2,6}(\\.)?(:[1-9][0-9]{0,3})?/?");
     let name = option::of(text(MAX_NAME_CHARS).prop_filter("not empty", |n| !n.is_empty()));
-    (any::<[u8; 32]>(), any::<[u8; 16]>(), relay, name).prop_map(
-        |(host_key, secret, relay, host_name)| Invite {
+    (any::<[u8; 32]>(), any::<[u8; 16]>(), relay, name, any::<bool>()).prop_map(
+        |(host_key, secret, relay, host_name, hidden)| Invite {
             host_key,
             secret,
             relay,
             host_name,
+            hidden,
         },
     )
 }

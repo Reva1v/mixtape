@@ -3,6 +3,10 @@
 //! `tag (1) ‖ length (1) ‖ bytes` (1 = relay URL, 2 = host's name; each at most once, in this
 //! order). Without fields the code is 71 characters. It never holds an IP address.
 //!
+//! Version 1 is a room whose members connect directly; version 2, of the same layout, is one
+//! that hides their addresses (specs/020). An app that knows only version 1 would show its
+//! address there, so it has to refuse: it says «update Mixtape».
+//!
 //! The last four bytes are the checksum of everything before them **in every format version**,
 //! so a newer invitation is told from a damaged one.
 
@@ -11,20 +15,25 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use std::fmt;
 
-pub const FORMAT_VERSION: u8 = 1;
+/// The newest version read here.
+pub const FORMAT_VERSION: u8 = 2;
+const DIRECT: u8 = 1;
+const HIDDEN: u8 = 2;
 /// The longest relay URL, in bytes.
 pub const MAX_RELAY_LEN: usize = 200;
 /// The shortest code: no relay, no name.
 pub const MIN_CODE_LEN: usize = 71;
-/// The longest code version 1 can produce: every field full, a name of 4-byte characters.
+/// The longest code versions 1 and 2 can produce: every field full, a name of 4-byte characters.
 pub const MAX_CODE_LEN: usize = 514;
-/// What the copied message carries (FR-002: an `https` link, the secret after `#`).
-pub const LINK_PREFIX: &str = "https://github.com/Reva1v/mixtape#room=";
-/// Understood by the apps, never offered for sharing.
+/// The link to share: a page (`docs/index.html`) that opens Mixtape with [`URI_PREFIX`], or offers
+/// it for download. What follows `#` never reaches the page's server.
+pub const LINK_PREFIX: &str = "https://reva1v.github.io/mixtape/#room=";
+/// What that page opens; understood by the apps, never offered for sharing.
 pub const URI_PREFIX: &str = "mixtape://room#";
 
-/// Lower case; `…/mixtape/#room=` is what some browsers make of the link.
-const MARKERS: [&str; 3] = ["mixtape#room=", "mixtape/#room=", "mixtape://room#"];
+/// Lower case. The first is the link of apps up to 0.16, to the page on GitHub; the last is what
+/// some browsers make of [`URI_PREFIX`].
+const MARKERS: [&str; 4] = ["mixtape#room=", "mixtape/#room=", "mixtape://room#", "mixtape://room/#"];
 /// A shorter run of base64url characters is not taken for a code at all.
 const MIN_PLAUSIBLE_LEN: usize = 20;
 /// A text that is one such run and nothing else is taken for a cut or damaged bare code.
@@ -42,6 +51,9 @@ pub struct Invite {
     pub relay: Option<String>,
     /// At most [`MAX_NAME_CHARS`] characters; unverified by its nature.
     pub host_name: Option<String>,
+    /// The members' addresses are hidden from each other: whoever joins connects through the
+    /// relay only.
+    pub hidden: bool,
 }
 
 impl fmt::Debug for Invite {
@@ -49,6 +61,7 @@ impl fmt::Debug for Invite {
         f.debug_struct("Invite")
             .field("relay", &self.relay)
             .field("host_name", &self.host_name)
+            .field("hidden", &self.hidden)
             .finish_non_exhaustive()
     }
 }
@@ -97,7 +110,7 @@ impl std::error::Error for EncodeError {}
 impl Invite {
     /// The bare code.
     pub fn encode(&self) -> Result<String, EncodeError> {
-        let mut bytes = vec![FORMAT_VERSION];
+        let mut bytes = vec![if self.hidden { HIDDEN } else { DIRECT }];
         bytes.extend_from_slice(&self.host_key);
         bytes.extend_from_slice(&self.secret);
         if let Some(relay) = &self.relay {
@@ -136,16 +149,16 @@ impl Invite {
             return Err(InviteError::Damaged);
         }
         let (&version, rest) = body.split_first().ok_or(InviteError::Damaged)?;
-        if version > FORMAT_VERSION {
-            return Err(InviteError::NewerVersion);
-        }
-        if version != FORMAT_VERSION {
-            return Err(InviteError::Damaged);
-        }
-        Self::read_body(rest).ok_or(InviteError::Damaged)
+        let hidden = match version {
+            DIRECT => false,
+            HIDDEN => true,
+            v if v > FORMAT_VERSION => return Err(InviteError::NewerVersion),
+            _ => return Err(InviteError::Damaged),
+        };
+        Self::read_body(rest, hidden).ok_or(InviteError::Damaged)
     }
 
-    fn read_body(body: &[u8]) -> Option<Self> {
+    fn read_body(body: &[u8], hidden: bool) -> Option<Self> {
         let (host_key, rest) = body.split_first_chunk::<32>()?;
         let (secret, mut rest) = rest.split_first_chunk::<16>()?;
         let mut invite = Self {
@@ -153,6 +166,7 @@ impl Invite {
             secret: *secret,
             relay: None,
             host_name: None,
+            hidden,
         };
         let mut previous = 0u8;
         while let Some((&[tag, len], after)) = rest.split_first_chunk::<2>() {
@@ -291,6 +305,7 @@ mod tests {
             secret: [9; 16],
             relay: None,
             host_name: None,
+            hidden: false,
         }
     }
 
@@ -334,6 +349,10 @@ mod tests {
             },
             Invite {
                 host_name: None,
+                ..full()
+            },
+            Invite {
+                hidden: true,
                 ..full()
             },
         ] {
@@ -438,7 +457,7 @@ mod tests {
     #[test]
     fn a_newer_version_is_told_apart_from_damage() {
         assert_eq!(
-            Invite::decode(&sealed(2, &[])),
+            Invite::decode(&sealed(3, &[])),
             Err(InviteError::NewerVersion)
         );
         assert_eq!(
@@ -446,6 +465,23 @@ mod tests {
             Err(InviteError::NewerVersion)
         );
         assert_eq!(Invite::decode(&sealed(0, &[])), Err(InviteError::Damaged));
+    }
+
+    /// Apps up to 0.16 read version 1 only and answer «update» to anything above it: they must
+    /// not get into a hidden room, where they would show their address.
+    #[test]
+    fn a_hidden_room_has_a_version_older_apps_refuse() {
+        let version = |hidden| {
+            let code = Invite { hidden, ..full() }.encode().unwrap();
+            URL_SAFE_NO_PAD.decode(code).unwrap()[0]
+        };
+        assert_eq!((version(false), version(true)), (1, 2));
+        assert_eq!(Invite::decode(&sealed(1, &[])), Ok(plain()));
+        let hidden = Invite {
+            hidden: true,
+            ..plain()
+        };
+        assert_eq!(Invite::decode(&sealed(2, &[])), Ok(hidden));
     }
 
     #[test]
@@ -529,6 +565,8 @@ mod tests {
             format!("«{link}»."),
             link.clone(),
             format!("{URI_PREFIX}{code}"),
+            format!("mixtape://room/#{code}"),
+            format!("https://github.com/Reva1v/mixtape#room={code}"),
             format!("HTTPS://GITHUB.COM/REVA1V/MIXTAPE#ROOM={code}"),
             format!("https://github.com/Reva1v/mixtape/#room={code} "),
             code.clone(),
@@ -553,7 +591,7 @@ mod tests {
         ] {
             assert_eq!(find_in_text(&text), Err(InviteError::Damaged), "{text}");
         }
-        let newer = sealed(2, &[]);
+        let newer = sealed(3, &[]);
         for text in [
             format!("{LINK_PREFIX}{newer}"),
             format!("see {newer} here"),

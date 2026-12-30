@@ -1237,7 +1237,8 @@ mod tests {
     async fn an_expired_result_is_read_again() {
         let (_dir, db, store) = db_and_store();
         let (sink, _ready) = sink(&db, &store, SlowCovers::new());
-        let cs = CatalogSearch::with_limits(8, Duration::from_millis(30));
+        // Long enough for two searches in a row on a busy machine.
+        let cs = CatalogSearch::with_limits(8, Duration::from_millis(600));
         let reads = Arc::new(AtomicUsize::new(0));
         let search = |cs: &CatalogSearch, sink: CoverSink<SlowCovers>, reads: Arc<AtomicUsize>| {
             let cs = cs.clone();
@@ -1257,7 +1258,7 @@ mod tests {
         search(&cs, sink.clone(), reads.clone()).await;
         search(&cs, sink.clone(), reads.clone()).await;
         assert_eq!(reads.load(Ordering::SeqCst), 1);
-        tokio::time::sleep(Duration::from_millis(60)).await;
+        tokio::time::sleep(Duration::from_millis(700)).await;
         search(&cs, sink.clone(), reads.clone()).await;
         assert_eq!(reads.load(Ordering::SeqCst), 2);
     }

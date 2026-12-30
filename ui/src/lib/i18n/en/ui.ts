@@ -126,7 +126,8 @@ export const ui = {
   bar: {
     edit: "Customize this bar…",
     title: "Quick actions",
-    hint: "Those switched on are buttons in the bar, the rest are under “⋯”",
+    hint: "Those switched on are buttons in the bar, the rest are under “⋯”. Drag to change the order",
+    move: (name: string) => `Move: ${name}`,
   },
   miniPlayer: {
     position: "Position",

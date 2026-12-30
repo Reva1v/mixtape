@@ -64,6 +64,11 @@ autoplay: boolean,
  */
 rooms: boolean, 
 /**
+ * Members of a room connect directly and see each other's IP address (specs/020). Off:
+ * through the connection service only. For the next room, not the open one.
+ */
+roomsDirect: boolean, 
+/**
  * The full-screen player has a button for the equalizer.
  */
 fullscreenEq: boolean, 
@@ -71,4 +76,9 @@ fullscreenEq: boolean,
  * The player bar's buttons the listener moved: action → in the bar (else behind «⋯»).
  * Only the differences from the defaults, which the interface knows.
  */
-bar: { [key in string]: boolean }, };
+bar: { [key in string]: boolean }, 
+/**
+ * The order of the bar's buttons, the volume among them, once the listener has moved one;
+ * empty: the interface's own. Names it does not know are left out by the interface.
+ */
+barOrder: Array<string>, };
