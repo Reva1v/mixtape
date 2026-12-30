@@ -111,7 +111,18 @@ export async function invoke<T>(cmd: string, args?: Record<string, unknown>): Pr
 }
 
 export function on<T>(event: string, handler: (payload: T) => void): Promise<UnlistenFn> {
-  return bridge ? bridgeListen(bridge, event, handler) : listen<T>(event, (e) => handler(e.payload));
+  if (bridge) return bridgeListen(bridge, event, handler);
+  const listening = listen<T>(event, (e) => handler(e.payload));
+  if (!inIslandWindow) return listening;
+  // The engine sends an event only while a page listens to it, and only the page knows which.
+  const tell = (cmd: string) => void tauriCoreInvoke("mixtape_invoke", { cmd, args: { event } }).catch(() => {});
+  return listening.then((off) => {
+    tell("plugin:event|listen");
+    return () => {
+      off();
+      tell("plugin:event|unlisten");
+    };
+  });
 }
 
 
