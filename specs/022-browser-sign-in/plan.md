@@ -23,9 +23,9 @@ two `account.rs`; everything else calls the same functions. V: no server, no new
 
 ## `crates/session` (PC) and `src-tauri/src/account.rs` (phone)
 
-- `account_browser_start` → `{ code, url, expiresAt }` and opens the browser; one attempt at a time, a second call
+- `account_connect_browser` (the island lets commands named `account_connect…` bring a window forward) → `{ code, url, expiresAt }` and opens the browser; one attempt at a time, a second call
   returns the same code. The core waits by itself and emits `account:browser` (`refused`, `expired`, `failed`) or the
-  present `account:changed`. `account_browser_cancel`.
+  present `account:changed`. `account_connect_cancel`.
 - `connect_google` shares name, picture, saving and `apply` with `connect`; the present sign-in is replaced only after
   the new one answered. `restore` and `reload_from_disk` read both kinds. `disconnect` revokes (best effort, 5 s).
 - `AccountStatus.kind`: `browser` | `window`. A build without the key has no `browser_sign_in` cap and shows the

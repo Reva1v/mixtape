@@ -101,6 +101,8 @@ const COMMANDS: &[&str] = &[
     "account_status",
     "account_connect_cookies",
     "account_connect_webview",
+    "account_connect_browser",
+    "account_connect_cancel",
     "account_disconnect",
     "sync_preview",
     "sync_start",
@@ -144,23 +146,32 @@ fn main() {
     tauri_plugin::Builder::new(COMMANDS).build();
 }
 
-/// Last.fm and Discord keys are not in the repository. They come from the environment at
+/// Last.fm, Discord and Google keys are not in the repository. They come from the environment at
 /// compile time (`MIXTAPE_LASTFM_KEY`, `MIXTAPE_LASTFM_SECRET`, `MIXTAPE_DISCORD_APP_ID`)
 /// or, when those are unset, from the gitignored `.secrets/lastfm.json`
 /// (`{"key": "...", "secret": "..."}`) and `.secrets/discord.json` (`{"appId": "..."}`).
-/// Without them the features are hidden.
+/// Google's (`MIXTAPE_GOOGLE_ID`, `MIXTAPE_GOOGLE_SECRET`) are read from `.secrets/google-oauth.json`,
+/// the client file Google Cloud offers. Without them the features are hidden.
 fn secrets() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.secrets");
     from_file(
         &dir.join("lastfm.json"),
         &[
-            ("key", "MIXTAPE_LASTFM_KEY"),
-            ("secret", "MIXTAPE_LASTFM_SECRET"),
+            ("/key", "MIXTAPE_LASTFM_KEY"),
+            ("/secret", "MIXTAPE_LASTFM_SECRET"),
         ],
     );
     from_file(
         &dir.join("discord.json"),
-        &[("appId", "MIXTAPE_DISCORD_APP_ID")],
+        &[("/appId", "MIXTAPE_DISCORD_APP_ID")],
+    );
+    // As Google Cloud gives it, for the sign-in through the browser.
+    from_file(
+        &dir.join("google-oauth.json"),
+        &[
+            ("/installed/client_id", "MIXTAPE_GOOGLE_ID"),
+            ("/installed/client_secret", "MIXTAPE_GOOGLE_SECRET"),
+        ],
     );
     // Watch only what exists: a missing path would rerun this script on every build.
     // The folder's listing changes when a file appears in it; without the folder, the
@@ -168,6 +179,7 @@ fn secrets() {
     let watch = [
         dir.join("lastfm.json"),
         dir.join("discord.json"),
+        dir.join("google-oauth.json"),
         dir.clone(),
     ];
     let existing: Vec<_> = watch.iter().filter(|p| p.exists()).collect();
@@ -182,6 +194,7 @@ fn secrets() {
     }
 }
 
+/// `fields`: a JSON pointer in the file and the variable it becomes.
 fn from_file(path: &Path, fields: &[(&str, &str)]) {
     for (_, var) in fields {
         println!("cargo:rerun-if-env-changed={var}");
@@ -198,7 +211,7 @@ fn from_file(path: &Path, fields: &[(&str, &str)]) {
             continue;
         }
         if let Some(v) = json
-            .get(field)
+            .pointer(field)
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|v| !v.is_empty())

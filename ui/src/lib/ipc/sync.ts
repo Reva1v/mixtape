@@ -57,8 +57,8 @@ export const accountConnectWebview = () => invoke<AccountStatus>("account_connec
 export const accountDisconnect = () => invoke<void>("account_disconnect");
 /** Opens the browser and returns the code; while waiting, the same code again. Success is the event
  * `account:changed`, failure `account:browser`. Only with the host cap `browser_sign_in`. */
-export const accountBrowserStart = () => invoke<BrowserSignInStart>("account_browser_start");
-export const accountBrowserCancel = () => invoke<void>("account_browser_cancel");
+export const accountBrowserStart = () => invoke<BrowserSignInStart>("account_connect_browser");
+export const accountBrowserCancel = () => invoke<void>("account_connect_cancel");
 
 export const syncPreview = () => invoke<SyncPreview>("sync_preview");
 export const syncStart = (sel: SyncSelection) => invoke<void>("sync_start", sel);

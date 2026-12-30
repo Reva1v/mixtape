@@ -24,7 +24,7 @@ vi.mock("$lib/ipc", async (original) => ({
   invoke: vi.fn((cmd: string) => {
     core.calls.push(cmd);
     if (cmd === "account_status") return Promise.resolve(core.account);
-    if (cmd === "account_browser_start")
+    if (cmd === "account_connect_browser")
       return Promise.resolve({ code: "AB", url: "u", expiresAt: Date.now() + 60_000 });
     if (cmd === "downloads_failed") return Promise.resolve([]);
     return Promise.resolve(null);
@@ -66,7 +66,7 @@ describe("sign-in in the store", () => {
     expect(downloads.connectOpen).toBe(false);
     expect(downloads.browser.step).toBe("idle");
     expect(said()).toEqual([t.connect.connected("Demo")]);
-    expect(core.calls).not.toContain("account_browser_cancel");
+    expect(core.calls).not.toContain("account_connect_cancel");
   });
 
   it("keeps waiting when the account changes but nobody is signed in", async () => {
@@ -82,7 +82,7 @@ describe("sign-in in the store", () => {
     await downloads.browserFlow.start();
     downloads.closeConnect();
     await event("account:browser", { reason: "refused" });
-    expect(core.calls).toContain("account_browser_cancel");
+    expect(core.calls).toContain("account_connect_cancel");
     expect(downloads.browser.step).toBe("idle");
     expect(said()).toEqual([]);
   });

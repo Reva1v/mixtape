@@ -766,11 +766,11 @@ mockIPC(
       case "account_connect_cookies":
         if (!String(a.cookiesTxt).includes("youtube")) throw { kind: "auth", message: "No youtube.com cookies in the text" };
         return (account = named());
-      case "account_browser_start":
+      case "account_connect_browser":
         if (signin === "refused" || signin === "expired" || signin === "failed")
           setTimeout(() => void emit("account:browser", { reason: signin, message: signin === "failed" ? "error sending request for url (https://oauth2.googleapis.com/device/code): operation timed out" : undefined }), 200);
         return { code: "GQVK-JBQR", url: "https://www.google.com/device", expiresAt: Date.now() + 29 * 60_000 + 32_000 };
-      case "account_browser_cancel":
+      case "account_connect_cancel":
         return null;
       case "account_disconnect":
         account = { connected: false };
