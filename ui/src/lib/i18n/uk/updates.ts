@@ -13,9 +13,9 @@ export const updates: typeof en = {
   installing: (pct: number | null) => (pct === null ? "Завантажую оновлення…" : `Завантажую оновлення… ${pct}%`),
   restartHint: "Після оновлення застосунок перезапуститься й продовжить з того ж місця.",
   island: {
-    available: (v: string) => `Droplet Island ${v} доступний — з ним прийде новий Mixtape`,
-    install: "Оновити острів",
-    restartHint: "Після оновлення Droplet Island перезапуститься.",
+    available: (v: string) => `Доступна версія Mixtape ${v}`,
+    install: "Оновити",
+    restartHint: "Після оновлення Mixtape перезапуститься, острів працюватиме далі.",
   },
   ytdlp: {
     title: "yt-dlp",
