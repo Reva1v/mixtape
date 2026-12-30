@@ -10,6 +10,7 @@ import { barEditor, dragTo, stepAside } from "./barEdit.svelte";
 import { playerMoreMenu } from "./playerMore";
 import BarEditor from "./BarEditor.svelte";
 import MiniPlayer from "./MiniPlayer.svelte";
+import fullscreen from "../../screens/FullscreenPlayer.svelte?raw";
 
 const ids = (list: { id: string }[]) => list.map((a) => a.id);
 const inBar = (compact = false) =>
@@ -155,6 +156,11 @@ describe("the player bar's buttons and its «⋯»", () => {
     expect(item).toMatchObject({ disabled: true, hint: t.carry.emptyQueue });
   });
 
+  it("are the phone's only place: the full-screen player has no button for it", () => {
+    expect(fullscreen).not.toContain("ContinueButton");
+    expect(fullscreen).toContain("beforeAbout: [{ label: sleepItemLabel()");
+  });
+
   it("show in the menu what is on", () => {
     setQuick("shuffle", false);
     player.state.shuffle = true;
@@ -171,12 +177,15 @@ describe("the player bar's buttons and its «⋯»", () => {
     layout.drawer = null;
   });
 
-  it("are a fixed set in the island, which has no «⋯»", () => {
-    prefs.value.bar = { queue: false, eq: false };
+  it("are the same in Droplet Island: the listener's set, order and «⋯»", () => {
+    expect(inBar(true)).toEqual(inBar());
+    setQuick("queue", false);
+    setQuick("eq", true);
+    moveInBar("lyrics", 0, shown());
+    expect(inBar(true)).toEqual(["lyrics", "shuffle", "repeat", "eq"]);
     const out = render(MiniPlayer, { props: { compact: true } }).body;
-    expect(out).toContain(`aria-label="${t.player.queue}"`);
-    expect(out).toContain(`aria-label="${t.eq.title}"`);
-    expect(inBar(true)).toEqual([]);
+    expect(out).toContain("data-player-more");
+    expect(out).not.toContain(`aria-label="${t.player.queue}"`);
   });
 
   it("have a switch each in the list that chooses, in the state of the choice", () => {

@@ -125,7 +125,7 @@ export function selectionMenu(ids?: Ids): MenuItem[] {
 
 /** `live`: the row or card says it is a live broadcast (the playing track is checked against
  * the player, so every menu of it agrees). A broadcast has no file to download. */
-export function trackMenu(track: Track, { live = false, extra = [] }: { live?: boolean; extra?: MenuItem[] } = {}): MenuItem[] {
+export function trackMenu(track: Track, { live = false, beforeAbout = [], extra = [] }: { live?: boolean; beforeAbout?: MenuItem[]; extra?: MenuItem[] } = {}): MenuItem[] {
   const artist = track.artists.find((a) => a.id);
   const owned = track.state === "downloaded" || track.state === "broken";
   if (owned) downloading.delete(track.id);
@@ -161,6 +161,7 @@ export function trackMenu(track: Track, { live = false, extra = [] }: { live?: b
       disabled: !artist,
       action: () => artist?.id && router.go({ name: "artist", id: artist.id }),
     },
+    ...beforeAbout,
     {
       label: t.related.title,
       icon: IconAbout,

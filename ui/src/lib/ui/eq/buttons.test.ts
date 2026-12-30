@@ -45,11 +45,6 @@ describe("the equalizer's buttons", () => {
     expect(bright(full())).toBe(true);
   });
 
-  it("hides in the island's narrowest bar like its neighbours", () => {
-    expect(bar(true)).toContain("@max-[460px]:hidden");
-    expect(bar(false)).not.toContain("@max-[460px]:hidden");
-  });
-
   it("is a row in Settings with a switch and «Open»", () => {
     turn(true);
     const out = render(Settings, { props: {} }).body;

@@ -5,6 +5,7 @@
   import { onMount, tick } from "svelte";
   import { flip } from "svelte/animate";
   import { t } from "$lib/i18n";
+  import { embedded } from "$lib/ipc/embed";
   import { rise } from "$lib/motion";
   import { escapeLayer } from "$lib/stores/escape";
   import { barActions, barOrder, isDefaultBar, isQuick, moveInBar, resetBar, setQuick, type BarAction, type BarItem } from "./barActions";
@@ -88,7 +89,7 @@
   aria-labelledby={titleId}
   tabindex="-1"
   data-bar-editor
-  class="above-bar fixed right-(--gap) z-50 flex w-[320px] flex-col rounded-xl bg-raised shadow-pop ring-1 ring-line outline-none"
+  class="above-bar fixed right-(--gap) z-50 flex w-[320px] flex-col rounded-xl bg-raised shadow-pop ring-1 ring-line outline-none {embedded ? 'embedded' : ''}"
   transition:rise|global={{ y: 12 }}
 >
   <header class="flex shrink-0 items-start gap-3 px-4 pt-3.5 pb-2">

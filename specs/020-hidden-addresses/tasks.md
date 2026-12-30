@@ -13,4 +13,4 @@
 - [X] T009 [US1] Live room over the service: no address leaks, delay written into `plan.md`
 - [X] T010 README in three languages, constitution 2.1.0
 - [X] T011 Skill `island-fit`; clippy and tests of the workspace
-- [ ] T012 GitHub Pages on, the page checked live
+- [X] T012 GitHub Pages on, the page checked live

@@ -5,6 +5,7 @@
 
 import type { Component } from "svelte";
 import { t } from "$lib/i18n";
+import { embedded } from "$lib/ipc/embed";
 import { carry } from "$lib/stores/carry.svelte";
 import { eq } from "$lib/stores/eq.svelte";
 import { layout } from "$lib/stores/layout.svelte";
@@ -66,7 +67,8 @@ export function barActions(): BarAction[] {
     room.visible && { id: "room", label: t.room.title, icon: IconRoom, active: room.active, disabled: false, run: () => (room.open = true) },
     { id: "sleep", label: t.sleep.title, icon: IconMoon, keys: "Z", active: !!player.sleep, disabled: false, run: () => openSleepMenu() },
     { id: "fullscreen", label: t.player.fullscreen, icon: IconExpand, keys: "F", active: false, disabled: !player.track, run: () => (layout.fullscreen = true) },
-    { id: "mini", label: t.tray.miniPlayer, icon: IconMini, keys: "Ctrl + M", active: false, disabled: false, run: () => void mini.set(true) },
+    // A window of Mixtape's own, which Droplet Island has not.
+    !embedded && { id: "mini", label: t.tray.miniPlayer, icon: IconMini, keys: "Ctrl + M", active: false, disabled: false, run: () => void mini.set(true) },
   ];
   const order = barOrder();
   return all.filter((a): a is BarAction => !!a).sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));

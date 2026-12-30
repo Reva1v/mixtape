@@ -8,3 +8,5 @@
 - [X] T004 [US2] One list with the space inside each button in `ui/src/lib/ui/MiniPlayer.svelte`, `PlayerMore.svelte`
 - [X] T005 [US2] Frames of hiding a button in a headless browser: no jump at the end
 - [X] T006 Skill `island-fit`
+- [X] T007 [US3] The island's bar is the same list in `ui/src/lib/ui/MiniPlayer.svelte`, `barActions.ts`, `BarEditor.svelte`; tests, both homes shot
+- [X] T008 [US3] The full-screen player: no phone button, the timer before «О треке» in `ui/src/screens/FullscreenPlayer.svelte`, `ui/src/lib/ui/trackMenu.ts`

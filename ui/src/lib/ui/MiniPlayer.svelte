@@ -28,17 +28,10 @@
   import ContinueButton from "./ContinueButton.svelte";
   import IconHeart from "~icons/solar/heart-bold";
   import IconHeartLine from "~icons/solar/heart-linear";
-  import IconShuffle from "~icons/solar/shuffle-linear";
-  import IconRepeat from "~icons/solar/repeat-linear";
-  import IconRepeatOne from "~icons/solar/repeat-one-linear";
-  import IconQueue from "~icons/solar/panel-right-linear";
-  import IconLyrics from "~icons/solar/microphone-2-linear";
-  import IconEq from "~icons/solar/tuning-linear";
   import { embedded } from "$lib/ipc/embed";
 
   // Inside Droplet Island the frame is narrow: the transport sits in the flow instead of the exact
-  // centre, the title shrinks, and the capsule drops what the island has no room or use for
-  // (window-sized extras always, shuffle/repeat on the narrowest frames, by container width).
+  // centre and the title shrinks. The buttons are the listener's own there too (owner, 2026-12-30).
   let { compact = embedded }: { compact?: boolean } = $props();
 
   const track = $derived(player.track);
@@ -63,7 +56,7 @@
 
   const smooth = springCurve(springs.smooth);
   // With a room open its mark stands beside «⋯», in place of the button.
-  const quick = $derived(compact ? [] : splitBar(barActions(), barWidth).quick.filter((a) => a.id !== "room" || !room.active));
+  const quick = $derived(splitBar(barActions(), barWidth).quick.filter((a) => a.id !== "room" || !room.active));
 
   const order = $derived(barOrder());
 
@@ -276,43 +269,24 @@
     </div>
   {/if}
 
-  <div data-no-seek class="relative ml-auto flex h-10 shrink-0 items-center rounded-[10px] bg-fill-1 px-1.5 ring-1 ring-line {compact ? 'gap-0.5 justify-self-end' : ''}">
-    {#if compact}
-      {@render capsuleButton(t.player.shuffle, IconShuffle, player.state.shuffle && !room.guest, () => player.toggleShuffle(), room.guest, "@max-[460px]:hidden")}
-      {@render capsuleButton(
-        player.state.repeat === "one" ? t.player.repeatOne : t.player.repeat,
-        player.state.repeat === "one" ? IconRepeatOne : IconRepeat,
-        player.state.repeat !== "off" && !room.guest,
-        () => player.cycleRepeat(),
-        room.guest,
-        "@max-[460px]:hidden",
-      )}
-      <Volume compact />
-      <!-- No «⋯» in the island: a fixed set, the timer among it. -->
-      <SleepTimer class="@max-[460px]:hidden" />
-      {@render capsuleButton(t.eq.title, IconEq, eq.settings.on, () => (eq.open = !eq.open), false, "@max-[460px]:hidden")}
-      {@render capsuleButton(t.player.lyrics, IconLyrics, false, () => playerSide.toggle("lyrics"), !track)}
-      <ContinueButton class="@max-[460px]:hidden" />
-      {@render capsuleButton(t.player.queue, IconQueue, layout.drawer === "queue", () => layout.toggleDrawer("queue"))}
-    {:else}
-      <!-- The listener's choice and order (barActions.ts). The space between two buttons is the
-           left one's own padding, not a gap: it goes and comes with the button's width. -->
-      <!-- Every action has its place here, an empty one for a hidden button: `flip` takes an element
-           that leaves its list out of the flow at once, and the bar would shrink in one frame. -->
-      {#each order as id (id)}
-        <div class="shrink-0" animate:flip={{ duration: 260, easing: (x) => 1 - (1 - x) ** 3 }}>
-          {#if id === "volume"}
-            <div class="pr-1 whitespace-nowrap" data-bar-action={id}><Volume compact /></div>
-          {:else}
-            {@const action = quick.find((a) => a.id === id)}
-            {#if action}
-              <div class="pr-1 whitespace-nowrap" data-bar-action={id} transition:slide={{ axis: "x", ...smooth }}>{@render quickButton(action)}</div>
-            {/if}
+  <div data-no-seek class="relative ml-auto flex h-10 shrink-0 items-center rounded-[10px] bg-fill-1 px-1.5 ring-1 ring-line {compact ? 'justify-self-end' : ''}">
+    <!-- The listener's choice and order (barActions.ts). The space between two buttons is the
+         left one's own padding, not a gap: it goes and comes with the button's width. -->
+    <!-- Every action has its place here, an empty one for a hidden button: `flip` takes an element
+         that leaves its list out of the flow at once, and the bar would shrink in one frame. -->
+    {#each order as id (id)}
+      <div class="shrink-0" animate:flip={{ duration: 260, easing: (x) => 1 - (1 - x) ** 3 }}>
+        {#if id === "volume"}
+          <div class="pr-1 whitespace-nowrap" data-bar-action={id}><Volume compact /></div>
+        {:else}
+          {@const action = quick.find((a) => a.id === id)}
+          {#if action}
+            <div class="pr-1 whitespace-nowrap" data-bar-action={id} transition:slide={{ axis: "x", ...smooth }}>{@render quickButton(action)}</div>
           {/if}
-        </div>
-      {/each}
-      <PlayerMore {barWidth} sleepButton={quick.some((a) => a.id === "sleep")} />
-    {/if}
+        {/if}
+      </div>
+    {/each}
+    <PlayerMore {barWidth} sleepButton={quick.some((a) => a.id === "sleep")} />
   </div>
 </div>
 

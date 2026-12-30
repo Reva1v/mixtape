@@ -15,11 +15,10 @@ describe("the bottom player bar", () => {
     expect(out).toContain("data-bar");
     expect(out).toContain("data-compact");
     expect(out).toContain(label(t.player.queue));
-    expect(out).not.toContain("data-player-more");
-    expect(out).toContain(label(t.sleep.title));
+    // What is not in the bar is behind «⋯», as in Mixtape's own window.
+    expect(out).toContain("data-player-more");
+    expect(out).not.toContain(label(t.sleep.title));
     expect(out).not.toContain(label(t.player.fullscreen));
-    // Shuffle and repeat go on the narrowest frames, by container width.
-    expect(out).toContain("@max-[460px]:hidden");
   });
 
   it("lays the compact bar out in three columns: title left, transport centred, capsule right", () => {

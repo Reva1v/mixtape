@@ -18,6 +18,12 @@ put any of them first, second, third. And when a button leaves the bar there is 
 
 1. When a button is hidden, the others close the gap with no jump at the end; the same when it appears.
 
+### US3 - The same bar in Droplet Island (P1; owner, 2026-12-30)
+
+1. In the island's frame the bar has the listener's own buttons in his order, «⋯» and «Настроить панель…», as in
+   Mixtape's window. Only «Мини-плеер» is missing: it is a window of its own.
+2. The full-screen player has no phone button, and in its cover menu «Таймер сна» stands right before «О треке».
+
 ### Edge cases
 
 - A saved order with unknown, repeated or missing names: known ones keep their place, missing ones take their usual one.
