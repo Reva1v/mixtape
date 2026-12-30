@@ -49,7 +49,7 @@ Streams and downloads from your YouTube Music account, plays offline, and keeps 
 | 💾 **Offline library** | Download a track, album, playlist or a whole discography; tracks you play often are kept automatically. |
 | 🎤 **Synced lyrics** | Line-by-line lyrics from LRCLIB in the full-screen player, with an offset control. |
 | 🎚️ **Equalizer** | A curve with draggable dots over a live spectrum, presets, and corrections for 6,000+ headphones per output. |
-| 👥 **Listen together** | Open a room from «⋯» in the player, send the invitation, let your friend in: the same track at the same moment and one queue for everybody. Up to 4 people; everyone listens through their own YouTube Music. |
+| 👥 **Listen together** | Open a room from «⋯» in the player, send the invitation or show it as a QR code to a phone with Mixtape for Android, let your friend in: the same track at the same moment and one queue for everybody. Up to 4 people; everyone listens through their own YouTube Music. |
 | 🔎 **Search** | Your library and the YouTube Music catalog in one place, with suggestions and recent searches. |
 | ⌨️ **Keyboard and Windows** | Keyboard shortcuts, media keys, the Windows media overlay and taskbar buttons. |
 | 🌐 **Three languages** | English, Ukrainian and Russian, switched in Settings without a restart. |
