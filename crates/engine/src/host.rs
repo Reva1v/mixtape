@@ -1,12 +1,15 @@
 //! The engine as the session's host: no interface window of its own yet, SMTC on an
 //! invisible window, and what the island has to do goes to it over the pipe.
 
+use crate::core::Core;
 use crate::proto::FromEngine;
 use crate::serve::Outbox;
+use mixtape_core::Track;
+use mixtape_player::PlaybackState;
 use mixtape_session::{Host, HostKind};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicIsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use tauri::AppHandle;
 
 /// What the host and the core both reach.
@@ -15,6 +18,8 @@ pub struct Shared {
     /// The invisible window for SMTC; 0 = none.
     pub hwnd: AtomicIsize,
     pub out: Mutex<Option<Outbox>>,
+    /// Hears the player through the host.
+    pub core: OnceLock<Weak<Core>>,
 }
 
 impl Shared {
@@ -59,6 +64,18 @@ impl Host for EngineHost {
             .ok()
             .and_then(|exe| exe.parent().map(|dir| dir.join(&file)))
             .unwrap_or_else(|| PathBuf::from(file))
+    }
+
+    fn on_state(&self, _app: &AppHandle, state: &PlaybackState) {
+        if let Some(core) = self.0.core.get().and_then(Weak::upgrade) {
+            core.on_state(state);
+        }
+    }
+
+    fn on_track(&self, _app: &AppHandle, track: &Track) {
+        if let Some(core) = self.0.core.get().and_then(Weak::upgrade) {
+            core.on_track(track);
+        }
     }
 
     /// The island's own commands the interface may call.

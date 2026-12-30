@@ -20,6 +20,8 @@ mixtape-audio.workspace = true
 mixtape-core.workspace = true
 mixtape-library.workspace = true
 mixtape-player.workspace = true
+mixtape-sync.workspace = true
+mixtape-win.workspace = true
 tauri = { version = "2.12" }
 serde.workspace = true
 serde_json.workspace = true
@@ -40,7 +42,9 @@ windows = { version = "0.62", features = [
 ] }
 
 [dev-dependencies]
-mixtape-audio = { workspace = true, features = ["no-device"] }
+# Itself with `no-device`: a test build plays silently and keeps to its own pipes (`core::Env`).
+mixtape-engine = { path = ".", features = ["no-device"] }
+tokio = { workspace = true, features = ["test-util"] }
 tempfile = "3"
 
 [lints]

@@ -1,13 +1,19 @@
 //! Mixtape's session in a process of its own, without a browser window, driven by Droplet
 //! Island over a named pipe (the island's specs/054, `contracts/engine-protocol.md`).
 
+pub mod api;
 pub mod calls;
 pub mod core;
 pub mod host;
+pub mod link;
+pub mod link_in;
+pub mod owner;
+pub mod phone;
 pub mod proto;
 pub mod serve;
 #[rustfmt::skip]
 pub mod table;
+pub mod types;
 mod window;
 
 use std::sync::Arc;
@@ -76,16 +82,9 @@ pub fn run(context: tauri::Context, args: Args) {
                 Ok(hwnd) => setup.hwnd.store(hwnd, Ordering::Relaxed),
                 Err(e) => tracing::warn!(error = %e, "engine: no window for SMTC"),
             }
-            let session = mixtape_session::open(app.handle());
-            if let Ok(session) = &session {
-                session.media.install(app.handle());
-            }
-            let session = session.map_err(|e| crate::core::failed_code(&e.to_string()));
-            let core = Arc::new(crate::core::Core::new(
-                app.handle().clone(),
-                session,
-                setup.clone(),
-            ));
+            // The session opens when the owner machine asks for it.
+            let env = crate::core::Env::real();
+            let core = crate::core::Core::new(app.handle().clone(), env, setup.clone());
             let options = serve::Options::new(args.parent);
             tauri::async_runtime::spawn(async move {
                 let code = serve::serve(server, options, core).await;

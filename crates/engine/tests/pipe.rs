@@ -81,7 +81,7 @@ impl Backend for Fake {
         self.handled.lock().unwrap().push(msg);
     }
 
-    fn stop(&self) {
+    fn stop(self: Arc<Self>) {
         std::thread::sleep(self.slow_stop);
         self.stopped.fetch_add(1, Ordering::SeqCst);
     }

@@ -65,7 +65,7 @@ pub trait Backend: Send + Sync + 'static {
     /// block: the same task answers `ping`.
     fn handle(self: Arc<Self>, msg: FromIsland);
     /// Saves the queue before the engine leaves.
-    fn stop(&self);
+    fn stop(self: Arc<Self>);
 }
 
 /// The messages waiting to be written: at most [`MAX_QUEUE`], one more closes the channel.
