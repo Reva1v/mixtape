@@ -42,6 +42,95 @@ struct Sim {
     next_item: u64,
     loads: u32,
     seeks: u32,
+    net: Option<Net>,
+    /// Times the sound stopped, whatever the reason.
+    gaps: u32,
+    /// No audio device: nothing is ever heard.
+    mute: bool,
+}
+
+/// A stream as the real player has it: found first («loading»), said to play before there is any
+/// sound, then «stalled» until enough of it is there.
+#[derive(Clone, Default)]
+struct Net {
+    /// To find the stream of an item.
+    find_ms: u64,
+    /// How much sound comes in a second, in ms.
+    speed: u64,
+    finding: u64,
+    from: u64,
+    to: u64,
+    /// The player's word and the sound.
+    wanted: bool,
+    sounding: bool,
+    /// The network is gone until then.
+    dead: u64,
+}
+
+impl Sim {
+    fn run_net(&mut self, ms: u64) {
+        let was = self.net.as_ref().is_some_and(|n| n.sounding);
+        let Some(n) = self.net.as_mut() else { return };
+        if self.at.is_none() || matches!(self.state, Playing::Idle | Playing::Failed) {
+            return;
+        }
+        if n.dead > 0 {
+            n.dead = n.dead.saturating_sub(ms);
+        } else if n.finding > 0 {
+            n.finding = n.finding.saturating_sub(ms);
+            if n.finding == 0 {
+                (n.from, n.to) = (self.pos, self.pos);
+                if n.wanted {
+                    self.state = Playing::Playing;
+                }
+            }
+            return;
+        } else {
+            n.to = (n.to + n.speed * ms / 1000).min(LONG);
+        }
+        if !n.wanted || n.finding > 0 {
+            return;
+        }
+        let ahead = n.to.saturating_sub(self.pos);
+        if !n.sounding {
+            if ahead < 1_000 && n.to < LONG {
+                // One look at «playing» without a sound, as the engine has it.
+                self.state = Playing::Stalled;
+                return;
+            }
+            n.sounding = true;
+        }
+        if ahead < ms && n.to < LONG {
+            n.sounding = false;
+            self.state = Playing::Stalled;
+        } else {
+            self.state = Playing::Playing;
+            self.pos += ms;
+        }
+        if self.pos >= LONG {
+            let at = self.at.unwrap_or(0);
+            if at + 1 < self.queue.len() {
+                // The next one was fetched in advance.
+                self.at = Some(at + 1);
+                self.pos = 0;
+                (n.from, n.to) = (0, 5_000);
+            } else {
+                self.state = Playing::Idle;
+                self.pos = 0;
+            }
+        }
+        if was && !n.sounding {
+            self.gaps += 1;
+        }
+    }
+
+    fn hush(&mut self) {
+        if let Some(n) = self.net.as_mut()
+            && std::mem::take(&mut n.sounding)
+        {
+            self.gaps += 1;
+        }
+    }
 }
 
 #[derive(Default)]
@@ -69,8 +158,32 @@ impl Deck {
         d
     }
 
+    /// The same over a network.
+    fn online(self, find_ms: u64, speed: u64) -> Self {
+        {
+            let mut s = self.0.borrow_mut();
+            let wanted = s.state == Playing::Playing;
+            s.net = Some(Net { find_ms, speed, wanted, sounding: wanted, to: 5_000, ..Net::default() });
+        }
+        self
+    }
+
+    fn dead(&self, ms: u64) {
+        let mut s = self.0.borrow_mut();
+        let pos = s.pos;
+        let n = s.net.as_mut().unwrap();
+        (n.dead, n.to) = (ms, pos + 100);
+    }
+
+    fn gaps(&self) -> u32 {
+        self.0.borrow().gaps
+    }
+
     fn run(&self, ms: u64) {
         let mut s = self.0.borrow_mut();
+        if s.net.is_some() {
+            return s.run_net(ms);
+        }
         if !matches!(s.state, Playing::Playing | Playing::Loading) {
             return;
         }
@@ -106,6 +219,11 @@ impl Deck {
         } else {
             Playing::Paused
         };
+        s.hush();
+        if let Some(n) = s.net.as_mut() {
+            n.wanted = play;
+            n.finding = n.find_ms;
+        }
         true
     }
 
@@ -116,7 +234,7 @@ impl Deck {
             state: s.state,
             pos_ms: s.pos,
             duration_ms: LONG,
-            heard: s.silent == 0,
+            heard: !s.mute && s.net.as_ref().map_or(s.silent == 0, |n| n.sounding || s.state == Playing::Paused),
             live: false,
         }
     }
@@ -126,10 +244,26 @@ impl Deck {
         s.pos = ms;
         s.seeks += 1;
         s.silent = s.seek_ms;
+        s.hush();
+        if let Some(n) = s.net.as_mut()
+            && !(n.from..=n.to).contains(&ms)
+        {
+            (n.from, n.to) = (ms, ms);
+        }
     }
 
     fn set(&self, state: Playing) {
-        self.0.borrow_mut().state = state;
+        let mut s = self.0.borrow_mut();
+        if let Some(n) = s.net.as_mut() {
+            n.wanted = state == Playing::Playing;
+            if !n.wanted {
+                s.hush();
+            } else if s.net.as_ref().is_some_and(|n| n.finding > 0) {
+                s.state = Playing::Loading;
+                return;
+            }
+        }
+        s.state = state;
     }
 }
 
@@ -1415,4 +1549,105 @@ fn nobody_is_judged_while_he_waits_to_be_let_in() {
     r.run(8_000);
     r.assert_together(0);
     assert_eq!(r.members[0].silent, 0);
+}
+
+// ---------- over a network (bug room-stutter) ----------
+
+/// Within what the correction rules leave inside a track.
+fn near(r: &Room) {
+    assert_eq!(r.members[0].deck.see().state, r.deck.see().state);
+    assert!(r.apart(0) <= 400, "{} ms apart", r.apart(0));
+}
+
+/// Host and guest who both have to fetch what they play.
+fn online(tracks: u64, delay: u64, host: (u64, u64), guest: (u64, u64)) -> Room {
+    let mut r = Room::new(tracks);
+    r.deck = Deck::host(tracks).online(host.0, host.1);
+    r.run(3_000);
+    r.join("Anna", delay, Deck::guest(0, 0).online(guest.0, guest.1));
+    r.run(1_000);
+    r.admit_all();
+    r.run(35_000);
+    near(&r);
+    r
+}
+
+#[test]
+fn a_picked_track_starts_once_for_everybody() {
+    for host in [(300, 4_000), (2_500, 1_500), (900, 2_500)] {
+        for guest in [(300, 4_000), (2_500, 1_500), (4_000, 3_000)] {
+            let mut r = online(8, 90, host, guest);
+            for skip in 0..3 {
+                let (h, g, loads) = (r.deck.gaps(), r.members[0].deck.gaps(), r.members[0].deck.0.borrow().loads);
+                r.deck.next();
+                r.host.queue_changed();
+                r.run(45_000);
+                let (h, g) = (r.deck.gaps() - h, r.members[0].deck.gaps() - g);
+                let loads = r.members[0].deck.0.borrow().loads - loads;
+                eprintln!("host {host:?}, guest {guest:?}, skip {skip}: gaps {h} and {g}, loads {loads}, {} ms apart", r.apart(0));
+                near(&r);
+                assert_eq!((h, loads), (1, 1), "only the skip itself, fetched once");
+                // The skip, a jump to the host for one who was not ready with him, and the rest of
+                // the difference once more.
+                assert!(g <= if guest.0 <= host.0 { 2 } else { 3 }, "{g} gaps");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_hiccup_of_the_host_costs_the_guest_one_jump() {
+    let mut r = online(3, 90, (900, 2_500), (900, 2_500));
+    let g = r.members[0].deck.gaps();
+    r.deck.dead(3_000);
+    r.run(20_000);
+    near(&r);
+    assert!(r.members[0].deck.gaps() - g <= 2, "{} gaps", r.members[0].deck.gaps() - g);
+}
+
+#[test]
+fn a_hiccup_of_the_guest_is_his_own_and_he_comes_back_once() {
+    let mut r = online(3, 90, (900, 2_500), (900, 2_500));
+    let (h, g) = (r.deck.gaps(), r.members[0].deck.gaps());
+    r.members[0].deck.dead(3_000);
+    r.run(25_000);
+    near(&r);
+    assert_eq!(r.deck.gaps(), h, "the host hears nothing of it");
+    assert!(r.members[0].deck.gaps() - g <= 3, "{} gaps", r.members[0].deck.gaps() - g);
+}
+
+#[test]
+fn a_guest_on_a_poor_network_is_not_chased_through_the_track() {
+    // He gets the sound slower than it plays: whatever is done, he runs dry again and again.
+    let mut r = online(3, 90, (900, 4_000), (900, 3_000));
+    r.deck.next();
+    r.host.queue_changed();
+    r.run(1_500);
+    r.members[0].deck.0.borrow_mut().net.as_mut().unwrap().speed = 800;
+    let (h, seeks) = (r.deck.gaps(), r.members[0].deck.0.borrow().seeks);
+    r.run(40_000);
+    assert_eq!(r.deck.gaps(), h);
+    let seeks = r.members[0].deck.0.borrow().seeks - seeks;
+    assert!(seeks <= 2, "{seeks} jumps in 40 s");
+}
+
+#[test]
+fn an_album_plays_through_without_a_gap() {
+    let mut r = online(4, 90, (900, 2_500), (900, 2_500));
+    let (h, g) = (r.deck.gaps(), r.members[0].deck.gaps());
+    r.run(130_000);
+    near(&r);
+    assert_eq!((r.deck.gaps() - h, r.members[0].deck.gaps() - g), (0, 0));
+}
+
+#[test]
+fn a_host_without_an_audio_device_keeps_nobody_waiting() {
+    let mut r = Room::pair(4, 60);
+    r.deck.0.borrow_mut().mute = true;
+    r.deck.next();
+    r.host.queue_changed();
+    r.run(1_000);
+    assert_ne!(r.members[0].deck.see().state, Playing::Playing);
+    r.run(6_000);
+    r.assert_together(0);
 }

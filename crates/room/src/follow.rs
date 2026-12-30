@@ -25,14 +25,18 @@ pub const SAMPLE_EVERY_MS: u64 = 1_000;
 pub const MEDIAN_OF: usize = 5;
 /// Later, the median of the last samples jumps above this.
 pub const STEADY_JUMP_ABOVE_MS: u64 = 400;
-/// Between two corrections inside a track.
+/// Between two corrections inside a track; twice as long after each, up to
+/// [`MAX_JUMP_SPACING_MS`]: one who cannot keep up is not chased from silence to silence.
 pub const JUMP_SPACING_MS: u64 = 10_000;
+pub const MAX_JUMP_SPACING_MS: u64 = 160_000;
 /// Smaller differences above this are fixed at the next track border.
 pub const BORDER_FIX_ABOVE_MS: u64 = 80;
 /// Corrections that did not help before the guest is left alone.
 pub const MAX_FAILED: u8 = 3;
 /// The longest start delay believed.
 pub const MAX_START_DELAY_MS: u64 = 5_000;
+/// The same for a jump: a longer one waited for the network, which says nothing of the next.
+pub const MAX_JUMP_DELAY_MS: u64 = 500;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Correction {
@@ -75,6 +79,8 @@ pub struct Follow {
     window: VecDeque<i64>,
     difference: Option<i64>,
     jumped_at: Option<u64>,
+    /// Corrections made in this track.
+    corrections: u32,
     failed: u8,
     unsynced: bool,
     load_delay: Option<u64>,
@@ -92,6 +98,7 @@ impl Default for Follow {
             window: VecDeque::new(),
             difference: None,
             jumped_at: None,
+            corrections: 0,
             failed: 0,
             unsynced: false,
             load_delay: None,
@@ -108,6 +115,19 @@ impl Follow {
 
     /// The caller is about to load `plan`'s item: returns the position to load it at.
     pub fn start(&mut self, now_ms: u64, plan: &Plan, offset_ms: i64) -> u64 {
+        self.launch(now_ms, plan, offset_ms, Launch::Load)
+    }
+
+    /// The caller is about to play `plan`'s item, loaded already, on from a pause: returns the
+    /// position to play it from.
+    pub fn resume(&mut self, now_ms: u64, plan: &Plan, offset_ms: i64) -> u64 {
+        self.launch(now_ms, plan, offset_ms, Launch::Command)
+    }
+
+    fn launch(&mut self, now_ms: u64, plan: &Plan, offset_ms: i64, kind: Launch) -> u64 {
+        if self.plan.as_ref().is_none_or(|old| old.item != plan.item) {
+            self.corrections = 0;
+        }
         self.plan = Some(plan.clone());
         self.forget();
         // A new load is a new chance.
@@ -117,9 +137,12 @@ impl Follow {
             self.phase = Phase::Paused { placed: true };
             return plan.anchor_pos_ms;
         }
-        let delay = self.start_delay_ms();
+        let delay = match kind {
+            Launch::Load => self.start_delay_ms(),
+            Launch::Command | Launch::Correction => self.jump_delay_ms(),
+        };
         self.phase = Phase::Settling {
-            launch: Some((Launch::Load, delay)),
+            launch: Some((kind, delay)),
             since: None,
         };
         plan.position(now_ms.saturating_add_signed(offset_ms))
@@ -150,6 +173,7 @@ impl Follow {
             Some(old) if old.item != plan.item => {
                 // The track border: the last chance to remove what is left without being heard.
                 let left = measured.or(self.difference);
+                self.corrections = 0;
                 self.forget();
                 self.phase = fresh;
                 if plan.playing
@@ -244,6 +268,7 @@ impl Follow {
         self.failed = 0;
         self.unsynced = false;
         self.jumped_at = None;
+        self.corrections = 0;
         if !matches!(self.phase, Phase::Paused { .. }) {
             self.phase = Phase::Settling {
                 launch: None,
@@ -341,14 +366,19 @@ impl Follow {
     }
 
     fn may_jump(&self, now_ms: u64) -> bool {
-        self.jumped_at
-            .is_none_or(|at| now_ms.saturating_sub(at) >= JUMP_SPACING_MS)
+        let spacing = JUMP_SPACING_MS
+            .saturating_mul(1 << self.corrections.saturating_sub(1).min(8))
+            .min(MAX_JUMP_SPACING_MS);
+        self.jumped_at.is_none_or(|at| now_ms.saturating_sub(at) >= spacing)
     }
 
     fn jump(&mut self, now_ms: u64, expected: u64, kind: Launch) -> Correction {
         let delay = self.jump_delay_ms();
         self.forget();
         self.jumped_at = Some(now_ms);
+        if kind == Launch::Correction {
+            self.corrections = self.corrections.saturating_add(1);
+        }
         self.phase = Phase::Settling {
             launch: Some((kind, delay)),
             since: None,
@@ -365,6 +395,9 @@ impl Follow {
         let real = allowed
             .saturating_add_signed(d.saturating_neg())
             .min(MAX_START_DELAY_MS);
+        if kind != Launch::Load && real > MAX_JUMP_DELAY_MS {
+            return;
+        }
         let slot = match kind {
             Launch::Load => &mut self.load_delay,
             Launch::Command | Launch::Correction => &mut self.seek_delay,

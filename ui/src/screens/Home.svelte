@@ -322,7 +322,7 @@
         class="group flex h-14 min-w-0 items-center gap-3.5 overflow-hidden rounded-[5px] bg-white/[0.055] pr-3 text-left transition-colors hover:bg-white/[0.09]"
         onclick={() => router.go({ name: "library", tab: "liked" })}
       >
-        <div class="grid size-14 shrink-0 place-items-center bg-white/[0.06]"><IconHeart class="size-6" /></div>
+        <div class="grid h-14 w-[56px] shrink-0 place-items-center bg-white/[0.06]"><IconHeart class="size-6" /></div>
         <div class="min-w-0">
           <div class="truncate text-[14px] font-medium">{t.library.liked}</div>
           <div class="truncate text-[12.5px] text-ink-3">{t.count.tracks(page.likedCount)}</div>

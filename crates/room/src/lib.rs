@@ -49,3 +49,5 @@ pub const OLD_SILENCE_MS: u64 = 75_000;
 pub const WAKE_GAP_MS: u64 = 5_000;
 /// After such a gap nobody is taken for silent for this long.
 pub const WAKE_GRACE_MS: u64 = 3_000;
+/// Two sides of the same track change are at most this far apart.
+pub(crate) const BORDER_MS: u64 = 2_500;
