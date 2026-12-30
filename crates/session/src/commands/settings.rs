@@ -97,16 +97,22 @@ pub struct Prefs {
     pub autoplay: bool,
     /// Listening rooms are offered (specs/019); off, nothing of them is shown.
     pub rooms: bool,
+    /// Members of a room connect directly and see each other's IP address (specs/020). Off:
+    /// through the connection service only. For the next room, not the open one.
+    pub rooms_direct: bool,
     /// The full-screen player has a button for the equalizer.
     pub fullscreen_eq: bool,
     /// The player bar's buttons the listener moved: action → in the bar (else behind «⋯»).
     /// Only the differences from the defaults, which the interface knows.
     pub bar: BTreeMap<String, bool>,
+    /// The order of the bar's buttons, the volume among them, once the listener has moved one;
+    /// empty: the interface's own. Names it does not know are left out by the interface.
+    pub bar_order: Vec<String>,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { smooth_background: true, crossfade: false, crossfade_sec: 6, mix_fullscreen: false, language: None, auto_update: true, ytdlp_auto_update: true, icon_style: IconStyle::Outline, close_to_tray: true, discord_presence: true, normalize_volume: true, smart_transitions: false, stream_links: StreamLinks::Auto, autoplay: true, rooms: true, fullscreen_eq: false, bar: BTreeMap::new() }
+        Self { smooth_background: true, crossfade: false, crossfade_sec: 6, mix_fullscreen: false, language: None, auto_update: true, ytdlp_auto_update: true, icon_style: IconStyle::Outline, close_to_tray: true, discord_presence: true, normalize_volume: true, smart_transitions: false, stream_links: StreamLinks::Auto, autoplay: true, rooms: true, rooms_direct: false, fullscreen_eq: false, bar: BTreeMap::new(), bar_order: Vec::new() }
     }
 }
 

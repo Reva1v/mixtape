@@ -4,4 +4,8 @@ export type RoomInvite = {
 /**
  * As the invitation says; nobody has checked it.
  */
-hostName?: string, };
+hostName?: string, 
+/**
+ * The room hides its members' addresses from each other (specs/020).
+ */
+hidden: boolean, };

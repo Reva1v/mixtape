@@ -60,7 +60,7 @@ mod tests {
 
     #[test]
     fn the_longest_invitation_and_an_empty_text_can_be_read_back() {
-        let longest = format!("https://github.com/Reva1v/mixtape#room={}", "Ab3_-".repeat(103)).chars().take(553).collect::<String>();
+        let longest = format!("https://reva1v.github.io/mixtape/#room={}", "Ab3_-".repeat(103)).chars().take(553).collect::<String>();
         assert_eq!(longest.len(), 553);
         for text in [longest.as_str(), "", "Привіт"] {
             assert_eq!(read(&svg(text).unwrap()), text);

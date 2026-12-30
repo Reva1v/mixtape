@@ -98,7 +98,7 @@ pub struct RoomView {
     #[ts(optional)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub host_name: Option<String>,
-    /// The whole message to copy (host).
+    /// The invitation's link, what is copied and shared (host).
     #[ts(optional)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub invite: Option<String>,
@@ -128,6 +128,8 @@ pub struct RoomInvite {
     #[ts(optional)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub host_name: Option<String>,
+    /// The room hides its members' addresses from each other (specs/020).
+    pub hidden: bool,
 }
 
 /// What the room needs of the app around it: the PC's (Tauri) or the phone's. The room's own
@@ -147,6 +149,11 @@ pub trait Shell: Send + Sync + 'static {
     /// Tracks that came with a room and have no cover here: fetch covers and names. Must not
     /// block; stops once [`RoomState::is_open`] is `false`.
     fn complete(&self, tracks: Vec<TrackId>);
+    /// The setting «Direct connection»: members may see each other's IP address. Read when a room
+    /// is opened or joined; off, everything goes through the relay (specs/020).
+    fn direct(&self) -> bool {
+        false
+    }
     /// Monotonic milliseconds. A phone's clock also counts the time it sleeps.
     fn now_ms(&self) -> u64 {
         monotonic_ms()
@@ -398,7 +405,7 @@ pub fn status(s: &dyn Shell) -> RoomView {
 /// Reads an invitation; connects to nothing.
 pub fn check(text: &str) -> Result<RoomInvite, AppError> {
     let invite = invite::find_in_text(text).map_err(|e| refuse(text::invite(e)))?;
-    Ok(RoomInvite { host_name: invite.host_name.as_deref().map(tidy) })
+    Ok(RoomInvite { host_name: invite.host_name.as_deref().map(tidy), hidden: invite.hidden })
 }
 
 /// The invitation's link alone (`https://…#room=…`), for the host of an open room.
@@ -407,8 +414,7 @@ pub fn invite_link(s: &dyn Shell) -> Option<String> {
     slot.link.clone().filter(|_| slot.inbox.is_some() && !slot.guest)
 }
 
-/// [`invite_link`] as a QR code (SVG), for the host of an open room. The link alone: a phone's
-/// camera opens nothing else of the message.
+/// [`invite_link`] as a QR code (SVG), for the host of an open room.
 pub fn invite_qr(s: &dyn Shell) -> Result<Option<String>, AppError> {
     invite_link(s).map(|link| mixtape_sync::qr::svg(&link)).transpose()
 }
@@ -453,6 +459,12 @@ async fn free_player(s: &Arc<dyn Shell>) -> Result<Deck, AppError> {
     s.runtime().spawn_blocking(move || shell.deck()).await.map_err(internal)?
 }
 
+/// [`Shell::direct`] reads the settings from the disk.
+async fn direct(s: &Arc<dyn Shell>) -> Result<bool, AppError> {
+    let shell = s.clone();
+    s.runtime().spawn_blocking(move || shell.direct()).await.map_err(internal)
+}
+
 /// The end of a start: one that failed leaves no trace.
 fn settle(s: &dyn Shell, turn: u64, started: Result<(), AppError>) -> Result<RoomView, AppError> {
     if started.is_err() && s.room().give_up(turn) {
@@ -462,8 +474,19 @@ fn settle(s: &dyn Shell, turn: u64, started: Result<(), AppError>) -> Result<Roo
     Ok(status(s))
 }
 
+/// `hidden`: no direct path exists for this endpoint, so no other member learns its address.
+fn link_options(network: &Network, hidden: bool) -> LinkOptions {
+    LinkOptions { relay_only: hidden, ..network.link.clone() }
+}
+
+/// A guest hides unless both the room and he allow direct connections.
+fn guest_hides(invite: &Invite, direct: bool) -> bool {
+    invite.hidden || !direct
+}
+
 async fn host_up(s: &Arc<dyn Shell>, turn: u64, name: &str, deck: Deck) -> Result<(), AppError> {
-    let host = link::Host::open(&s.network().link).await.map_err(|e| no_network(&e))?;
+    let hidden = !direct(s).await?;
+    let host = link::Host::open(&link_options(&s.network(), hidden)).await.map_err(|e| no_network(&e))?;
     let mut secret = [0; 16];
     getrandom::fill(&mut secret).map_err(internal)?;
     let name = tidy(name);
@@ -472,9 +495,9 @@ async fn host_up(s: &Arc<dyn Shell>, turn: u64, name: &str, deck: Deck) -> Resul
         secret,
         relay: host.relay().filter(|r| invite::is_valid_relay(r)),
         host_name: Some(name.clone()),
+        hidden,
     };
     let url = invite.link().map_err(internal)?;
-    let text = text::invitation(&url);
     let (inbox, rx) = Inbox::channel();
     if !s.room().take(turn, &inbox, false) {
         host.close().await;
@@ -482,11 +505,11 @@ async fn host_up(s: &Arc<dyn Shell>, turn: u64, name: &str, deck: Deck) -> Resul
     }
     let (over, stop) = tokio::sync::watch::channel(false);
     tokio::spawn(net::serve(host, inbox.clone(), stop));
-    let role = Role::Host { room: Box::new(Host::new(name, secret)), invite: text.clone() };
+    let role = Role::Host { room: Box::new(Host::new(name, secret)), invite: url.clone() };
     {
         let mut slot = s.room().lock();
         if slot.turn == turn {
-            slot.view = RoomView { phase: RoomPhase::Hosting, invite: Some(text), can_control: true, ..RoomView::default() };
+            slot.view = RoomView { phase: RoomPhase::Hosting, invite: Some(url.clone()), can_control: true, ..RoomView::default() };
             slot.link = Some(url);
         }
     }
@@ -497,8 +520,9 @@ async fn guest_up(s: &Arc<dyn Shell>, turn: u64, invite: Invite, name: &str, dec
     let room = Guest::new(0, tidy(name), env!("CARGO_PKG_VERSION").into(), invite.secret);
     let hello = wire::encode(&room.hello()).map_err(internal)?;
     let network = s.network();
+    let hidden = guest_hides(&invite, direct(s).await?);
     let to = net::Address { key: invite.host_key, relay: invite.relay, local: network.host_at };
-    let guest = link::Guest::open(&network.link).await.map_err(|e| no_network(&e))?;
+    let guest = link::Guest::open(&link_options(&network, hidden)).await.map_err(|e| no_network(&e))?;
     let first = match net::dial(&guest, &to, &hello).await {
         Ok(l) => l,
         Err(e) => {

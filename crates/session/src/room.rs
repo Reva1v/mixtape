@@ -28,6 +28,10 @@ impl Shell for Pc {
         Deck::for_room(st.player()?, st.db.clone(), st.audio.clone())
     }
 
+    fn direct(&self) -> bool {
+        crate::commands::settings::Prefs::load(&self.0).rooms_direct
+    }
+
     fn runtime(&self) -> tokio::runtime::Handle {
         tauri::async_runtime::handle().inner().clone()
     }

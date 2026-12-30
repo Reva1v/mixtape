@@ -3,6 +3,8 @@
 
 import { roomCheck, roomQr, type RoomInvite } from "$lib/ipc/room";
 import { t } from "$lib/i18n";
+import { toasts } from "$lib/stores/overlay.svelte";
+import type { RoomStore } from "$lib/stores/room.svelte";
 
 /** Outside the component so that the mock can turn to a step and Esc can go back. */
 export const roomUi = $state<{ confirm: boolean; join: boolean; text: string }>({
@@ -21,6 +23,24 @@ export function resetRoomUi() {
 
 /** A message with an invitation link in it (crates/room/src/invite.rs `MARKERS`). */
 export const looksLikeInvite = (text: string) => /mixtape\/?#room=|mixtape:\/\/room#/i.test(text);
+
+/**
+ * An invitation opened from outside (`mixtape://room#…`): the panel with its «Join», which stays
+ * the person's own press. In a room already, the panel shows that room and a word says why.
+ */
+export async function openInvite(store: RoomStore, text: string) {
+  await store.init();
+  if (!store.visible) return;
+  if (store.active) {
+    toasts.push(t.room.leaveFirst);
+  } else {
+    store.dismissEnded();
+    roomUi.confirm = false;
+    roomUi.join = true;
+    roomUi.text = text;
+  }
+  store.open = true;
+}
 
 /** Asks the core what the pasted text is; only the newest text's answer counts. */
 export class InviteCheck {

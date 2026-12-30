@@ -156,7 +156,7 @@
           {#if page === "start"}
             <RoomStart {store} />
           {:else if page === "confirm"}
-            <p class="text-[13px] leading-relaxed text-ink-2" data-room-notice>{t.room.notice}</p>
+            <p class="text-[13px] leading-relaxed text-ink-2" data-room-notice>{store.direct ? t.room.noticeDirect : t.room.notice}</p>
             <p class="mt-2 text-[13px] leading-relaxed text-ink">{t.room.noticeHost}</p>
             <label class="mt-3 flex cursor-pointer items-center gap-2 text-[12.5px] text-ink-2">
               <input type="checkbox" class="size-4 accent-white" bind:checked={hideNext} />

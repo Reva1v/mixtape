@@ -60,6 +60,8 @@ export interface RoomDeps {
   rights: (hostOnly: boolean) => Promise<void>;
   /** The «Rooms» preference; on until turned off. */
   enabled: () => boolean;
+  /** The preference «Direct connection»: members may see each other's IP address. */
+  direct: () => boolean;
   saveEnabled: (on: boolean) => Promise<void>;
   notify: (text: string, level?: "info" | "error", action?: ToastAction) => void;
   storage: () => Pick<Storage, "getItem" | "setItem">;
@@ -77,6 +79,7 @@ function defaults(): RoomDeps {
     remove: roomRemove,
     rights: roomRights,
     enabled: () => prefs.value.rooms !== false,
+    direct: () => prefs.value.roomsDirect === true,
     saveEnabled: (rooms) => prefs.update({ rooms }),
     notify: (text, level = "info", action) => toasts.push(text, level, TOAST_MS, action),
     storage: () => localStorage,
@@ -100,7 +103,7 @@ export class RoomStore {
 
   #deps: RoomDeps;
   #open = $state(false);
-  #started = false;
+  #started: Promise<void> | null = null;
   /** Events heard: a command's answer older than an event is dropped. */
   #events = 0;
   /** Bumped by every open, join and leave: what an earlier one says no longer matters. */
@@ -116,6 +119,10 @@ export class RoomStore {
   /** Whether anything of rooms is on screen at all. */
   get visible() {
     return this.available && this.#deps.enabled();
+  }
+  /** This side allows direct connections, so its address may be seen (spec 020). */
+  get direct() {
+    return this.#deps.direct();
   }
   get phase() {
     return this.visible ? this.view.phase : "none";
@@ -147,9 +154,12 @@ export class RoomStore {
     return name ? shortName(name) : undefined;
   }
 
-  async init() {
-    if (this.#started) return;
-    this.#started = true;
+  /** Resolves once it is known whether there are rooms; asked once. */
+  init(): Promise<void> {
+    return (this.#started ??= this.#init());
+  }
+
+  async #init() {
     if (!(await this.#deps.has())) return;
     try {
       await this.#deps.onChange((v) => this.apply(v));

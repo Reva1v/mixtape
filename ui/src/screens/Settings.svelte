@@ -30,6 +30,8 @@
   import Switch from "$lib/ui/Switch.svelte";
   import { eq } from "$lib/stores/eq.svelte";
   import { room } from "$lib/stores/room.svelte";
+  import { slide } from "svelte/transition";
+  import IconRoomDirect from "~icons/solar/shield-warning-linear";
   import IconRooms from "~icons/solar/users-group-rounded-linear";
   import IconEq from "~icons/solar/tuning-linear";
   import Slider from "$lib/ui/Slider.svelte";
@@ -301,6 +303,14 @@
           <Switch checked={(p as { rooms?: boolean }).rooms !== false} label={t.room.settingTitle} onchange={(v) => void room.setEnabled(v)} />
         {/snippet}
         {@render row(t.room.settingTitle, t.room.settingHint, roomSwitch, IconRooms)}
+        {#if p.rooms !== false}
+          {#snippet roomDirectSwitch()}
+            <Switch checked={p.roomsDirect === true} label={t.room.directTitle} onchange={(v) => prefs.update({ roomsDirect: v })} />
+          {/snippet}
+          <div transition:slide={{ duration: 200 }}>
+            {@render row(t.room.directTitle, t.room.directHint, roomDirectSwitch, IconRoomDirect)}
+          </div>
+        {/if}
       {/if}
       {#snippet streamLinksSelect()}
         <Select

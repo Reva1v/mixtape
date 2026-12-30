@@ -716,7 +716,7 @@ mockIPC(
       case "app_ready":
         return null;
       case "prefs_get":
-        return { smoothBackground: true, crossfade: false, crossfadeSec: 6, mixFullscreen: false, autoUpdate: true, ytdlpAutoUpdate: true, iconStyle: "outline", language: lang, closeToTray: true, discordPresence: true, normalizeVolume: true, smartTransitions: false, streamLinks: "auto", autoplay: true, rooms: roomScene !== "off", fullscreenEq: params.has("eqbutton"), bar: {} };
+        return { smoothBackground: true, crossfade: false, crossfadeSec: 6, mixFullscreen: false, autoUpdate: true, ytdlpAutoUpdate: true, iconStyle: "outline", language: lang, closeToTray: true, discordPresence: true, normalizeVolume: true, smartTransitions: false, streamLinks: "auto", autoplay: true, rooms: roomScene !== "off", roomsDirect: params.has("roomsdirect"), fullscreenEq: params.has("eqbutton"), bar: {}, barOrder: [] };
       case "prefs_set":
         streamMode = (a.prefs as { streamLinks?: StreamLinksStatus["mode"] } | undefined)?.streamLinks ?? "auto";
         return null;
@@ -1051,7 +1051,7 @@ if (roomPanelOpen(roomScene)) {
   if (roomScene === "notice") roomUi.confirm = true;
   if (roomScene === "join") {
     roomUi.join = true;
-    roomUi.text = `https://github.com/Reva1v/mixtape#room=${DEMO_INVITE_CODE}`;
+    roomUi.text = `https://reva1v.github.io/mixtape/#room=${DEMO_INVITE_CODE}`;
   }
   // The store opens only once it knows the core has rooms.
   void room.init().then(() => (room.open = true));

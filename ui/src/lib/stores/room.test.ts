@@ -23,6 +23,7 @@ function setup(more: Partial<Omit<RoomDeps, "notify">> = {}) {
     remove: vi.fn(async () => {}),
     rights: vi.fn(async () => {}),
     enabled: () => state.on,
+    direct: () => false,
     saveEnabled: vi.fn(async (on: boolean) => void (state.on = on)),
     notify: vi.fn<RoomDeps["notify"]>(),
     storage: () => ({ getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => void saved.set(k, v) }),

@@ -41,9 +41,10 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Start {
     start
 }
 
-/// Whether a link may go to the island: a Mixtape link no longer than [`MAX_LINK`] bytes.
+/// Whether a link may go to the island: a Mixtape link no longer than [`MAX_LINK`] bytes. An
+/// invitation to a listening room stays: the island's Mixtape has no rooms (spec 020).
 pub fn handable(link: &str) -> bool {
-    is_link(link) && link.len() <= MAX_LINK
+    is_link(link) && link.len() <= MAX_LINK && !mixtape_session::commands::link::is_room_link(link)
 }
 
 /// Hands the start's links to the island and returns those that stay with Mixtape, in order.
@@ -168,6 +169,8 @@ mod tests {
         assert!(handable("Mixtape:open"));
         assert!(!handable("https://music.youtube.com/watch?v=a"));
         assert!(!handable(""));
+        assert!(!handable("mixtape://room#abc") && !handable("MIXTAPE://Room/#abc"));
+        assert!(handable("mixtape://rooms"));
     }
 
     fn run_route(s: &Start, island: bool, fail_on: Option<&str>) -> (Vec<String>, Vec<String>) {

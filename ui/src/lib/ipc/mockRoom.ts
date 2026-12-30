@@ -56,14 +56,13 @@ function demoQr(): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" shape-rendering="crispEdges"><rect width="${size}" height="${size}" fill="#ffffff"/><path fill="#000000" d="${d}"/></svg>`;
 }
 
-type Words = { sasha: string; anya: string; max: string; invite: (link: string) => string; damaged: string; closed: string; long: string };
+type Words = { sasha: string; anya: string; max: string; damaged: string; closed: string; long: string };
 
 const WORDS: Record<Lang, Words> = {
   en: {
     sasha: "Sasha",
     anya: "Anya",
     max: "Max",
-    invite: (link) => `Shall we listen together in Mixtape?\n${link}\nCopy this message and press «Join a room» in Mixtape.`,
     damaged: "The invitation is damaged, copy the whole message",
     closed: "The room is closed",
     long: "Bartholomew Maximilian the Third of the Northern Lights and Beyond",
@@ -72,7 +71,6 @@ const WORDS: Record<Lang, Words> = {
     sasha: "Саша",
     anya: "Аня",
     max: "Макс",
-    invite: (link) => `Послушаем вместе в Mixtape?\n${link}\nСкопируй это сообщение и нажми в Mixtape «Войти в комнату».`,
     damaged: "Приглашение повреждено, скопируйте его целиком",
     closed: "Комната закрыта",
     long: "Константин Константинопольский Младший из Северного Сияния и дальше",
@@ -81,14 +79,13 @@ const WORDS: Record<Lang, Words> = {
     sasha: "Саша",
     anya: "Аня",
     max: "Макс",
-    invite: (link) => `Послухаємо разом у Mixtape?\n${link}\nСкопіюй це повідомлення й натисни в Mixtape «Увійти в кімнату».`,
     damaged: "Запрошення пошкоджене, скопіюйте його повністю",
     closed: "Кімнату закрито",
     long: "Костянтин Костянтинопольський Молодший із Північного Сяйва та далі",
   },
 };
 
-const inviteText = (lang: Lang) => WORDS[lang].invite(`https://github.com/Reva1v/mixtape#room=${DEMO_INVITE_CODE}`);
+const inviteText = () => `https://reva1v.github.io/mixtape/#room=${DEMO_INVITE_CODE}`;
 
 export function createRoomMock(
   scene: RoomScene | null,
@@ -121,7 +118,7 @@ export function createRoomMock(
     ...none,
     phase: "hosting",
     hostName: w.sasha,
-    invite: inviteText(lang),
+    invite: inviteText(),
     members: [member(1, w.sasha, { host: true, me: true })],
   });
   const full = (): RoomView => ({
@@ -193,7 +190,7 @@ export function createRoomMock(
       case "room_check": {
         const text = String(args.text);
         if (!/mixtape\/?#room=[\w-]{8,}/i.test(text)) throw { kind: "invalid", message: w.damaged };
-        return answer({ hostName: w.sasha });
+        return answer({ hostName: w.sasha, hidden: true });
       }
       case "room_join": {
         stop();

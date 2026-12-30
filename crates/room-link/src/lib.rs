@@ -411,6 +411,65 @@ mod tests {
         }
     }
 
+    fn hidden() -> Options {
+        Options { relay_only: true, ..Default::default() }
+    }
+
+    /// No socket for a direct path and no address to tell: nothing another member could learn.
+    #[tokio::test]
+    async fn a_hidden_endpoint_has_no_address_of_its_own() {
+        let relay = Some("https://relay.invalid".to_owned());
+        let ep = bind(&Options { relay: relay.clone(), ..hidden() }).await.unwrap();
+        assert_eq!(ep.bound_sockets(), []);
+        assert_eq!(ep.addr().ip_addrs().count(), 0);
+        ep.close().await;
+        let ep = bind(&Options { relay, ..Default::default() }).await.unwrap();
+        assert!(!ep.bound_sockets().is_empty(), "a direct one has");
+        ep.close().await;
+    }
+
+    fn addresses(conn: &Connection) -> Vec<TransportAddr> {
+        conn.paths().iter().map(|p| p.remote_addr().clone()).collect()
+    }
+
+    /// Over n0's relays: `cargo test -p mixtape-room-link -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore = "needs the internet"]
+    async fn members_of_a_hidden_room_never_see_an_address() {
+        // The second guest allows direct paths: the host's side alone must hide the host.
+        for guest in [hidden(), Options::default()] {
+            let host = Host::open(&hidden()).await.unwrap();
+            let relay = host.relay().unwrap();
+            let guest = Guest::open(&guest).await.unwrap();
+            let key = host.key();
+            let (h, g) = tokio::join!(
+                host.accept(),
+                guest.connect(&key, Some(&relay), b"hello", Duration::from_secs(20))
+            );
+            let (mut h, mut g) = (h.unwrap(), g.unwrap());
+            assert_eq!(h.recv().await.unwrap(), b"hello");
+            let mut trips = Vec::new();
+            // Long enough for iroh to look for a direct path, were there one.
+            for _ in 0..40 {
+                let at = std::time::Instant::now();
+                g.send(b"ping").await.unwrap();
+                h.recv().await.unwrap();
+                h.send(b"pong").await.unwrap();
+                g.recv().await.unwrap();
+                trips.push(at.elapsed());
+                for conn in [&h.conn, &g.conn] {
+                    let seen = addresses(conn);
+                    assert!(seen.iter().all(|a| matches!(a, TransportAddr::Relay(_))), "{seen:?}");
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            trips.sort();
+            println!("round trip: median {:?}, worst {:?}", trips[20], trips[39]);
+            guest.close().await;
+            host.close().await;
+        }
+    }
+
     async fn pair() -> (Host, Guest, EndpointAddr) {
         let host = Host::open(&local()).await.unwrap();
         let guest = Guest::open(&local()).await.unwrap();
