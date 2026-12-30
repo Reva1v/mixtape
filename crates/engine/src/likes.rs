@@ -42,7 +42,12 @@ pub fn spawn(core: Weak<Core>, session: Arc<Session>) {
             };
             let online = session.online.load(Ordering::SeqCst);
             let syncing = session.syncing.load(Ordering::SeqCst);
-            if due(owner, mixtape_session::account::usable(&session), online, syncing) {
+            if due(
+                owner,
+                mixtape_session::account::usable(&session),
+                online,
+                syncing,
+            ) {
                 check(&core, &session, &state).await;
             }
             let seen = core.upgrade().is_some_and(|c| c.seen());
@@ -75,7 +80,10 @@ async fn check(core: &Weak<Core>, s: &Arc<Session>, state: &mixtape_sync::likes:
     let found = mixtape_sync::likes::check(&*s.yt, s.yt.http(), &s.db, &s.covers, state).await;
     match found {
         Ok(changes) if !changes.is_empty() => {
-            tracing::info!(changed = changes.len(), "engine: likes followed YouTube Music");
+            tracing::info!(
+                changed = changes.len(),
+                "engine: likes followed YouTube Music"
+            );
             let kinds = [ViewKind::Liked, ViewKind::Tracks, ViewKind::Albums];
             mixtape_session::commands::library::emit_changed(&s.app, &kinds);
             // The like in the island's status reads the database.

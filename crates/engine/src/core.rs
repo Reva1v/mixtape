@@ -6,8 +6,9 @@ use crate::calls::json;
 use crate::host::Shared;
 use crate::link::{self, Channel, Handler, Probe};
 use crate::owner::{Action, Event, Owner};
-use crate::proto::{After, FromEngine, FromIsland, NoticeKind};
+use crate::proto::{After, BusyWhy, FromEngine, FromIsland, NoticeKind};
 use crate::serve::{Backend, Hello, Outbox};
+use crate::status::{self, Due, Gate, Key};
 use crate::types::{MusicStatus, MusicTrack};
 use base64::Engine as _;
 use mixtape_core::{Track, TrackId};
@@ -17,14 +18,17 @@ use mixtape_session::Session;
 use mixtape_session::handoff::{Handoff, Peer};
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, EventId, Listener, Manager};
 use tokio::sync::watch;
 
 /// Pause this long and the engine goes.
 pub const PARK_AFTER: Duration = Duration::from_secs(60);
+
+/// How often a download's start and end are looked for.
+const BUSY_EVERY: Duration = Duration::from_secs(1);
 
 /// The standalone app's executables: `mixtape.exe` in dev, `mixtape-player.exe` as installed.
 const MIXTAPE_EXES: [&str; 2] = ["mixtape.exe", "mixtape-player.exe"];
@@ -199,6 +203,8 @@ struct St {
     inbox_open: bool,
     /// `ready` went out: the island gets statuses.
     ready: bool,
+    /// The `busy` the island last heard.
+    busy: Option<BusyWhy>,
 }
 
 pub struct Core {
@@ -214,6 +220,12 @@ pub struct Core {
     /// The code of `failed`.
     failed: OnceLock<String>,
     listening: Mutex<HashMap<String, EventId>>,
+    /// What was sent last; held while a status is made, so they go out in order.
+    gate: Mutex<Gate>,
+    /// Mixtape's page or window is on screen (`ui.seen`): the likes are checked more often.
+    seen: AtomicBool,
+    /// Sign-ins waiting for the user.
+    signing_in: AtomicUsize,
 }
 
 /// The hand-off channel's callbacks.
@@ -288,6 +300,9 @@ impl Core {
             enabled: watch::channel(false).0,
             failed: OnceLock::new(),
             listening: Mutex::default(),
+            gate: Mutex::default(),
+            seen: AtomicBool::new(false),
+            signing_in: AtomicUsize::new(0),
         });
         let _ = core.shared.core.set(Arc::downgrade(&core));
         core.listen_session();
@@ -295,6 +310,39 @@ impl Core {
     }
 
     fn listen_session(self: &Arc<Self>) {
+        // A stream or network error of the session: the error notice.
+        let weak = Arc::downgrade(self);
+        self.app.listen_any("toast", move |ev| {
+            let Some(core) = weak.upgrade() else { return };
+            if core.owner().is_island()
+                && let Some(text) = error_toast(ev.payload())
+            {
+                core.notice(NoticeKind::Error, None, Some(text), None);
+            }
+        });
+        // The queue changed: the island's list follows while the engine owns it.
+        let weak = Arc::downgrade(self);
+        self.app.listen_any("queue:changed", move |_| {
+            let Some(core) = weak.upgrade() else { return };
+            // Not on the player's event thread.
+            tauri::async_runtime::spawn_blocking(move || {
+                if core.owner().is_island()
+                    && let Some(player) = core.session().and_then(|s| s.running_player())
+                {
+                    core.send(FromEngine::Queue {
+                        queue: json(&player.queue_view()),
+                    });
+                }
+            });
+        });
+        // A sign-in, its end, the network: `signedIn` and `canStartMix` follow.
+        for event in ["account:changed", "account:expired", "net:status"] {
+            let weak = Arc::downgrade(self);
+            self.app.listen_any(event, move |_| {
+                let Some(core) = weak.upgrade() else { return };
+                tauri::async_runtime::spawn_blocking(move || core.emit_status(false));
+            });
+        }
         // A like or any library change: the standalone app's views and the status.
         let weak = Arc::downgrade(self);
         self.app.listen_any("library:changed", move |ev| {
@@ -408,6 +456,7 @@ impl Core {
             Ok(()) => {
                 self.shared.send(FromEngine::Ready);
                 self.lock().ready = true;
+                self.update_busy();
                 self.emit_status(true);
             }
             Err(code) => {
@@ -443,6 +492,7 @@ impl Core {
                 first.get_or_insert(e);
             }
         }
+        self.update_busy();
         self.emit_status(true);
         first.map_or(Ok(()), Err)
     }
@@ -513,7 +563,7 @@ impl Core {
 
     /// Opens (once) and returns the session. A database newer than the engine is left
     /// alone (`music.error.update`).
-    fn open_session(&self) -> Result<Arc<Session>, String> {
+    fn open_session(self: &Arc<Self>) -> Result<Arc<Session>, String> {
         let _opening = self.opening.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(session) = self.session() {
             return Ok(session);
@@ -524,6 +574,7 @@ impl Core {
             failed_code(&text)
         })?;
         tauri::async_runtime::spawn(crate::sidecar::prefer_newer_ytdlp(session.clone()));
+        self.watch_busy();
         Ok(session)
     }
 
@@ -552,6 +603,7 @@ impl Core {
             mixtape_session::discord::install(&self.app, prefs.discord_presence);
             mixtape_session::lastfm::install(session);
             mixtape_session::net::spawn(session.clone());
+            crate::likes::spawn(Arc::downgrade(self), session.clone());
         } else {
             mixtape_session::discord::set_enabled(session, prefs.discord_presence);
         }
@@ -610,13 +662,68 @@ impl Core {
         out
     }
 
-    /// Sends the status, once the island has `ready`.
-    pub fn emit_status(self: &Arc<Self>, _force: bool) {
+    /// Sends the status, once the island has `ready`: at once when something but the
+    /// position changed (or after an action, `force`), the position once a second, never
+    /// faster than 10 a second.
+    pub fn emit_status(self: &Arc<Self>, force: bool) {
         if !self.lock().ready {
             return;
         }
-        let status = json(&self.status());
-        self.shared.send(FromEngine::Status { status });
+        let mut gate = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+        let status = self.status();
+        match gate.offer(Key::of(&status), force, Instant::now()) {
+            Due::Send => self.shared.send(FromEngine::Status {
+                status: json(&status),
+            }),
+            Due::Later(wait) => {
+                let core = self.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(wait).await;
+                    let _ = tauri::async_runtime::spawn_blocking(move || {
+                        core.gate.lock().unwrap_or_else(|e| e.into_inner()).retry();
+                        core.emit_status(force);
+                    })
+                    .await;
+                });
+            }
+            Due::Skip => {}
+        }
+    }
+
+    /// Mixtape's page or window is on screen.
+    pub fn seen(&self) -> bool {
+        self.seen.load(Ordering::SeqCst)
+    }
+
+    /// Tells the island when `busy` changes.
+    pub fn update_busy(&self) {
+        let downloading = self.session().is_some_and(|s| {
+            let progress = s.downloads.snapshot();
+            progress.running && !progress.paused
+        });
+        let signing_in = self.signing_in.load(Ordering::SeqCst) > 0;
+        let why = status::busy(self.owner(), downloading, signing_in);
+        // Sent under the lock, so two changes cannot overtake each other.
+        let mut st = self.lock();
+        if st.ready && st.busy != why {
+            st.busy = why;
+            self.shared.send(FromEngine::Busy {
+                busy: why.is_some(),
+                why,
+            });
+        }
+    }
+
+    /// Downloads say nothing when they start or end: they are looked at.
+    fn watch_busy(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        tauri::async_runtime::spawn(async move {
+            loop {
+                tokio::time::sleep(BUSY_EVERY).await;
+                let Some(core) = weak.upgrade() else { return };
+                core.update_busy();
+            }
+        });
     }
 
     pub fn send(&self, msg: FromEngine) {
@@ -781,7 +888,17 @@ impl Core {
                     .map_err(|e| err(&e.to_string()))??;
             }
         }
-        crate::table::call(&self.app, &cmd, args, &sink).await
+        let sign_in = cmd == "account_connect_webview";
+        if sign_in {
+            self.signing_in.fetch_add(1, Ordering::SeqCst);
+            self.update_busy();
+        }
+        let out = crate::table::call(&self.app, &cmd, args, &sink).await;
+        if sign_in {
+            self.signing_in.fetch_sub(1, Ordering::SeqCst);
+            self.update_busy();
+        }
+        out
     }
 
     /// Repeats are harmless.
@@ -870,7 +987,9 @@ impl Backend for Core {
             FromIsland::Cover { id, path } => self.cover(id, path),
             FromIsland::Settings { after } => self.lock().after = after,
             FromIsland::Peers { smtc } => self.peers(smtc),
-            _ => {}
+            FromIsland::Ui { seen } => self.seen.store(seen, Ordering::SeqCst),
+            // `hello`, `ping` and `quit` are the server's.
+            FromIsland::Hello { .. } | FromIsland::Ping { .. } | FromIsland::Quit => {}
         }
     }
 
@@ -887,6 +1006,17 @@ fn is_playing(status: Status) -> bool {
         status,
         Status::Playing | Status::Buffering | Status::Loading
     )
+}
+
+/// The text of a `toast` that is an error.
+fn error_toast(payload: &str) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Toast {
+        level: String,
+        text: String,
+    }
+    let toast: Toast = serde_json::from_str(payload).ok()?;
+    (toast.level == "error").then_some(toast.text)
 }
 
 fn services_off(session: &Session) {

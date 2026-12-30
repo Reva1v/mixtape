@@ -5,6 +5,7 @@ pub mod api;
 pub mod calls;
 pub mod core;
 pub mod host;
+pub mod likes;
 pub mod link;
 pub mod link_in;
 pub mod owner;
@@ -12,6 +13,7 @@ pub mod phone;
 pub mod proto;
 pub mod serve;
 pub mod sidecar;
+pub mod status;
 #[rustfmt::skip]
 pub mod table;
 pub mod types;

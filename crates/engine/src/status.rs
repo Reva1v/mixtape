@@ -121,7 +121,11 @@ mod tests {
         assert_eq!(gate.offer(key(true), false, at(500)), Due::Skip);
         assert_eq!(gate.offer(key(true), false, at(999)), Due::Skip);
         assert_eq!(gate.offer(key(true), false, at(1000)), Due::Send);
-        assert_eq!(gate.offer(key(false), false, at(1100)), Due::Send, "a pause");
+        assert_eq!(
+            gate.offer(key(false), false, at(1100)),
+            Due::Send,
+            "a pause"
+        );
         assert_eq!(gate.offer(key(false), true, at(1250)), Due::Send, "a seek");
     }
 
@@ -165,9 +169,19 @@ mod tests {
     fn busy_while_playing_downloading_or_signing_in() {
         assert_eq!(busy(Owner::Playing, false, false), Some(BusyWhy::Playing));
         assert_eq!(busy(Owner::Playing, true, true), Some(BusyWhy::Playing));
-        for owner in [Owner::Off, Owner::Idle, Owner::Parked, Owner::Standalone, Owner::Legacy] {
+        for owner in [
+            Owner::Off,
+            Owner::Idle,
+            Owner::Parked,
+            Owner::Standalone,
+            Owner::Legacy,
+        ] {
             assert_eq!(busy(owner, false, false), None, "{owner:?}");
-            assert_eq!(busy(owner, true, true), Some(BusyWhy::Downloads), "{owner:?}");
+            assert_eq!(
+                busy(owner, true, true),
+                Some(BusyWhy::Downloads),
+                "{owner:?}"
+            );
             assert_eq!(busy(owner, false, true), Some(BusyWhy::SignIn), "{owner:?}");
         }
     }
