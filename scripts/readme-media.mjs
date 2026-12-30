@@ -84,7 +84,7 @@ async function stage(b, base, { w, h, dpr = 1, apps, background = GRADIENT, touc
   const frames = apps
     .map(
       (a, i) =>
-        `<div style="position:absolute;left:${a.x}px;top:${a.y}px;width:${a.w * a.scale}px;height:${a.h * a.scale}px;border-radius:${a.radius ?? 12}px;overflow:hidden;background:#000;box-shadow:0 18px 50px rgb(0 0 0/.45);transition:opacity .45s;opacity:${a.hidden ? 0 : 1}" id="box${i}"><iframe id="app${i}" style="border:0;width:${a.w}px;height:${a.h}px;transform:scale(${a.scale});transform-origin:0 0"></iframe></div>`,
+        `<div style="position:absolute;left:${a.x}px;top:${a.y}px;width:${a.w * a.scale}px;height:${a.h * a.scale}px;border-radius:${a.radius ?? 12}px;overflow:hidden;background:#000;box-shadow:0 18px 50px rgb(0 0 0/.45);transition:opacity .45s;opacity:${a.hidden ? "0;pointer-events:none" : 1}" id="box${i}"><iframe id="app${i}" style="border:0;width:${a.w}px;height:${a.h}px;transform:scale(${a.scale});transform-origin:0 0"></iframe></div>`,
     )
     .join("");
   await b.run(`(() => {
@@ -130,6 +130,8 @@ async function gif(b, file, { width, fps }, play) {
   };
   await b.call("Page.startScreencast", { format: "jpeg", quality: 95, everyNthFrame: 1 });
   await play();
+  // A still ending sends no frames: the last one is held until here.
+  shots.push({ name: shots.at(-1).name, at: Math.max(Date.now() / 1000, shots.at(-1).at) });
   await b.call("Page.stopScreencast");
   b.frame = null;
   const list = shots.map((s, i) => `file '${s.name.replaceAll("\\", "/")}'\nduration ${Math.max(0.001, (shots[i + 1]?.at ?? s.at + 0.1) - s.at).toFixed(4)}`).join("\n");

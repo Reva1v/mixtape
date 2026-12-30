@@ -20,11 +20,9 @@
 ---
 
 <p align="center">
-  <a href="https://github.com/Reva1v/mixtape/releases/download/v0.1.0/mixtape-promo.mp4">
-    <img src="docs/media/mixtape-promo.gif" width="860" alt="Mixtape в движении: главная, альбом, поиск, очередь, полноэкранный плеер с текстом">
-  </a>
+  <img src="docs/media/mixtape-promo.gif" width="860" alt="Mixtape в движении: главная, перестановка кнопок панели мышкой, полноэкранный плеер с текстом, комната «Слушать вместе»">
   <br>
-  <a href="https://github.com/Reva1v/mixtape/releases/download/v0.1.0/mixtape-promo.mp4"><b>▶ Смотреть 70-секундный обзор со звуком</b></a>
+  <a href="https://github.com/Reva1v/mixtape/releases/download/v0.1.0/mixtape-promo.mp4"><b>▶ Смотреть 70-секундный обзор со звуком</b></a> (версия 0.1, первый вид)
   <br>
   <sub>Музыка в видео: «3am» — Tokyo Music Walker, CC BY 3.0.</sub>
 </p>
