@@ -160,6 +160,8 @@ fn a_pause_while_a_guided_player_opens_a_track_keeps_it_silent() {
 #[test]
 fn a_track_is_opening_until_its_stream_answers_or_it_is_given_up() {
     let (_dir, player, _events, streams) = muting_player();
+    // The helper only says that the engine plays it: its stream is answered here.
+    answer(&streams, "t0", fixture_file("t0"));
     assert!(!player.is_opening());
     player.next();
     assert!(player.is_opening());
