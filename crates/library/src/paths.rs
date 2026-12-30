@@ -30,15 +30,20 @@ impl DataPaths {
         Ok(paths)
     }
 
-    /// `%LOCALAPPDATA%\Mixtape`, or `MIXTAPE_DATA_DIR` when set (budget runs on a
-    /// synthetic library, never touching the real one).
+    /// The data folder at [`DataPaths::default_root`], made with its subfolders.
     pub fn default_location() -> std::io::Result<Self> {
+        Self::at(Self::default_root()?)
+    }
+
+    /// `%LOCALAPPDATA%\Mixtape`, or `MIXTAPE_DATA_DIR` when set (budget runs on a
+    /// synthetic library, never touching the real one). Creates nothing.
+    pub fn default_root() -> std::io::Result<PathBuf> {
         if let Some(dir) = std::env::var_os("MIXTAPE_DATA_DIR") {
-            return Self::at(PathBuf::from(dir));
+            return Ok(PathBuf::from(dir));
         }
         let base = dirs::data_local_dir().ok_or_else(|| {
             std::io::Error::new(std::io::ErrorKind::NotFound, "LOCALAPPDATA is not set")
         })?;
-        Self::at(base.join("Mixtape"))
+        Ok(base.join("Mixtape"))
     }
 }

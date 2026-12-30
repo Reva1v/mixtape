@@ -119,6 +119,14 @@ Describe 'ext-package' {
         { Invoke-Package $root $dest (New-Seams) } | Should -Throw '*fetch-sidecars.ps1 failed*'
     }
 
+    It 'keeps the folders of this machine out of the engine' {
+        $flags = (Get-RemapFlags 'D:\with space\mixtape\' 'C:\Users\me\.cargo' 'C:\Users\me\.rustup') -split [char]0x1f
+        $flags | Should -Be @(
+            '--remap-path-prefix=C:\Users\me\.cargo=cargo',
+            '--remap-path-prefix=C:\Users\me\.rustup=rustup',
+            '--remap-path-prefix=D:\with space\mixtape=mixtape')
+    }
+
     It 'reads this repository''s own version, notes and notices' {
         $here = Join-Path $PSScriptRoot '../..'
         $version = Get-WorkspaceVersion $here

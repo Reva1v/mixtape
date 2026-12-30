@@ -47,17 +47,13 @@ pub fn err(message: &str) -> Value {
     json!({ "kind": "module", "message": message })
 }
 
-/// The code of `failed` for a session that did not open: a database newer than the engine
-/// gets the code the island knows, anything else its own text.
-pub fn failed_code(error: &str) -> String {
-    let lower = error.to_lowercase();
-    if ["version", "migration", "newer"]
-        .iter()
-        .any(|w| lower.contains(w))
-    {
-        ERR_UPDATE.to_owned()
-    } else {
-        error.to_owned()
+/// The code of `failed` for a session that did not open. Only a library made by a newer Mixtape
+/// gets the code the island knows: it asks for an update then and rolls nothing back, which is
+/// wrong for a migration that failed in this very version.
+pub fn failed_code(error: &(dyn std::error::Error + 'static)) -> String {
+    match error.downcast_ref::<mixtape_library::Error>() {
+        Some(mixtape_library::Error::TooNew { .. }) => ERR_UPDATE.to_owned(),
+        _ => error.to_string(),
     }
 }
 
@@ -574,9 +570,8 @@ impl Core {
             return Ok(session);
         }
         let session = mixtape_session::open(&self.app).map_err(|e| {
-            let text = e.to_string();
-            tracing::error!(error = %text, "engine: the session did not open");
-            failed_code(&text)
+            tracing::error!(error = %e, "engine: the session did not open");
+            failed_code(e.as_ref())
         })?;
         tauri::async_runtime::spawn(crate::sidecar::prefer_newer_ytdlp(session.clone()));
         self.watch_busy();
@@ -1083,14 +1078,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_newer_database_is_told_as_update() {
-        for e in [
-            "rusqlite_migration error: MigrationDefinition(DatabaseTooFarAhead)",
-            "the library was made by a newer Mixtape (schema 99, this version knows 12)",
-        ] {
-            assert_eq!(failed_code(e), ERR_UPDATE, "{e}");
-        }
-        assert_eq!(failed_code("access is denied"), "access is denied");
+    fn only_a_newer_library_is_told_as_update() {
+        use mixtape_library::Error;
+        assert_eq!(failed_code(&Error::TooNew { found: 99, known: 12 }), ERR_UPDATE);
+        // Both speak of a version or a migration; the previous engine may still open the library.
+        let failed = Error::Other("migration: a newer version of the table".into());
+        assert_eq!(failed_code(&failed), failed.to_string());
+        let io = std::io::Error::other("access is denied");
+        assert_eq!(failed_code(&io), "access is denied");
     }
 
     #[test]

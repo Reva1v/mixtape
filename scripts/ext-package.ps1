@@ -101,6 +101,13 @@ function Get-CleanCommit([string]$Root) {
     "$(git -C $Root rev-parse HEAD)".Trim()
 }
 
+# The package is public: the folders of the machine that builds it (the user's name is in them) stay
+# out of the engine's panic texts. In the form of CARGO_ENCODED_RUSTFLAGS.
+function Get-RemapFlags([string]$Root, [string]$CargoHome, [string]$RustupHome) {
+    $names = [ordered]@{ $CargoHome = 'cargo'; $RustupHome = 'rustup'; $Root = 'mixtape' }
+    @($names.Keys | ForEach-Object { "--remap-path-prefix=$([IO.Path]::GetFullPath($_).TrimEnd('\'))=$($names[$_])" }) -join [char]0x1f
+}
+
 # The interface and the engine; returns @{ engine; ui }.
 function Invoke-Build([string]$Root) {
     pnpm -C (Join-Path $Root 'ui') install --frozen-lockfile | Out-Host
@@ -108,6 +115,9 @@ function Invoke-Build([string]$Root) {
     pnpm -C (Join-Path $Root 'ui') build | Out-Host
     if ($LASTEXITCODE) { throw 'the interface (pnpm -C ui build) did not build' }
     $target = Join-Path $Root 'target/ext'
+    $cargoHome = $env:CARGO_HOME ?? (Join-Path $env:USERPROFILE '.cargo')
+    $rustupHome = $env:RUSTUP_HOME ?? (Join-Path $env:USERPROFILE '.rustup')
+    $env:CARGO_ENCODED_RUSTFLAGS = Get-RemapFlags $Root $cargoHome $rustupHome
     cargo build --release --locked --manifest-path (Join-Path $Root 'Cargo.toml') -p mixtape-engine --features tauri/custom-protocol --target-dir $target | Out-Host
     if ($LASTEXITCODE) { throw 'mixtape-engine did not build' }
     @{ engine = Join-Path $target "release/$($script:Entry)"; ui = Join-Path $Root 'ui/dist' }

@@ -6,6 +6,7 @@ pub mod calls;
 pub mod core;
 pub mod host;
 pub mod likes;
+mod log;
 pub mod link;
 pub mod link_in;
 pub mod owner;
@@ -76,6 +77,7 @@ pub fn run(context: tauri::Context, args: Args) {
             std::process::exit(serve::EXIT_PIPE);
         }
     };
+    log::start();
     if let Err(e) = window::identify() {
         tracing::warn!(error = %e, "engine: no application id");
     }

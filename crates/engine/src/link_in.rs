@@ -7,9 +7,6 @@ use mixtape_sync::url_import::{self, Link};
 use serde_json::Value;
 use std::sync::Arc;
 
-/// A link in a log line is cut at this many characters.
-const LOG_CHARS: usize = 200;
-
 /// A track goes at once, anything else waits for the page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -41,16 +38,11 @@ pub fn kind_of(url: &str) -> Kind {
     }
 }
 
-/// A link for a log: at most [`LOG_CHARS`] characters.
-fn short(url: &str) -> String {
-    url.chars().take(LOG_CHARS).collect()
-}
-
 /// Plays or opens `url`. A track is the user's action: the engine starts, SMTC and the
 /// services follow. An `Err` sends the island to the standalone Mixtape. Blocks.
 pub fn open(core: &Arc<Core>, url: String) -> Result<(), Value> {
     let kind = kind_of(&url);
-    tracing::info!(?kind, link = %short(&url), "mixtape link received");
+    tracing::info!(?kind, "mixtape link received");
     if !core.owner().is_island() {
         return Err(core.refusal());
     }
@@ -119,12 +111,5 @@ mod tests {
         for url in pages.iter().map(String::as_str).chain(garbage) {
             assert_eq!(kind_of(url), Kind::Page, "{url}");
         }
-    }
-
-    #[test]
-    fn a_logged_link_is_at_most_200_characters() {
-        let long = format!("mixtape://{}", "ж".repeat(500));
-        assert_eq!(short(&long).chars().count(), 200);
-        assert_eq!(short("mixtape://a"), "mixtape://a");
     }
 }
