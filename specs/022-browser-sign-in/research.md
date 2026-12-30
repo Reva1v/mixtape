@@ -32,3 +32,5 @@ client only: `TVHTML5` on `www.youtube.com` with `Authorization: Bearer`. `WEB_R
 - `https://www.google.com/device?user_code=…` opens with the code filled in (2026-12-31); Google's answer has no such link.
 - Mixes made for the account (`RDTMAK…`) are empty for a guest `next`; the TV's page of the list has the songs. A saved
   endless mix (`RDRE…`) is 400 on the TV: told as missing.
+- Loudness of a track: the web client tells it to a signed-in person only, `TVHTML5` not at all; `ANDROID_VR` tells it to
+  a guest (4 of 4 tracks), as `trackAbsoluteLoudnessLkfs` or, for some, only `perceptualLoudnessDb`, equal where both came.

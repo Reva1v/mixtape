@@ -103,6 +103,24 @@ pub enum Credentials {
     Google(Arc<GoogleSession>),
 }
 
+/// The YouTube app of a VR headset: its `player` answer carries the loudness without an account.
+pub const ANDROID_VR: ClientInfo = ClientInfo {
+    name: "ANDROID_VR",
+    version: "1.61.48",
+    id: "28",
+    user_agent: Some(
+        "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12; en_US; Quest 3; Build/SQ3A.220605.009.A1)",
+    ),
+    signed_in: false,
+    extra: &[
+        ("androidSdkVersion", ClientParam::Int(32)),
+        ("osName", ClientParam::Str("Android")),
+        ("osVersion", ClientParam::Str("12")),
+        ("deviceMake", ClientParam::Str("Oculus")),
+        ("deviceModel", ClientParam::Str("Quest 3")),
+    ],
+};
+
 /// The `context` object of a request body for `client`, answered in `hl`/`gl`.
 pub fn client_context(client: &ClientInfo, hl: &str, gl: &str) -> Value {
     let mut info = json!({

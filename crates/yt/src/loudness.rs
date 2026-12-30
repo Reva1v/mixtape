@@ -9,7 +9,7 @@
 //! UNPLAYABLE and no config, hence `None`).
 
 use crate::Result;
-use crate::innertube::InnerTube;
+use crate::innertube::{ANDROID_VR, InnerTube};
 use mixtape_core::TrackId;
 use serde_json::{Value, json};
 
@@ -23,6 +23,10 @@ pub fn parse_loudness(player: &Value) -> Option<f64> {
     let plausible = |lufs: f64| PLAUSIBLE_LUFS.contains(&lufs).then_some(lufs);
     let config = player.pointer("/playerConfig/audioConfig");
     if let Some(lufs) = num(config.and_then(|c| c.get("trackAbsoluteLoudnessLkfs"))) {
+        return plausible(lufs);
+    }
+    // The same number under another name: all that `ANDROID_VR` sends for some tracks.
+    if let Some(lufs) = num(config.and_then(|c| c.get("perceptualLoudnessDb"))) {
         return plausible(lufs);
     }
     let target = num(config.and_then(|c| c.get("loudnessTargetLkfs")))?;
@@ -45,7 +49,13 @@ impl InnerTube {
     /// YouTube's integrated loudness of `id` (LUFS), or `None` when the answer has none (a
     /// guest session, an unavailable video).
     pub async fn loudness(&self, id: &TrackId) -> Result<Option<f64>> {
-        Ok(parse_loudness(&self.player_meta(id).await?))
+        // The web client tells it to a signed-in person only, and a Google session is none there.
+        let player = if self.cookies().is_some() {
+            self.player_meta(id).await?
+        } else {
+            self.call_as(&ANDROID_VR, "player", json!({ "videoId": id.as_str() })).await?
+        };
+        Ok(parse_loudness(&player))
     }
 
     /// The raw `player` answer for `id`; no stream is requested or used.
@@ -57,6 +67,28 @@ impl InnerTube {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn without_cookies_the_loudness_comes_from_the_client_that_tells_it_to_guests() {
+        let server = crate::test_server::serve(|_| (200, PLAYER.into())).await;
+        let mut yt = InnerTube::new("en", "US").unwrap();
+        yt.set_hosts(&server.base);
+        yt.set_google(Some(crate::google::GoogleSession {
+            refresh: "r".into(),
+            access: "a".into(),
+            expires_at: u64::MAX,
+        }));
+        assert_eq!(yt.loudness(&TrackId::new("vid00000001")).await.unwrap(), Some(-8.86));
+        yt.set_cookies(Some(crate::auth::Cookies::parse(".youtube.com\tTRUE\t/\tTRUE\t0\tSAPISID\tx").unwrap()));
+        yt.loudness(&TrackId::new("vid00000001")).await.unwrap();
+        let clients: Vec<String> = server
+            .seen()
+            .iter()
+            .map(|r| r.json()["context"]["client"]["clientName"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(clients, ["ANDROID_VR", "WEB_REMIX"]);
+        assert_eq!(server.seen()[0].header("authorization"), None);
+    }
 
     /// A signed-in `WEB_REMIX` answer, trimmed to the fields read here.
     const PLAYER: &str = include_str!("../tests/fixtures/player_loudness.json");
@@ -71,6 +103,8 @@ mod tests {
     fn falls_back_to_relative_plus_target() {
         let v = json!({ "playerConfig": { "audioConfig": { "loudnessDb": -1.86, "loudnessTargetLkfs": -7 } } });
         assert!((parse_loudness(&v).unwrap() - -8.86).abs() < 1e-9);
+        let v = json!({ "playerConfig": { "audioConfig": { "loudnessDb": 0.99, "perceptualLoudnessDb": -13.01 } } });
+        assert_eq!(parse_loudness(&v), Some(-13.01));
         let v = json!({
             "playerConfig": { "audioConfig": { "loudnessTargetLkfs": -14 } },
             "streamingData": { "adaptiveFormats": [
