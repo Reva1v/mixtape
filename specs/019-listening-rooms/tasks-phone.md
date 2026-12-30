@@ -58,7 +58,7 @@ through the watchdog. Who must change a contract of the plan stops and reports.
 - [X] M01 (2026-12-30: gates green; mutations skipped, the owner agreed to cut the list) Review C and Q, merge into `019-phone-core`, all gates once (workspace tests, clippy, `svelte-check`, vitest); mutations on C04–C07 and C09 only
 - [X] M02 (2026-12-30: the phone and `room_guest` met through n0 on the emulator, both ways; memory and start time not measured) `a_room_through_the_public_service` (ignored by default) by hand; memory and start time without a room as before
 - [X] M03 (2026-12-30: `mixtape-session` without `rooms` has no iroh; the QR is decoded by the core's test, not by the emulator's scanner) Droplet Island builds against the branch without iroh; the same QR shown in light and dark surroundings is read by the emulator's scanner code (T025)
-- [ ] M04 Merge to main; PC release 0.16.0 with the QR code; tag `v0.16.0-android.1` on the same commit. Pushing is the orchestrator's step
-- [ ] M05 `clean-cache` in both repositories; tick T12 in [tasks.md](tasks.md)
+- [X] M04 Merge to main; PC release 0.16.0 with the QR code; tag `v0.16.0-android.1` on the same commit. Pushing is the orchestrator's step
+- [X] M05 `clean-cache` in both repositories; tick T12 in [tasks.md](tasks.md)
 
 Order: K01 with T001–T003 → C and Q at once; the phone's F, N, U meanwhile (their table) → M01–M03 → M04 → the phone's release.
