@@ -119,6 +119,25 @@ Describe 'ext-package' {
         { Invoke-Package $root $dest (New-Seams) } | Should -Throw '*fetch-sidecars.ps1 failed*'
     }
 
+    It 'gives a build worktree the keys of the main checkout, and only those' {
+        New-Repo $root
+        Write-File $root '.git/info/exclude' ".secrets/`n"
+        foreach ($name in 'lastfm.json', 'discord.json', 'tauri-updater.key', 'cookies.txt') { Write-File $root ".secrets/$name" $name }
+        $tree = "$root-tree"
+        Invoke-TestGit $root worktree add -q --detach $tree
+        Copy-BuildKeys $tree
+        (Get-ChildItem (Join-Path $tree '.secrets')).Name | Sort-Object | Should -Be @('discord.json', 'lastfm.json')
+        Get-CleanCommit $tree | Should -Match '^[0-9a-f]{40}$'
+        { Copy-BuildKeys $root } | Should -Not -Throw
+    }
+
+    It 'refuses to build without a key' {
+        New-Repo $root
+        Write-File $root '.git/info/exclude' ".secrets/`n"
+        Write-File $root '.secrets/lastfm.json' 'x'
+        { Copy-BuildKeys $root } | Should -Throw '*discord.json is missing*'
+    }
+
     It 'keeps the folders of this machine out of the engine' {
         $flags = (Get-RemapFlags 'D:\with space\mixtape\' 'C:\Users\me\.cargo' 'C:\Users\me\.rustup') -split [char]0x1f
         $flags | Should -Be @(

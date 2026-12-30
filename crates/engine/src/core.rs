@@ -66,6 +66,9 @@ pub struct Env {
     pub exes: Vec<String>,
     /// Discord, Last.fm, the network probe, the likes check and the phone server.
     pub services: bool,
+    /// A trial on a copy of the owner's library (`MIXTAPE_TRIAL`, set by the island's
+    /// `tools/mixtape-try`): nothing of it may reach their accounts, their phone or Discord.
+    pub trial: bool,
     /// The system's media session.
     pub smtc: bool,
 }
@@ -89,6 +92,7 @@ impl Env {
                 link,
                 exes,
                 services: false,
+                trial: false,
                 smtc: false,
             };
         }
@@ -98,6 +102,7 @@ impl Env {
                 .ok(),
             exes: MIXTAPE_EXES.map(str::to_owned).to_vec(),
             services: true,
+            trial: std::env::var_os("MIXTAPE_TRIAL").is_some(),
             smtc: true,
         }
     }
@@ -599,6 +604,11 @@ impl Core {
         let first = !std::mem::replace(&mut self.lock().services_installed, true);
         if first {
             prefs.apply_language(session);
+        }
+        if self.env.trial {
+            return;
+        }
+        if first {
             mixtape_session::account::restore(session);
             mixtape_session::discord::install(&self.app, prefs.discord_presence);
             mixtape_session::lastfm::install(session);
@@ -1080,7 +1090,13 @@ mod tests {
     #[test]
     fn only_a_newer_library_is_told_as_update() {
         use mixtape_library::Error;
-        assert_eq!(failed_code(&Error::TooNew { found: 99, known: 12 }), ERR_UPDATE);
+        assert_eq!(
+            failed_code(&Error::TooNew {
+                found: 99,
+                known: 12
+            }),
+            ERR_UPDATE
+        );
         // Both speak of a version or a migration; the previous engine may still open the library.
         let failed = Error::Other("migration: a newer version of the table".into());
         assert_eq!(failed_code(&failed), failed.to_string());

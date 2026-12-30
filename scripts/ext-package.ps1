@@ -108,8 +108,29 @@ function Get-RemapFlags([string]$Root, [string]$CargoHome, [string]$RustupHome) 
     @($names.Keys | ForEach-Object { "--remap-path-prefix=$([IO.Path]::GetFullPath($_).TrimEnd('\'))=$($names[$_])" }) -join [char]0x1f
 }
 
+# The keys crates/session/build.rs compiles in (Last.fm, Discord) lie in the gitignored .secrets of the main checkout only.
+# A build worktree gets them from there; without them the package would silently hide those features (0.17.2 did).
+function Copy-BuildKeys([string]$Root) {
+    $common = "$(git -C $Root rev-parse --path-format=absolute --git-common-dir)".Trim()
+    if ($LASTEXITCODE -or -not $common) { throw "no git repository in $Root" }
+    $from = Join-Path (Split-Path $common) '.secrets'
+    $to = Join-Path $Root '.secrets'
+    foreach ($key in @{ name = 'lastfm.json'; must = $true }, @{ name = 'discord.json'; must = $true }, @{ name = 'google-oauth.json'; must = $false }) {
+        $source = Join-Path $from $key.name
+        $dest = Join-Path $to $key.name
+        if (-not (Test-Path -LiteralPath $source)) {
+            if ($key.must) { throw "$source is missing: the package would come without that feature" }
+            continue
+        }
+        if ([IO.Path]::GetFullPath($source) -eq [IO.Path]::GetFullPath($dest)) { continue }
+        New-Item -ItemType Directory -Force $to | Out-Null
+        Copy-Item -LiteralPath $source -Destination $dest -Force
+    }
+}
+
 # The interface and the engine; returns @{ engine; ui }.
 function Invoke-Build([string]$Root) {
+    Copy-BuildKeys $Root
     pnpm -C (Join-Path $Root 'ui') install --frozen-lockfile | Out-Host
     if ($LASTEXITCODE) { throw 'pnpm install failed' }
     pnpm -C (Join-Path $Root 'ui') build | Out-Host
