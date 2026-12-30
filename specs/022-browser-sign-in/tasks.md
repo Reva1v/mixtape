@@ -35,5 +35,5 @@ included; headless only; fixtures are made up.
 
 - [ ] T017 `google_probe` on the owner's account against SC-002; playlist changes tried after the owner's yes
 - [ ] T018 Workspace clippy and tests, UI tests, mutation check of the new code
-- [ ] T019 README in three languages
+- [X] T019 README in three languages
 - [ ] T020 Before the release: new client secret; the owner decides on publishing the Google app

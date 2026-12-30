@@ -45,7 +45,7 @@ Streams and downloads from your YouTube Music account, plays offline, and keeps 
 
 | | |
 |---|---|
-| 🎧 **Your YouTube Music** | Sign in with Google in an app window; likes, albums, artists and playlists come over to the library. |
+| 🎧 **Your YouTube Music** | Sign in through your browser: pick the Google account you already use there; likes, albums, artists and playlists come over to the library. |
 | 📻 **Mixes** | «Start mix» on any track builds an endless radio with the same filter chips as YouTube Music (Familiar, Discover…). |
 | ⚡ **Instant streaming** | Tracks play while they download and the next ones are prepared ahead, so skipping doesn't wait. |
 | 💾 **Offline library** | Download a track, album, playlist or a whole discography; tracks you play often are kept automatically. |
@@ -58,7 +58,7 @@ Streams and downloads from your YouTube Music account, plays offline, and keeps 
 
 ## Usage
 
-1. Open **Settings → YouTube Music account → Connect** and sign in with Google.
+1. Open **Settings → YouTube Music account → Connect** and press **Sign in through the browser**: choose your account there. The second way, a sign-in window of the app, also brings the full YouTube Music home.
 2. Pick what to bring over: liked songs, albums, artists, playlists. Progress shows on the **Downloads** screen.
 3. Play anything; right-click a track (or the player bar) for **Start mix**, **Play next**, **Download**, **Like**.
 4. On an artist page, **Load all songs** reads the whole discography into the library without downloading it.
@@ -93,14 +93,14 @@ Download `Mixtape_<version>_x64-setup.exe` from **[Releases](https://github.com/
 
 ## Privacy
 
-Mixtape has no server of its own and no telemetry. Your data stays in `%LOCALAPPDATA%\Mixtape`: the SQLite database, downloaded tracks, the streaming cache (5 GB by default, adjustable in **Settings → Storage**) and covers. YouTube cookies from the sign-in are encrypted with Windows DPAPI (`account.bin`) and are sent only to YouTube.
+Mixtape has no server of its own and no telemetry. Your data stays in `%LOCALAPPDATA%\Mixtape`: the SQLite database, downloaded tracks, the streaming cache (5 GB by default, adjustable in **Settings → Storage**) and covers. The sign-in is encrypted with Windows DPAPI (`account.bin`) and is sent only to Google and YouTube.
 
 The app talks to these services, and only for the feature named:
 
 | Service | When | What is sent |
 |---|---|---|
-| YouTube Music (`music.youtube.com`, `googlevideo.com`, Google image hosts) | browsing, playback, downloads, likes | your YouTube cookies, what you open, search and play |
-| Google sign-in (`accounts.google.com`) | **Connect** in Settings | your login, in a private window of the app |
+| YouTube Music (`music.youtube.com`, `googlevideo.com`, Google image hosts) | browsing, playback, downloads, likes | your YouTube sign-in, what you open, search and play |
+| Google sign-in (`accounts.google.com`) | **Connect** in Settings | your login: in your own browser, or in a private window of the app. With the browser Mixtape sees no password and gets access to YouTube only (`oauth2.googleapis.com` renews it) |
 | LRCLIB (`lrclib.net`) | opening lyrics | title, artist, album and duration of the track |
 | Last.fm (`ws.audioscrobbler.com`) | only once you connect Last.fm | the tracks you play (scrobbles, «now playing») |
 | Discord (local Rich Presence, no network from the app) | only with the Discord status turned on and Discord running | title, artist, cover link and time, to your Discord client |
@@ -140,12 +140,13 @@ pnpm tauri build                   # installer in target/release/bundle/nsis
 
 A plain `pnpm tauri build` needs no signing key: the installer just isn't signed for the in-app updater. Release builds are made with `scripts/release.ps1`, which signs the installer afterwards with the maintainer's key.
 
-### Optional: Last.fm and Discord
+### Optional: Google, Last.fm and Discord
 
-Scrobbling and the Discord status need keys that are not in the repository; without them these features are hidden. They are read at compile time from environment variables or, when those are unset, from the gitignored `.secrets` folder:
+The sign-in through the browser, scrobbling and the Discord status need keys that are not in the repository; without them these features are hidden. They are read at compile time from environment variables or, when those are unset, from the gitignored `.secrets` folder:
 
 | Feature | Environment variables | Or file |
 |---|---|---|
+| Google | `MIXTAPE_GOOGLE_ID`, `MIXTAPE_GOOGLE_SECRET` (an OAuth client of the type «TVs and Limited Input devices» with the YouTube Data API on) | `.secrets/google-oauth.json`: the client file from Google Cloud |
 | Last.fm | `MIXTAPE_LASTFM_KEY`, `MIXTAPE_LASTFM_SECRET` ([create an API account](https://www.last.fm/api/account/create)) | `.secrets/lastfm.json`: `{"key": "…", "secret": "…"}` |
 | Discord | `MIXTAPE_DISCORD_APP_ID` | `.secrets/discord.json`: `{"appId": "…"}` |
 
