@@ -37,7 +37,8 @@
   import Slider from "$lib/ui/Slider.svelte";
   import IntegrationsSettings from "$lib/ui/IntegrationsSettings.svelte";
   import PhoneSettings from "$lib/ui/PhoneSettings.svelte";
-  import { coverUrl, invoke } from "$lib/ipc";
+  import { coverUrl, hostHas, invoke } from "$lib/ipc";
+  import { embedded } from "$lib/ipc/embed";
   import { prompt, toasts } from "$lib/stores/overlay.svelte";
   import { downloads } from "$lib/stores/downloads.svelte";
   import { router } from "$lib/stores/router.svelte";
@@ -113,7 +114,12 @@
 
   // Start with Windows lives in the registry, not in prefs: read it each time the page opens.
   let autostart = $state<Autostart>("off");
-  void invoke<Autostart>("autostart_get").then((v) => (autostart = v));
+  // The tray and the start with Windows are the Mixtape app's: the island has neither.
+  let ownWindow = $state(!embedded);
+  void hostHas("autostart_get").then(async (has) => {
+    ownWindow = has;
+    if (has) autostart = await invoke<Autostart>("autostart_get").catch(() => autostart);
+  });
   async function setAutostart(mode: Autostart) {
     try {
       autostart = await invoke<Autostart>("autostart_set", { mode });
@@ -434,7 +440,8 @@
     </div>
   </section>
 
-  <section class="mt-8">
+  {#if ownWindow}
+  <section class="mt-8" data-settings-window>
     <h2 class="mb-3 text-[13px] font-semibold tracking-wide text-ink-3 uppercase">{t.tray.section}</h2>
     <div class="divide-y divide-line overflow-hidden rounded-lg bg-white/[0.04]">
       {#snippet traySwitch()}
@@ -456,6 +463,7 @@
       {@render row(t.tray.autostart, t.tray.autostartHint, autostartSelect, IconAutostart)}
     </div>
   </section>
+  {/if}
 
   <section class="mt-8">
     <h2 class="mb-3 text-[13px] font-semibold tracking-wide text-ink-3 uppercase">{t.updates.title}</h2>
