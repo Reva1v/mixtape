@@ -11,20 +11,17 @@ describe("updateWords", () => {
     expect(w.install).toBe("Обновить");
   });
 
-  it("speaks of the island inside Droplet Island", () => {
+  it("speaks of Mixtape inside Droplet Island too, whose extension it is", () => {
     const w = updateWords(true, ru.updates);
-    expect(w.available("1.22.4")).toBe(
-      "Droplet Island 1.22.4 доступен — с ним придёт новый Mixtape",
-    );
-    expect(w.install).toBe("Обновить остров");
+    expect(w.available("0.17.2")).toBe("Доступна версия Mixtape 0.17.2");
+    expect(w.install).toBe("Обновить");
   });
 
-  it("has the island wording in every language", () => {
+  it("says in every language that the island keeps running", () => {
     for (const lang of [en, uk, ru]) {
       const own = updateWords(false, lang.updates);
       const island = updateWords(true, lang.updates);
-      expect(island.install).not.toBe(own.install);
-      expect(island.available("1.2.3")).toContain("Droplet Island 1.2.3");
+      expect(island.available("1.2.3")).toContain("Mixtape 1.2.3");
       expect(island.restartHint).not.toBe(own.restartHint);
     }
   });

@@ -6,12 +6,15 @@ import { invoke as tauriCoreInvoke, Channel as TauriChannel } from "@tauri-apps/
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { AppError } from "./bindings/AppError";
 import { APP_COMMANDS, route } from "./route";
-import { bridge, bridgeListen, type Bridge } from "./embed";
+import { bridge, bridgeListen, islandWindow, viaIslandWindow, type Bridge } from "./embed";
 import { coverReady } from "$lib/stores/coverReady.svelte";
 
-/** Tauri's invoke, or the island's bridge inside the island. */
+const inIslandWindow = typeof window !== "undefined" && islandWindow();
+
+/** Tauri's invoke; the island's bridge inside its frame; `mixtape_invoke` in its window. */
 function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
-  return bridge ? (bridge.invoke(cmd, args) as Promise<T>) : tauriCoreInvoke<T>(cmd, args);
+  if (bridge) return bridge.invoke(cmd, args) as Promise<T>;
+  return tauriCoreInvoke<T>(...(inIslandWindow ? viaIslandWindow(cmd, args) : ([cmd, args] as const)));
 }
 
 /** Tauri's `Channel` over the island's bridge: same wire form (`__CHANNEL__:<id>`), same
@@ -108,7 +111,18 @@ export async function invoke<T>(cmd: string, args?: Record<string, unknown>): Pr
 }
 
 export function on<T>(event: string, handler: (payload: T) => void): Promise<UnlistenFn> {
-  return bridge ? bridgeListen(bridge, event, handler) : listen<T>(event, (e) => handler(e.payload));
+  if (bridge) return bridgeListen(bridge, event, handler);
+  const listening = listen<T>(event, (e) => handler(e.payload));
+  if (!inIslandWindow) return listening;
+  // The engine sends an event only while a page listens to it, and only the page knows which.
+  const tell = (cmd: string) => void tauriCoreInvoke("mixtape_invoke", { cmd, args: { event } }).catch(() => {});
+  return listening.then((off) => {
+    tell("plugin:event|listen");
+    return () => {
+      off();
+      tell("plugin:event|unlisten");
+    };
+  });
 }
 
 

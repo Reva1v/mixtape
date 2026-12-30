@@ -11,6 +11,7 @@ $YtDlpVersion = '2026.12.12'
 $YtDlpSha256 = '4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6'  # yt-dlp.exe
 $DenoVersion = '2.9.7'
 $DenoZipSha256 = 'a0c3101b4158d1dfb7d6a78a7bf0f3de80c96bb423c152beec8beb22786f2238'  # deno-x86_64-pc-windows-msvc.zip
+$DenoExeSha256 = 'e020f3e232bd16e33768dee528e5983349c962952051ced0a5d58ad42f5d9b33'  # deno.exe inside that zip
 
 $triple = 'x86_64-pc-windows-msvc'
 $dir = Join-Path $PSScriptRoot '..\src-tauri\binaries'
@@ -38,6 +39,7 @@ try {
     Assert-Sha256 $zip $DenoZipSha256
     $unzipped = Join-Path $work 'deno'
     Expand-Archive $zip -DestinationPath $unzipped -Force
+    Assert-Sha256 (Join-Path $unzipped 'deno.exe') $DenoExeSha256
 
     $ytdlp = Join-Path $dir "yt-dlp-$triple.exe"
     $deno = Join-Path $dir "deno-$triple.exe"

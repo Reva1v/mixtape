@@ -19,7 +19,8 @@ pub fn handle<R: Runtime>(
     tauri::async_runtime::spawn_blocking(move || responder.respond(serve(&store, &path)));
 }
 
-fn serve(store: &CoverStore, path: &str) -> Response<Vec<u8>> {
+/// The answer for a `cover:` path (`<key>/<size>`).
+pub fn serve(store: &CoverStore, path: &str) -> Response<Vec<u8>> {
     let mut parts = path.trim_start_matches('/').split('/');
     let (Some(key), Some(size)) = (parts.next(), parts.next()) else {
         return status(StatusCode::BAD_REQUEST);

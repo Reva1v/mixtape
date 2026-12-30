@@ -12,9 +12,9 @@ export const updates = {
   installing: (pct: number | null) => (pct === null ? "Downloading the update…" : `Downloading the update… ${pct}%`),
   restartHint: "The app restarts after the update and continues where you left off.",
   island: {
-    available: (v: string) => `Droplet Island ${v} is available — it brings a new Mixtape`,
-    install: "Update the island",
-    restartHint: "Droplet Island restarts after the update.",
+    available: (v: string) => `Mixtape ${v} is available`,
+    install: "Update",
+    restartHint: "Mixtape restarts after the update; the island keeps running.",
   },
   ytdlp: {
     title: "yt-dlp",

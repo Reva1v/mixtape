@@ -6,6 +6,8 @@
 // main.ts, so it is in place before anything calls Tauri. Outside the island it does nothing:
 // the Mixtape app looks and works exactly as before.
 
+import { PLUGIN } from "./route";
+
 /** Every message either way carries `mt: 1`. */
 export type FromFrame =
   | { mt: 1; t: "invoke"; id: number; cmd: string; args: unknown }
@@ -25,6 +27,26 @@ export function islandFrame(w: Window = window): boolean {
   } catch {
     return false;
   }
+}
+
+/** The island's own large window shows this page (`?host=island-window`): a top page with
+ * Tauri's scripts, whose session is the island's engine, not a plugin of this process. The
+ * dev mock (`?mock`) brings its own IPC. */
+export function islandWindow(w: Window = window): boolean {
+  try {
+    const query = new URLSearchParams(w.location.search);
+    return w.parent === w && query.get("host") === "island-window" && !query.has("mock");
+  } catch {
+    return false;
+  }
+}
+
+/** A call of the session (`plugin:mixtape|X`) as the island's window makes it:
+ * `mixtape_invoke {cmd: "X", args}`. Everything else (events, the island's own commands) as
+ * it is. Channels in `args` stay where they are: Tauri writes them out as
+ * `__CHANNEL__:<id>` at any depth. */
+export function viaIslandWindow(cmd: string, args?: Record<string, unknown>): [string, Record<string, unknown> | undefined] {
+  return cmd.startsWith(PLUGIN) ? ["mixtape_invoke", { cmd: cmd.slice(PLUGIN.length), args: args ?? {} }] : [cmd, args];
 }
 
 /** Shown inside the island: a compact player bar, the logo opens the app, a way back. */
