@@ -1,6 +1,6 @@
-// Which words the app-update row and toast use: inside Droplet Island an update is the island's
-// (the host's `update_check` and `app_version` speak of the island), and it brings the new
-// Mixtape; standalone nothing changes. Apart from the store so the choice can be tested.
+// Which words the app-update row and toast use: inside Droplet Island Mixtape is an extension
+// that updates by itself while the island keeps running; standalone the app restarts. Apart from
+// the store so the choice can be tested.
 
 export type UpdateWords = {
   available: (v: string) => string;
