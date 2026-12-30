@@ -12,5 +12,5 @@
 - [X] T008 [US2] The page `docs/index.html`, checked in a headless browser (good link, cut link, no link)
 - [X] T009 [US1] Live room over the service: no address leaks, delay written into `plan.md`
 - [X] T010 README in three languages, constitution 2.1.0
-- [ ] T011 Skill `island-fit`; clippy and tests of the workspace
+- [X] T011 Skill `island-fit`; clippy and tests of the workspace
 - [ ] T012 GitHub Pages on, the page checked live
