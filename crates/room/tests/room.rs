@@ -1309,13 +1309,22 @@ fn let_in_by_hand(beats: bool) -> (Host, Deck, Message) {
 /// of conn 1 was closed meanwhile.
 fn host_closes(h: &mut Host, deck: &Deck, from: u64, to: u64) -> bool {
     let times = (from + 1_000..to).step_by(1_000).chain([to]);
-    times.fold(false, |closed, at| h.tick(at, deck).contains(&host::Out::Close(1)) || closed)
+    let mut closed = false;
+    // Every tick runs, also after the close.
+    for at in times {
+        closed |= h.tick(at, deck).contains(&host::Out::Close(1));
+    }
+    closed
 }
 
 /// The same for a guest and his «silent».
 fn guest_drops(g: &mut Guest, deck: &Deck, from: u64, to: u64) -> bool {
     let times = (from + 1_000..to).step_by(1_000).chain([to]);
-    times.fold(false, |dropped, at| g.tick(at, deck).contains(&guest::Out::Silent) || dropped)
+    let mut dropped = false;
+    for at in times {
+        dropped |= g.tick(at, deck).contains(&guest::Out::Silent);
+    }
+    dropped
 }
 
 #[test]

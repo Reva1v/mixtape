@@ -336,10 +336,6 @@ async fn a_network_change_leaves_the_room_as_it_is() {
     assert!(!host.state.is_open() && !guest.state.is_open());
 }
 
-fn member_state(host: &Arc<Fake>) -> Option<RoomMemberState> {
-    status(&**host).members.get(1).map(|m| m.state)
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_guests_call_while_the_host_opens_a_track_pauses_nobody_else() {
     // No audio for the host's second track: it loads for ever.
