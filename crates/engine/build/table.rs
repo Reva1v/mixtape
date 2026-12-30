@@ -49,9 +49,9 @@ pub fn generate(
             continue;
         }
         let fail = |why: String| format!("command `{name}`: {why}");
-        let text = source(&parts).map_err(&fail)?;
-        let command = signature(&text, name).map_err(&fail)?;
-        arms.push_str(&arm(&path, name, &command).map_err(&fail)?);
+        let text = source(&parts).map_err(fail)?;
+        let command = signature(&text, name).map_err(fail)?;
+        arms.push_str(&arm(&path, name, &command).map_err(fail)?);
         names.push(name.to_owned());
     }
     let mut list = String::new();
