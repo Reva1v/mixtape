@@ -58,7 +58,7 @@ Streams and downloads from your YouTube Music account, plays offline, and keeps 
 
 ## Usage
 
-1. Open **Settings → YouTube Music account → Connect** and press **Sign in through the browser**: choose your account there. The second way, a sign-in window of the app, also brings the full YouTube Music home.
+1. Open **Settings → YouTube Music account → Connect** and press **Sign in with the browser**: choose your account there. The second way, a sign-in window of the app, also brings the full YouTube Music home.
 2. Pick what to bring over: liked songs, albums, artists, playlists. Progress shows on the **Downloads** screen.
 3. Play anything; right-click a track (or the player bar) for **Start mix**, **Play next**, **Download**, **Like**.
 4. On an artist page, **Load all songs** reads the whole discography into the library without downloading it.
