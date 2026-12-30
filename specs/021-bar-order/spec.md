@@ -24,6 +24,14 @@ put any of them first, second, third. And when a button leaves the bar there is 
    Mixtape's window. Only «Мини-плеер» is missing: it is a window of its own.
 2. The full-screen player has no phone button, and in its cover menu «Таймер сна» stands right before «О треке».
 
+### US4 - Dragged right in the bar (P1; owner, 2026-12-30)
+
+1. A button of the bar, the volume included, is pressed and dragged left or right; the neighbours step aside and it
+   stays where it is let go. It works at any time, with «Быстрые действия» open too (which then stays open).
+2. A press without a drag stays the button's click; the release that ends a drag presses nothing.
+3. Escape, a lost window or a cancelled pointer puts the button back.
+4. Nothing jumps, neither during the drag nor when it lands.
+
 ### Edge cases
 
 - A saved order with unknown, repeated or missing names: known ones keep their place, missing ones take their usual one.

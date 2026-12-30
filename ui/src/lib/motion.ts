@@ -22,7 +22,7 @@ export const springs = {
   soft: { stiffness: 380, damping: 30 },
 } satisfies Record<string, Spring>;
 
-const reduced = () => typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+export const reduced = () => typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 /** Turns a spring into a Svelte transition duration + easing curve (may overshoot 1). */
 export function springCurve(s: Spring): { duration: number; easing: (t: number) => number } {

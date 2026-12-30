@@ -1,7 +1,8 @@
 <script lang="ts">
   // Which actions stand in the player bar and which in its «⋯» (owner, 2026-12-26). Opens in the
   // menu's place with the menu's movement; the bar changes as the switches do. A row dragged by
-  // any part of it, or moved with the arrows on its handle, changes the order in the bar.
+  // any part of it, or moved with the arrows on its handle, changes the order in the bar; the
+  // buttons themselves can be dragged in the bar (barDrag.svelte.ts), also while this is open.
   import { onMount, tick } from "svelte";
   import { flip } from "svelte/animate";
   import { t } from "$lib/i18n";
@@ -10,6 +11,7 @@
   import { escapeLayer } from "$lib/stores/escape";
   import { barActions, barOrder, isDefaultBar, isQuick, moveInBar, resetBar, setQuick, type BarAction, type BarItem } from "./barActions";
   import { barEditor, dragTo, stepAside } from "./barEdit.svelte";
+  import { barDrag } from "./barDrag.svelte";
   import Switch from "./Switch.svelte";
   import IconGrip from "~icons/lucide/grip-vertical";
   import IconVolume from "~icons/solar/volume-loud-linear";
@@ -82,7 +84,14 @@
 
 <svelte:window onblur={close} onpointermove={move} onpointerup={up} onpointercancel={() => (drag = null)} />
 
-<div class="fixed inset-0 z-50" role="presentation" onpointerdown={close} oncontextmenu={(e) => (e.preventDefault(), close())}></div>
+<!-- A press on a button of the bar under it moves that button instead of closing the list. -->
+<div
+  class="fixed inset-0 z-50"
+  role="presentation"
+  onpointerdown={(e) => barDrag.press(e) || close()}
+  onpointermove={(e) => (e.currentTarget.style.cursor = barDrag.placeAt(e.clientX, e.clientY) ? "grab" : "")}
+  oncontextmenu={(e) => (e.preventDefault(), close())}
+></div>
 <div
   bind:this={root}
   role="dialog"

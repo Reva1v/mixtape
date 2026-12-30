@@ -17,6 +17,7 @@
   import { flip } from "svelte/animate";
   import { slide } from "svelte/transition";
   import { barActions, barOrder, splitBar, type BarAction } from "./barActions";
+  import { barDrag } from "./barDrag.svelte";
   import { setLiked, trackMenu } from "./trackMenu";
   import { unplayableOf } from "$lib/stores/unplayable.svelte";
   import Cover from "./Cover.svelte";
@@ -110,6 +111,13 @@
     return best;
   }
 </script>
+
+<svelte:window
+  onpointermove={barDrag.move}
+  onpointerup={barDrag.up}
+  onpointercancel={barDrag.cancel}
+  onblur={barDrag.cancel}
+/>
 
 {#snippet capsuleButton(label: string, Icon: Component, active: boolean, onclick: () => void, disabled = false, extra = "")}
   <button
@@ -269,15 +277,28 @@
     </div>
   {/if}
 
-  <div data-no-seek class="relative ml-auto flex h-10 shrink-0 items-center rounded-[10px] bg-fill-1 px-1.5 ring-1 ring-line {compact ? 'justify-self-end' : ''}">
+  <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
+  <div
+    data-no-seek
+    onclickcapture={barDrag.click}
+    onpointerdown={(e) => (e.target as Element).closest("[role=slider]:not([data-bar])") || barDrag.press(e)}
+    class="relative ml-auto flex h-10 shrink-0 items-center rounded-[10px] bg-fill-1 px-1.5 ring-1 ring-line {compact ? 'justify-self-end' : ''}"
+  >
     <!-- The listener's choice and order (barActions.ts). The space between two buttons is the
          left one's own padding, not a gap: it goes and comes with the button's width. -->
     <!-- Every action has its place here, an empty one for a hidden button: `flip` takes an element
          that leaves its list out of the flow at once, and the bar would shrink in one frame. -->
     {#each order as id (id)}
-      <div class="shrink-0" animate:flip={{ duration: 260, easing: (x) => 1 - (1 - x) ** 3 }}>
+      {@const held = barDrag.now?.id === id}
+      {@const shift = barDrag.shift(id)}
+      <div
+        data-bar-place={id}
+        class="shrink-0 {held ? 'held z-10' : ''} {barDrag.now && (!held || barDrag.now.settling) ? 'transition-transform duration-200 ease-out-soft' : ''}"
+        style:transform={shift === undefined ? undefined : `translateX(${shift}px)`}
+        animate:flip={{ duration: 260, easing: (x) => 1 - (1 - x) ** 3 }}
+      >
         {#if id === "volume"}
-          <div class="pr-1 whitespace-nowrap" data-bar-action={id}><Volume compact /></div>
+          <div class="pr-1 whitespace-nowrap" data-bar-action={id}><Volume compact frozen={barDrag.pressed || !!barDrag.now} /></div>
         {:else}
           {@const action = quick.find((a) => a.id === id)}
           {#if action}
@@ -291,6 +312,20 @@
 </div>
 
 <style>
+  /* The button being dragged: lifted over its neighbours, without the space on its right. */
+  .held::before {
+    content: "";
+    position: absolute;
+    inset: 0 4px 0 0;
+    z-index: -1;
+    border-radius: 8px;
+    background: var(--color-raised);
+    box-shadow: 0 0 0 1px var(--color-line), 0 6px 16px rgb(0 0 0 / 0.45);
+  }
+  .held,
+  .held :global(*) {
+    cursor: grabbing;
+  }
   /* Compact (Droplet Island): three columns, the middle one the transport. The left one may
      shrink to nothing (the title truncates); the right one never below the capsule. While
      there is room both sides are equal, so the transport sits exactly in the middle. */

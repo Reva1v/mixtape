@@ -10,3 +10,4 @@
 - [X] T006 Skill `island-fit`
 - [X] T007 [US3] The island's bar is the same list in `ui/src/lib/ui/MiniPlayer.svelte`, `barActions.ts`, `BarEditor.svelte`; tests, both homes shot
 - [X] T008 [US3] The full-screen player: no phone button, the timer before «О треке» in `ui/src/screens/FullscreenPlayer.svelte`, `ui/src/lib/ui/trackMenu.ts`
+- [X] T009 [US4] Dragging in the bar: `ui/src/lib/ui/barDrag.svelte.ts` with tests, `MiniPlayer.svelte`, `Volume.svelte`, `BarEditor.svelte`; frames of a drag in a browser, both homes shot
