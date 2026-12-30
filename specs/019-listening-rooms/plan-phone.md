@@ -54,15 +54,18 @@ Today a guest with rights who gets `pause` pauses everybody, and a host's pause 
   the common place; **never asks the host**, also when the room was paused meanwhile (`Play` would then start it for all, so it cannot be used).
 - **Host with at least one guest**: his player is the room's clock, queue, autoplay and gapless order. It therefore **plays on muted** («held»), and
   the plan needs no second logic. Rejected: a plan that runs without the player (it would have to repeat track ends, skipping, autoplay and mixes).
-  Price: data and battery during a call.
-- Host without guests, or nothing playing: an ordinary pause (`false`). Nothing playing and the room took the pause before, which the system
+  Price: data and battery during a call. **He is held also while the room is paused or idle** (review, 2026-12-30): otherwise a guest's «play»
+  would make this phone sound during the call (spec US3.1).
+- Host without guests: an ordinary pause (`false`). Alone and nothing playing, but the room took the pause before, which the system
   has not ended (the last guest left during the call): `true` again, so that the shell starts nothing afterwards.
 - **An admitted guest never gets `false`** (review, 2026-12-26): the shell's «pause» would become `Ask Pause` for the whole room. Also while the
   host loads, the room is paused (then he stays silent though somebody resumes it) or he paused himself, by the sleep timer too (then nothing
   changes). The resume never asks `Play`. A room too busy to answer within a second still takes a guest's pause when its turn comes; a host's
   unanswered pause is dropped, not carried out after the shell did its own.
-- Held ends by `system_resume`, `unhold`, the user's own pause (then the room pauses), the sleep timer, the end of the room, or the last guest
+- A host's hold ends only by `system_resume`, `unhold` (his own «play»: unmuted and playing), the end of the room, or the last guest
   leaving. In the last two cases the player is **paused first, then unmuted**: no sound may start by itself after a call.
+  A pause made meanwhile, by a guest, by him or by the sleep timer, leaves the room paused and him still held; `system_resume` then only
+  unmutes and starts nothing (US3.2, FR-104). A guest's hold also ends by his own pause or the sleep timer.
 - `Player::set_muted(bool)` over a new engine command, with a 50 ms ramp, separate from volume and from the sleep fader (that one resets on play).
   Never saved. Muted time is not listening: no plays, no listens; the play in progress is closed on muting.
 

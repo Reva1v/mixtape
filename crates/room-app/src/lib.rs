@@ -109,7 +109,8 @@ pub struct RoomView {
     pub unsynced: bool,
     /// The current track cannot be played here.
     pub unavailable: bool,
-    /// Stopped or muted for this member alone, by a pause the system made.
+    /// Stopped or muted for this member alone, by a pause the system made. A host's stays
+    /// over a pause of the room: it is shown paused or playing, and he does not sound.
     pub held: bool,
     /// Queue item → who added it.
     pub added_by: BTreeMap<String, String>,

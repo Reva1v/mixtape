@@ -16,7 +16,8 @@ invite?: string, members: Array<RoomMember>, requests: Array<RoomRequest>, hostO
  */
 unavailable: boolean, 
 /**
- * Stopped or muted for this member alone, by a pause the system made.
+ * Stopped or muted for this member alone, by a pause the system made. A host's stays
+ * over a pause of the room: it is shown paused or playing, and he does not sound.
  */
 held: boolean, 
 /**

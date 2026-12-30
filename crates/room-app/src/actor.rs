@@ -145,7 +145,8 @@ struct Actor {
     relay: bool,
     next_tick: Instant,
     /// Held by a pause of the system (a muted host, a guest who stepped aside): the player's
-    /// [`stops`](mixtape_player::Player::stops) when it began.
+    /// [`stops`](mixtape_player::Player::stops) when it began, by which a guest's kept pause
+    /// is told. A host's hold does not end by a pause.
     held: Option<u64>,
 }
 
@@ -268,7 +269,8 @@ impl Actor {
                         let status = self.deck.player.state().status;
                         let on_its_way = self.deck.player.is_opening()
                             || matches!(status, Status::Playing | Status::Loading | Status::Buffering);
-                        if held && !on_its_way {
+                        // The room may have paused meanwhile, or have nothing at all.
+                        if held && !on_its_way && self.deck.player.spot().current.is_some() {
                             self.deck.player.play();
                         }
                         reply = Some((tx, held));
@@ -280,10 +282,9 @@ impl Actor {
             };
             self.host_out(out, now, &mut room);
             self.complete();
-            // Stopped by him, by a guest or by the sleep timer: the pause is the room's now.
-            if self.held.is_some_and(|stops| stops != self.deck.player.stops()) {
-                self.unmute();
-            } else if room.members().len() < 2 {
+            // A pause made meanwhile, by a guest, by him or by the sleep timer, ends no hold:
+            // the room is paused and this phone stays silent, whoever presses «play» next.
+            if room.members().len() < 2 {
                 self.release_paused();
             }
             let view = RoomView { held: self.held.is_some(), ..host_view(&room, &invite) };
@@ -299,26 +300,23 @@ impl Actor {
         (ended, answer)
     }
 
-    /// A host with somebody listening plays on without sound: his player is the room's clock,
-    /// queue, autoplay and gapless order. `ours`: a second pause before the first was ended;
-    /// stopped meanwhile (the last guest left), there is nothing to pause nor to start again.
+    /// A host with somebody listening is held whatever his player does, paused or idle too: a
+    /// guest's «play» must not make this phone sound during a call. Muted, the player goes on
+    /// as the room's clock, queue, autoplay and gapless order. A host alone is the shell's to
+    /// pause; `ours`: a second pause before the first was ended; stopped meanwhile (the last
+    /// guest left), there is nothing to pause nor to start again.
     fn hold_host(&mut self, room: &Host, ours: bool) -> bool {
         if self.held.is_some() {
             return true;
         }
-        let spot = HostDeck::spot(&self.deck);
-        // A track that is opening will sound, whatever the status says meanwhile.
-        let opening = self.deck.player.is_opening();
-        if !opening && !matches!(spot.state, Playing::Playing | Playing::Loading | Playing::Stalled) {
-            return ours;
-        }
         if room.members().len() < 2 {
-            return false;
+            // A track that is opening will sound, whatever the status says meanwhile.
+            let sounds = self.deck.player.is_opening()
+                || matches!(HostDeck::spot(&self.deck).state, Playing::Playing | Playing::Loading | Playing::Stalled);
+            return !sounds && ours;
         }
-        // Read first: a pause that comes while muting is not missed.
-        let stops = self.deck.player.stops();
+        self.held = Some(self.deck.player.stops());
         self.deck.player.set_muted(true);
-        self.held = Some(stops);
         true
     }
 
