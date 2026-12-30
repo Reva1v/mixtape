@@ -20,11 +20,9 @@ Streams and downloads from your YouTube Music account, plays offline, and keeps 
 ---
 
 <p align="center">
-  <a href="https://github.com/Reva1v/mixtape/releases/download/v0.1.0/mixtape-promo.mp4">
-    <img src="docs/media/mixtape-promo.gif" width="860" alt="Mixtape in motion: home, album, search, queue, full-screen lyrics">
-  </a>
+  <img src="docs/media/mixtape-promo.gif" width="860" alt="Mixtape in motion: home, arranging the player bar by dragging, full-screen lyrics, a listening room">
   <br>
-  <a href="https://github.com/Reva1v/mixtape/releases/download/v0.1.0/mixtape-promo.mp4"><b>▶ Watch the 70-second tour with sound</b></a>
+  <a href="https://github.com/Reva1v/mixtape/releases/download/v0.1.0/mixtape-promo.mp4"><b>▶ Watch the 70-second tour with sound</b></a> (version 0.1, the first look)
   <br>
   <sub>Music in the video: “3am” by Tokyo Music Walker, CC BY 3.0.</sub>
 </p>

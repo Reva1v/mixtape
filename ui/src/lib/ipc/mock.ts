@@ -28,6 +28,7 @@ import { room } from "$lib/stores/room.svelte";
 import { roomUi } from "$lib/ui/room/panel.svelte";
 import { eq } from "$lib/stores/eq.svelte";
 import { eqUi } from "$lib/ui/eq/panel.svelte";
+import { embedded } from "./embed";
 import { APP_COMMANDS, bare } from "./route";
 import { emit } from "@tauri-apps/api/event";
 import type { Channel } from "@tauri-apps/api/core";
@@ -711,8 +712,11 @@ mockIPC(
     const related = relatedMock(bare(cmd), a);
     if (related) return related.value;
     switch (bare(cmd)) {
-      case "host_caps":
-        return roomScene === "missing" ? [...APP_COMMANDS] : [...APP_COMMANDS, "rooms"];
+      case "host_caps": {
+        // The island answers only the update row (its `music/host.rs`, CAPS).
+        const own = embedded ? ["app_version", "update_check", "update_install"] : [...APP_COMMANDS];
+        return roomScene === "missing" ? own : [...own, "rooms"];
+      }
       case "app_ready":
         return null;
       case "prefs_get":
