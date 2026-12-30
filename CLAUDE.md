@@ -19,6 +19,11 @@ build's cache, so the next installer builds fast (user, 2026-11-03); `--full` on
 - Tests are headless: nothing that opens windows, plays sound or records the screen/mic runs without the
   user's consent, and only when they are away from the machine.
 
+## Two homes: the window and Droplet Island
+
+Owner 2026-12-26: the interface must look good in Droplet Island too, not only in Mixtape's window. Every change under `ui/` and every
+new session command goes through skill `island-fit` before it is called done; plans and agents' briefs for UI work name it.
+
 ## Location (moved 2026-11-25)
 
 This repo lives in `D:\Projects\Mixtape-projects\mixtape` (was `D:\Projects\mixtape`); paths in the tree point there. Older specs, logs and

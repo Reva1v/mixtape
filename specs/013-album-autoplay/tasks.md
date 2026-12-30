@@ -124,7 +124,7 @@ build, clippy, tests and the mutation check run once after the merge. No agent b
 
 - [X] T027 Workspace `cargo build`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`;
   `pnpm --dir ui test`
-- [ ] T028 Mutation check (skill `mutation-check`) on `crates/player/src/autoplay.rs`, `MixSession::continue_from`,
+- [ ] T028 (2026-12-26: `autoplay.rs`, `continue_from`, `shuffle_upcoming` and `Player::autoplay_*` done, survivors have tests; `radio_mix::after_queue`, 6 mutants, left) Mutation check (skill `mutation-check`) on `crates/player/src/autoplay.rs`, `MixSession::continue_from`,
   `Queue::shuffle_upcoming`, `radio_mix::after_queue`; kill survivors with tests
 - [X] T029 (closed by the owner 2026-12-25) [US1][US3][US4] Owner's live check (agents play no audio): an album with crossfade on ends into a mix
   without a pause; the divider names the last track; chips change only the mix part; shuffle + album; offline the album

@@ -147,4 +147,48 @@ describe("RelatedView", () => {
     expect(view.state).toBe("local");
     expect(view.page).toBeNull();
   });
+
+  it("shows nothing of the previous track while another one is read", async () => {
+    later().resolve(page("first"));
+    const view = new RelatedView();
+    expect([view.id, view.page, view.error]).toEqual([null, null, ""]);
+    view.load(A, "en");
+    await settle();
+    later();
+    view.load(B, "en");
+    expect(view.state).toBe("loading");
+    expect(view.page).toBeNull();
+  });
+
+  it("drops the page when the next track is a local file", async () => {
+    later().resolve(page("first"));
+    const view = new RelatedView();
+    view.load(A, "en");
+    await settle();
+    view.load("local0000000001", "en");
+    expect(view.page).toBeNull();
+  });
+
+  it("drops the page kept for a language change when reading it again fails", async () => {
+    later().resolve(page("en"));
+    const view = new RelatedView();
+    view.load(A, "en");
+    await settle();
+    later().reject(new IpcError("network", "down"));
+    view.load(A, "ru");
+    await settle();
+    expect(view.state).toBe("offline");
+    expect(view.page).toBeNull();
+  });
+
+  it("goes back to loading, without the old words, when the language changes after an error", async () => {
+    later().reject(new IpcError("internal", "broken"));
+    const view = new RelatedView();
+    view.load(A, "en");
+    await settle();
+    later();
+    view.load(A, "ru");
+    expect(view.state).toBe("loading");
+    expect(view.error).toBe("");
+  });
 });
