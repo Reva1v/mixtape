@@ -2,6 +2,8 @@
 
 pub mod calls;
 pub mod host;
+pub mod link;
+pub mod owner;
 mod serve;
 #[rustfmt::skip]
 pub mod table;
@@ -28,10 +30,18 @@ pub fn run(context: tauri::Context, pipe: String, idle: Duration) {
     tauri::Builder::default()
         .plugin(mixtape_session::plugin(Arc::new(HostHandle(host.clone()))))
         .setup(move |app| {
+            if std::env::var_os("MIXTAPE_ENGINE_BARE").is_some() {
+                // M6's second number: what the process costs without the session.
+                return Ok(());
+            }
             setup_host.hwnd.store(window::create()?, Ordering::Relaxed);
             let session = mixtape_session::open(app.handle())?;
             if std::env::var_os("MIXTAPE_ENGINE_NO_SMTC").is_none() {
                 session.media.install(app.handle());
+            }
+            // Only on asked pipe names in the spike: the real ones belong to the running island.
+            if let Ok(names) = std::env::var("MIXTAPE_ENGINE_LINK") {
+                tauri::async_runtime::spawn(owner::start(app.handle().clone(), session.clone(), setup_host.clone(), names));
             }
             tauri::async_runtime::spawn(serve::run(app.handle().clone(), setup_host.clone(), pipe.clone(), idle));
             assert!(app.webview_windows().is_empty(), "the engine must have no webview");

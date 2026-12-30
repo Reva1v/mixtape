@@ -8,13 +8,16 @@ use mixtape_session::{Host, HostKind};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use tauri::AppHandle;
 
 #[derive(Default)]
 pub struct EngineHost {
     pub hwnd: AtomicIsize,
     pub client: Mutex<Option<Sink>>,
+    /// The standalone Mixtape has the playback.
+    pub away: AtomicBool,
+    pub link: Mutex<Option<crate::link::Channel>>,
 }
 
 impl EngineHost {

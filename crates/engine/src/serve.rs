@@ -49,7 +49,7 @@ pub async fn run(app: AppHandle, host: Arc<EngineHost>, pipe: String, idle: Dura
             let _ = tx.send(msg);
         });
         *host.client.lock().expect("client poisoned") = Some(sink.clone());
-        let listening: HashMap<String, EventId> = serve(&app, &sink, read).await;
+        let listening: HashMap<String, EventId> = serve(&app, &host, &sink, read).await;
         for id in listening.into_values() {
             app.unlisten(id);
         }
@@ -60,6 +60,7 @@ pub async fn run(app: AppHandle, host: Arc<EngineHost>, pipe: String, idle: Dura
 
 async fn serve(
     app: &AppHandle,
+    host: &Arc<EngineHost>,
     sink: &Sink,
     read: impl tokio::io::AsyncRead + Unpin,
 ) -> HashMap<String, EventId> {
@@ -71,6 +72,13 @@ async fn serve(
         let id = msg["id"].clone();
         match msg["t"].as_str() {
             Some("call") => {
+                if host.away.load(Ordering::SeqCst)
+                    && crate::owner::needs_playback(msg["cmd"].as_str().unwrap_or(""))
+                {
+                    sink(json!({"t": "result", "id": id, "ok": false,
+                        "value": {"kind": "busy", "message": "Mixtape has the playback"}}));
+                    continue;
+                }
                 let (app, sink) = (app.clone(), sink.clone());
                 // One task per call: a slow command does not hold the others, as with IPC.
                 tauri::async_runtime::spawn(async move {

@@ -18,6 +18,8 @@ tauri-build = { version = "2", features = [] }
 mixtape-session = { path = "../session" }
 mixtape-audio.workspace = true
 mixtape-core.workspace = true
+mixtape-library.workspace = true
+tracing.workspace = true
 mixtape-player.workspace = true
 tauri = { version = "2.12" }
 serde.workspace = true

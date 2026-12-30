@@ -23,7 +23,7 @@
 | playlist_get | err {"kind": "notFound", "message": "Playlist not found"} | err {"kind": "notFound", "message": "Playlist not found"} | yes |
 | playlist_edit:missing | err "invalid args `edit` for command `playlist_edit`: command playlist_edi | err "invalid args `edit` for command `playlist_edit`: command playlist_edi | yes |
 | playlist_edit:badtype | err "invalid args `edit` for command `playlist_edit`: missing field `op`" | err "invalid args `edit` for command `playlist_edit`: missing field `op`" | yes |
-| playlist_edit | ok "local:1a2c37b87534eb4" | ok "local:1a2c37ba98b6cab" | yes |
+| playlist_edit | ok "local:1a2c77b523fc37e" | ok "local:1a2c77b77035ee3" | yes |
 | catalog_search:missing | err "invalid args `query` for command `catalog_search`: command catalog_se | err "invalid args `query` for command `catalog_search`: command catalog_se | yes |
 | catalog_search | err {"kind": "auth", "message": "The YouTube Music catalog is available on | err {"kind": "auth", "message": "The YouTube Music catalog is available on | yes |
 | catalog_more:missing | err "invalid args `kind` for command `catalog_more`: command catalog_more  | err "invalid args `kind` for command `catalog_more`: command catalog_more  | yes |
@@ -95,7 +95,7 @@
 | player_set_shuffle | ok null | ok null | yes |
 | player_sleep_set:missing | err "invalid args `request` for command `player_sleep_set`: command player | err "invalid args `request` for command `player_sleep_set`: command player | yes |
 | player_sleep_set:badtype | err "invalid args `request` for command `player_sleep_set`: missing field  | err "invalid args `request` for command `player_sleep_set`: missing field  | yes |
-| player_sleep_set | ok {"deadlineMs": 1798577782431, "fadeStartMs": 1798577752431, "fading":  | ok {"deadlineMs": 1798577791194, "fadeStartMs": 1798577761194, "fading":  | yes |
+| player_sleep_set | ok {"deadlineMs": 1798644877706, "fadeStartMs": 1798644847706, "fading":  | ok {"deadlineMs": 1798644887134, "fadeStartMs": 1798644857134, "fading":  | yes |
 | player_sleep_cancel | ok null | ok null | yes |
 | queue_get | ok {"chips": null, "context": {"kind": "search"}, "current": 0, "items":  | ok {"chips": null, "context": {"kind": "search"}, "current": 0, "items":  | yes |
 | queue_add:missing | err "invalid args `trackIds` for command `queue_add`: command queue_add mi | err "invalid args `trackIds` for command `queue_add`: command queue_add mi | yes |
@@ -140,8 +140,8 @@
 | recent_import:missing | err "invalid args `items` for command `recent_import`: command recent_impo | err "invalid args `items` for command `recent_import`: command recent_impo | yes |
 | recent_import:badtype | err "invalid args `items` for command `recent_import`: invalid type: map,  | err "invalid args `items` for command `recent_import`: invalid type: map,  | yes |
 | recent_import | ok [] | ok [] | yes |
-| dev_import_folder:missing | err "invalid args `path` for command `dev_import_folder`: command dev_impo | err "invalid args `path` for command `dev_import_folder`: command dev_impo | yes |
-| dev_import_folder | ok 3 | ok 3 | yes |
+| dev_import_folder:missing | err "Command dev_import_folder not found" | err "Command dev_import_folder not found" | yes |
+| dev_import_folder | err "Command dev_import_folder not found" | err "Command dev_import_folder not found" | yes |
 | prefs_get | ok {"autoUpdate": true, "autoplay": true, "bar": {}, "closeToTray": true, | ok {"autoUpdate": true, "autoplay": true, "bar": {}, "closeToTray": true, | yes |
 | prefs_set:missing | err "invalid args `prefs` for command `prefs_set`: command prefs_set missi | err "invalid args `prefs` for command `prefs_set`: command prefs_set missi | yes |
 | prefs_set:badtype | ok null | ok null | yes |
@@ -238,6 +238,6 @@
 | track_related:badtype | err "invalid args `id` for command `track_related`: invalid type: map, exp | err "invalid args `id` for command `track_related`: invalid type: map, exp | yes |
 | track_related | ok {"artists": [], "playlists": [], "similar": [], "versions": []} | ok {"artists": [], "playlists": [], "similar": [], "versions": []} | yes |
 | open_url:missing | err "invalid args `url` for command `open_url`: command open_url missing r | err "invalid args `url` for command `open_url`: command open_url missing r | yes |
-| no_such_command | err "mixtape.no_such_command not allowed. Command not found" | err "Command no_such_command not found" | yes |
+| no_such_command | err "Command plugin:mixtape\|no_such_command not allowed by ACL" | err "Command no_such_command not found" | yes |
 
 Not run for real: recognize_start (records the microphone), recognize_settings (opens Windows settings), peer_pair_start (opens a listening socket (firewall prompt)), peer_firewall_add (asks for UAC), open_data_dir (opens Explorer), account_connect_webview (opens a sign-in window), extension_open_folder (opens Explorer), eq_credit_open (opens a browser), open_url (opens a browser)

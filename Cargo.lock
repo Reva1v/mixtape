@@ -4044,11 +4044,12 @@ dependencies = [
 
 [[package]]
 name = "mixtape-engine"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "base64 0.22.1",
  "mixtape-audio",
  "mixtape-core",
+ "mixtape-library",
  "mixtape-player",
  "mixtape-session",
  "serde",
@@ -4056,6 +4057,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tokio",
+ "tracing",
  "windows",
 ]
 

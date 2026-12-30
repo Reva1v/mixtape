@@ -64,6 +64,8 @@ class Engine:
 
 def make_seed():
     """A library of three silent files, imported once; every run starts from a copy of it."""
+    if seed.exists():  # a release build has no import command: it takes a debug run's library
+        return
     shutil.rmtree(work, ignore_errors=True)
     wavs.mkdir(parents=True)
     for i, name in enumerate(["Alpha - One", "Beta - Two", "Gamma - Three"]):
@@ -179,6 +181,9 @@ def normal(label, v):
                 "startedAt", "endsAt", "remainingMs", "addedAt", "createdAt", "deadlineMs", "fadeStartMs"}
     if isinstance(v, str) and v.startswith("local:"):  # a new playlist's id is made from the time
         return "local:~"
+    if label == "queue_get" and isinstance(v, dict) and "items" in v:
+        # The cases switch shuffle on, so the order after the current track is random in each run.
+        v = dict(v, items=v["items"][:1] + sorted(v["items"][1:], key=lambda i: i["track"]["id"]))
     if isinstance(v, dict):
         return {k: ("~" if k in volatile else normal(label, x)) for k, x in v.items()}
     if isinstance(v, list):
@@ -315,9 +320,120 @@ def events():
           "host track", sum(m["t"] == "track" for m in e.seen))
 
 
+def m8():
+    """The hand-off with a standalone Mixtape (played by this script): the app goes first."""
+    import sqlite3
+    reset()
+    con = sqlite3.connect(data / "mixtape.db")
+    ids = [r[0] for r in con.execute("SELECT id FROM tracks ORDER BY title")]
+    con.close()
+    island, app = PIPE + "-island", PIPE + "-app"
+    e = Engine(dict(ENV, MIXTAPE_ENGINE_LINK=f"{island}|{app}"))
+    checks = []
+
+    def check(name, ok, seen=None):
+        checks.append(ok)
+        print("ok  " if ok else "FAIL", name, "" if ok else json.dumps(seen, ensure_ascii=False)[:600])
+
+    class Link:
+        def __init__(self):
+            for _ in range(100):
+                try:
+                    self.f = open(island, "r+b", buffering=0)
+                    break
+                except OSError:
+                    time.sleep(0.05)
+            self.buf = b""
+            self.send({"t": "hello", "proto": 1, "app": "mixtape", "pid": os.getpid(), "version": "0.0.0"})
+            self.hello = self.read()
+
+        def send(self, m):
+            self.f.write((json.dumps(m) + "\n").encode())
+
+        def read(self):
+            while b"\n" not in self.buf:
+                chunk = self.f.read(1 << 16)
+                if not chunk:
+                    raise SystemExit("link closed")
+                self.buf += chunk
+            line, self.buf = self.buf.split(b"\n", 1)
+            return json.loads(line)
+
+    play = {"source": {"kind": "tracks", "trackIds": ids}, "startIndex": 0}
+    link = Link()
+    check("the engine greets as the island", link.hello.get("app") == "island", link.hello)
+    link.send({"t": "claim"})
+    r = link.read()
+    check("claim with nothing playing: idle", r["t"] == "idle", r)
+    r = e.call("play", play)
+    check("play is refused while the app has the playback", not r["ok"] and r["value"].get("kind") == "busy", r)
+    r = e.call("library_view", {"kind": "tracks"})
+    check("the library still answers", r["ok"], r)
+    link.f.close()
+    time.sleep(0.5)
+    r = e.call("play", play)
+    check("the app is gone: play works", r["ok"], r)
+    time.sleep(1)
+    link = Link()
+    link.send({"t": "claim"})
+    r = link.read()
+    check("claim while playing: the state is handed over", r["t"] == "handoff" and r["state"]["playing"]
+          and len(r["state"]["queue"].get("items") or r["state"]["queue"].get("entries") or []) == 3, r)
+    state = r.get("state")
+    link.send({"t": "ack", "ok": True})
+    time.sleep(0.5)
+    r = e.call("player_toggle")
+    check("a button of the engine is refused after the hand-over", not r["ok"], r)
+    state["positionMs"] = 1500
+    link.send({"t": "bye", "state": state})
+    time.sleep(1)
+    r = e.call("queue_get")
+    check("bye brings the queue back", r["ok"] and all(i in json.dumps(r["value"]) for i in ids), r)
+    r = e.call("player_toggle")
+    check("the engine may play again", r["ok"], r)
+    owners = [m["owner"] for m in e.seen if m["t"] == "owner"]
+    check("the client heard every change of owner", owners == ["standalone", "island"] * 2, owners)
+    e.quit()
+    print(f"{sum(checks)} of {len(checks)}")
+
+
+def m6():
+    """Idle memory: the engine with the session open, and the bare process without it. The island
+    drops the session (engine - bare) and gains the engine, so the added memory is the bare one."""
+    import ctypes
+    from ctypes import wintypes as wt
+
+    class Counters(ctypes.Structure):
+        _fields_ = [("cb", wt.DWORD), ("faults", wt.DWORD)] + [(n, ctypes.c_size_t) for n in (
+            "peak_ws", "ws", "ppp", "pp", "pnpp", "npp", "pagefile", "peak_pagefile", "private",
+            "private_ws", "shared")]
+
+    def mem(proc):
+        c = Counters(cb=ctypes.sizeof(Counters))
+        ok = ctypes.windll.psapi.GetProcessMemoryInfo(wt.HANDLE(int(proc._handle)), ctypes.byref(c), c.cb)
+        assert ok, ctypes.WinError()
+        return c.private / 2**20, c.private_ws / 2**20
+
+    secs = int(sys.argv[4]) if len(sys.argv) > 4 else 60
+    for run in range(3):
+        reset()
+        env = dict(ENV)
+        del env["MIXTAPE_ENGINE_NO_SMTC"]
+        full = Engine(env)
+        bare = subprocess.Popen([str(exe_dir / "mixtape-engine.exe"), PIPE + "-bare", "9999"],
+                                env=dict(ENV, MIXTAPE_ENGINE_BARE="1"), creationflags=NO_WINDOW)
+        STARTED.append(bare)
+        time.sleep(secs)
+        (fp, fw), (bp, bw) = mem(full.proc), mem(bare)
+        print(f"run {run + 1}, {secs} s: engine private {fp:.1f} MB, private ws {fw:.1f}; "
+              f"bare private {bp:.1f} MB, private ws {bw:.1f}")
+        full.quit()
+        bare.kill()
+
+
 STARTED = []
 try:
-    {"m1": m1, "m2": m2, "m5": m5, "events": events}[what]()
+    {"m1": m1, "m2": m2, "m5": m5, "events": events, "m8": m8, "m6": m6}[what]()
 finally:
     for proc in STARTED:  # only what this run started
         if proc.poll() is None:
