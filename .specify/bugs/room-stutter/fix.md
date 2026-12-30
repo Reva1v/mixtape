@@ -16,5 +16,5 @@ The messages did not change: old and new versions still meet, but the whole fix 
 
 ## Tests
 
-`crates/room/tests/room.rs` has players over a network now (finding a stream, running dry, a dead minute) and counts the
+`crates/room/tests/room.rs` has players over a network now (finding a stream, running dry, a network gone for a while) and counts the
 interruptions; `follow_tests.rs` and `player_guide_tests.rs` hold the rules.
