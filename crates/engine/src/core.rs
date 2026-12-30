@@ -518,11 +518,13 @@ impl Core {
         if let Some(session) = self.session() {
             return Ok(session);
         }
-        mixtape_session::open(&self.app).map_err(|e| {
+        let session = mixtape_session::open(&self.app).map_err(|e| {
             let text = e.to_string();
             tracing::error!(error = %text, "engine: the session did not open");
             failed_code(&text)
-        })
+        })?;
+        tauri::async_runtime::spawn(crate::sidecar::prefer_newer_ytdlp(session.clone()));
+        Ok(session)
     }
 
     /// The system's media session, once the engine first runs (the main thread does it).

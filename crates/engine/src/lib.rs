@@ -11,6 +11,7 @@ pub mod owner;
 pub mod phone;
 pub mod proto;
 pub mod serve;
+pub mod sidecar;
 #[rustfmt::skip]
 pub mod table;
 pub mod types;
@@ -73,6 +74,10 @@ pub fn run(context: tauri::Context, args: Args) {
             std::process::exit(serve::EXIT_PIPE);
         }
     };
+    if let Err(e) = window::identify() {
+        tracing::warn!(error = %e, "engine: no application id");
+    }
+    sidecar::keep_tools_with_engine();
     let shared = Arc::new(host::Shared::default());
     let setup = shared.clone();
     let built = tauri::Builder::default()

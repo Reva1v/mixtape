@@ -3,7 +3,7 @@
 use crate::Result;
 use rusqlite::{Connection, OpenFlags};
 use rusqlite_migration::{M, Migrations};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const MIGRATIONS_SLICE: &[M<'static>] = &[
@@ -85,12 +85,45 @@ pub fn open_writer(path: &Path) -> Result<Connection> {
     // app sharing the database, or a downgrade). Compatible: use it as it is, with no migration
     // (they would fail on a version ahead anyway). Not compatible: leave it alone and say so.
     if !is_newer(&conn)? {
+        copy_before_raising_floor(&conn, path)?;
         migrations().to_latest(&mut conn)?;
         store_floor(&conn)?;
     }
     conn.execute(ENSURE_DEVICE_ID, [])?;
     crate::recent::import_legacy_queries(&mut conn)?;
     Ok(conn)
+}
+
+/// Before migrations that raise the compatibility floor (builds that open the database now
+/// could not afterwards), keeps a copy beside it: `<name>.schema-<version>.bak`, never over
+/// an earlier one. No copy, no migration. Nothing puts it back by itself.
+fn copy_before_raising_floor(conn: &Connection, path: &Path) -> Result<()> {
+    let found: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    // 0: a database being made; the known version: nothing left to run.
+    if found == 0 || found >= MIGRATIONS_SLICE.len() as u32 {
+        return Ok(());
+    }
+    let floor = stored_floor(conn)?.unwrap_or(SCHEMA_FLOORS[found as usize - 1]);
+    if newest_floor() <= floor {
+        return Ok(());
+    }
+    let mut name = path.as_os_str().to_owned();
+    name.push(format!(".schema-{found}"));
+    let mut copy = PathBuf::from(name.clone());
+    copy.as_mut_os_string().push(".bak");
+    for n in 2.. {
+        if !copy.exists() {
+            break;
+        }
+        copy = PathBuf::from(name.clone());
+        copy.as_mut_os_string().push(format!("-{n}.bak"));
+    }
+    // VACUUM INTO refuses a file that exists, and reads through the WAL.
+    if let Err(e) = conn.execute("VACUUM INTO ?1", [copy.to_string_lossy()]) {
+        let _ = std::fs::remove_file(&copy);
+        return Err(e.into());
+    }
+    Ok(())
 }
 
 /// Whether the database's schema is newer than this build's but compatible with it. A newer
@@ -161,6 +194,64 @@ mod tests {
             r.get(0)
         })
         .unwrap()
+    }
+
+    /// A database as a build with `version` migrations left it, with one setting in it.
+    fn old_db(path: &Path, version: u32) {
+        let mut c = Connection::open(path).unwrap();
+        c.pragma_update(None, "journal_mode", "WAL").unwrap();
+        migrations().to_version(&mut c, version as usize).unwrap();
+        c.execute("INSERT INTO settings(key, value) VALUES ('mark', '1')", []).unwrap();
+    }
+
+    fn copies(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".bak"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_migration_that_raises_the_floor_keeps_a_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        old_db(&path, 10);
+        drop(open_writer(&path).unwrap());
+        assert_eq!(copies(dir.path()), ["t.db.schema-10.bak"]);
+        let copy = dir.path().join("t.db.schema-10.bak");
+        assert_eq!(user_version(&copy), 10, "taken before the migration");
+        let c = Connection::open(&copy).unwrap();
+        let mark: String = c.query_row("SELECT value FROM settings WHERE key = 'mark'", [], |r| r.get(0)).unwrap();
+        assert_eq!(mark, "1");
+    }
+
+    #[test]
+    fn an_earlier_copy_is_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        std::fs::write(dir.path().join("t.db.schema-10.bak"), "first").unwrap();
+        std::fs::write(dir.path().join("t.db.schema-10-2.bak"), "second").unwrap();
+        old_db(&path, 10);
+        drop(open_writer(&path).unwrap());
+        assert_eq!(copies(dir.path()), ["t.db.schema-10-2.bak", "t.db.schema-10-3.bak", "t.db.schema-10.bak"]);
+        assert_eq!(std::fs::read_to_string(dir.path().join("t.db.schema-10.bak")).unwrap(), "first");
+        assert_eq!(std::fs::read_to_string(dir.path().join("t.db.schema-10-2.bak")).unwrap(), "second");
+    }
+
+    #[test]
+    fn no_copy_without_a_higher_floor() {
+        let dir = tempfile::tempdir().unwrap();
+        // A new database, migrations that only add (12 on), an up to date one.
+        let fresh = dir.path().join("fresh.db");
+        drop(open_writer(&fresh).unwrap());
+        drop(open_writer(&fresh).unwrap());
+        let added = dir.path().join("added.db");
+        old_db(&added, 11);
+        drop(open_writer(&added).unwrap());
+        assert_eq!(copies(dir.path()), Vec::<String>::new());
     }
 
     #[test]

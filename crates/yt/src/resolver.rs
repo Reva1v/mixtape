@@ -718,6 +718,7 @@ impl StreamResolver {
                 ));
             }
         };
+        spawned(&child);
         let pid = child.id();
         let mut guard = TreeGuard(pid);
         let mut stdout = child.stdout.take();
@@ -845,6 +846,26 @@ async fn read_all<R: AsyncRead + Unpin>(src: &mut Option<R>, buf: &mut Vec<u8>) 
     }
 }
 
+/// Told about every yt-dlp process as it starts (Mixtape's engine puts them into its job,
+/// so they end with it). Set once per process; no-op when nobody set it.
+#[cfg(windows)]
+static SPAWN_HOOK: OnceLock<SpawnHook> = OnceLock::new();
+
+#[cfg(windows)]
+pub type SpawnHook = fn(std::os::windows::io::RawHandle);
+
+#[cfg(windows)]
+pub fn set_spawn_hook(hook: SpawnHook) {
+    let _ = SPAWN_HOOK.set(hook);
+}
+
+fn spawned(child: &Child) {
+    #[cfg(windows)]
+    if let (Some(hook), Some(handle)) = (SPAWN_HOOK.get(), child.raw_handle()) {
+        hook(handle);
+    }
+}
+
 /// A yt-dlp command hardened against the user's environment: no config files
 /// (a `yt-dlp.conf` next to the exe, in `%APPDATA%` or in the working directory could add
 /// `--exec` or change output paths) and no plugins, run in `work_dir` (the app's own
@@ -939,6 +960,7 @@ pub async fn run_capture(
             "не удалось запустить yt-dlp: {e}"
         )
     })?;
+    spawned(&child);
     let pid = child.id();
     let mut guard = TreeGuard(pid);
     let mut stdout = child.stdout.take();
