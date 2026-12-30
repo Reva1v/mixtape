@@ -27,14 +27,30 @@ island as in the window (owner, 2026-12-26).
    `ui/src/lib/ipc/embedLayout.test.ts` holds the island's measures: add yours there.
 5. **Motion** in the island is judged with the owner's rules: everything animated, nothing jumps, same place = same height.
 
-Done when both homes are shot, looked at and clean, in ru and in the longest of uk/en, and `permissions` has no `!`.
+Done when both homes are shot, looked at and clean, in ru and in the longest of uk/en.
 
-## Commands the island must allow
+## Droplet Island verification (before every release for the PC)
 
-`permissions` lists the session's commands missing in the island's
-`src-tauri/capabilities/mixtape-embed.json`: without the line the island answers «not allowed» while Mixtape works. The
-file is changed together with the island's release (`scripts/mixtape-sync.ps1` there also asks for it), so until then
-write the missing names into the feature's tasks and the release notes. Rooms are off in the island (no `rooms` feature).
+Mixtape is the island's downloadable extension: what is released here is in the owner's island an hour later. So the very
+build is tried there first (owner, 2026-12-30). On the clean version commit, from the repo root, no Mixtape running:
+
+1. **Build the package**: `pwsh scripts/ext-package.ps1 -Out <scratchpad>/pkg` (about 7 minutes; the folder must not exist).
+2. **Try it**, about 3 minutes, silent, on copies of the data. The owner's island is away for that time: ask first when
+   the owner is at the PC.
+   ```powershell
+   pwsh D:\Projects\Droplet-projects\droplet-island\tools\mixtape-try\try.ps1 -Package <scratchpad>/pkg [-Previous <the last version's package>]
+   ```
+   It checks the install, the buttons' speed, memory, CPU, size, that nothing is left running, and with `-Previous` the
+   update while a track plays. Keep each version's package for the next `-Previous`. A `FAIL` line is fixed here and the
+   trial repeated on the new commit.
+3. **Look** at the pictures it names (and at the scenes of «Steps» if the interface changed), then
+   `try.ps1 -Looked <commit>`. `scripts/release.ps1` refuses a version without this mark.
+
+## Commands in the island
+
+Every command of the session's plugin works in the island by itself: the engine carries them, the island keeps no list.
+A command of the app (`src-tauri`) does not exist there: hide its row with `ipc.hostHas`. Rooms are off in the island (no
+`rooms` feature).
 
 ## What the pictures do not show
 

@@ -8,14 +8,13 @@
 //   --lang ru|uk|en (default ru; `lang=` in a scene wins), --reduced (prefers-reduced-motion).
 // Always checks that every command of the session has its permission in the island. Exit 1: something was found.
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
-const ISLAND = resolve(REPO, "../../Droplet-projects/droplet-island");
 const PHONE = resolve(REPO, "../mixtape-android");
 // Width, height, what the view adds to the query; the phone ones shoot the phone app's own interface.
 const VIEWS = {
@@ -49,20 +48,6 @@ const freePort = () =>
   });
 let bad = 0;
 const problem = (text) => (bad++, console.log(`  ! ${text}`));
-
-/** Commands the interface can call that the island would refuse. */
-function permissions() {
-  const caps = join(ISLAND, "src-tauri/capabilities/mixtape-embed.json");
-  if (!existsSync(caps)) return console.log(`permissions: not checked, no ${caps}`);
-  const src = readFileSync(join(REPO, "crates/session/src/lib.rs"), "utf8").match(/generate_handler!\[([\s\S]*?)\n\s*\]\)/)?.[1] ?? "";
-  // What a feature switches on (`#[cfg(feature = "rooms")]`) the island does not build.
-  const commands = src.replace(/\/\/.*/g, "").replace(/#\[cfg[^\n]*\]\s*[\w:]+,?/g, "").split(",").map((c) => c.trim().split("::").at(-1)).filter(Boolean);
-  if (commands.length < 50) return problem("permissions: the list of commands was not understood, fix permissions() in fit.mjs");
-  const allowed = readFileSync(caps, "utf8");
-  const missing = commands.filter((c) => !allowed.includes(`"mixtape:allow-${c.replaceAll("_", "-")}"`));
-  console.log(`permissions: ${commands.length} commands, missing in the island: ${missing.length}`);
-  if (missing.length) problem(missing.join(", "));
-}
 
 /** One headless browser with one page. Separate browsers, not tabs: Chrome freezes the animations of a hidden tab. */
 async function browser(profile) {
@@ -195,7 +180,6 @@ async function shoot(b, base, view, scene, file) {
   for (const e of new Set(b.on.errors)) problem(`error: ${e}`);
 }
 
-if (views.some((v) => !isPhone(v))) permissions();
 if (scenes.length) {
   if (!CHROME) throw new Error("no Chrome or Edge found");
   const out = resolve(opt.out || mkdtempSync(join(tmpdir(), "island-fit-")));

@@ -20,7 +20,7 @@ param(
     [Parameter(Mandatory)][string]$Notes,
     [string]$Repo = 'Reva1v/mixtape',
     [string]$KeyPath,
-    # Skip the automatic island release: the island session ships this Mixtape in its own release.
+    # Do not publish the island's extension after the release: the island session does it.
     [switch]$NoIsland
 )
 $ErrorActionPreference = 'Stop'
@@ -30,6 +30,8 @@ if (-not (Test-Path $KeyPath)) { throw "Signing key not found: $KeyPath" }
 $conf = Get-Content (Join-Path $root 'src-tauri\tauri.conf.json') -Raw | ConvertFrom-Json
 $version = $conf.version
 $tag = "v$version"
+. (Join-Path $PSScriptRoot 'island-check.ps1')
+Assert-IslandChecked $root $version
 $exeName = "$($conf.productName)_$($version)_x64-setup.exe"
 if (-not $env:CARGO_BUILD_JOBS) { $env:CARGO_BUILD_JOBS = '4' }
 
@@ -83,18 +85,19 @@ try {
     if ($LASTEXITCODE) { throw "gh release failed" }
     Write-Host "Released $tag"
 
-    # Every Mixtape release ships into Droplet Island too (owner, 2026-11-24): the island's own
-    # script syncs Mixtape, bumps the island, runs its gates and releases, in the background.
+    # Every Mixtape release reaches Droplet Island too (owner, 2026-11-24): the island's own script
+    # builds this tag as the island's extension and publishes it, in the background. Installed
+    # islands take it by themselves; the island is not released.
     $follow = 'D:\Projects\Droplet-projects\droplet-island\scripts\follow-mixtape.ps1'
     if ($NoIsland) {
-        Write-Host "Droplet Island not started (-NoIsland): its own release will pick up Mixtape $version"
+        Write-Host "Droplet Island not started (-NoIsland): publish Mixtape $version there with scripts/follow-mixtape.ps1"
     }
     elseif (Test-Path -LiteralPath $follow) {
         Start-Process pwsh -ArgumentList '-NoProfile', '-File', $follow -WindowStyle Hidden
-        Write-Host "Droplet Island release started in the background ($follow)"
+        Write-Host "Publishing the island's extension started in the background ($follow)"
     }
     else {
-        Write-Warning "Droplet Island not released: $follow is missing"
+        Write-Warning "The island's extension is not published: $follow is missing"
     }
 }
 finally {
