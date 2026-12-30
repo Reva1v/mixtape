@@ -31,7 +31,7 @@ Done when both homes are shot, looked at and clean, in ru and in the longest of 
 
 ## Droplet Island verification (before every release for the PC)
 
-Mixtape is the island's downloadable extension: what is released here is in the owner's island an hour later. So the very
+Mixtape is the island's downloadable extension: what is released here reaches the owner's island by itself within a day (its daily check; at once by Settings, «Extensions»). So the very
 build is tried there first (owner, 2026-12-30). On the clean version commit, from the repo root, no Mixtape running:
 
 1. **Build the package**: `pwsh scripts/ext-package.ps1 -Out <scratchpad>/pkg` (about 7 minutes; the folder must not exist).
