@@ -504,6 +504,11 @@ impl Core {
                 let session = self.open_session()?;
                 session.engine().map_err(|e| e.message)?;
                 self.install_media(&session);
+                // A restored engine may say nothing: its minute of pause starts here.
+                let paused = session
+                    .running_player()
+                    .is_none_or(|p| !is_playing(p.state().status));
+                self.arm_pause(paused, Owner::Playing);
                 Ok(())
             }
             Action::Park => {
@@ -782,26 +787,32 @@ impl Core {
         }
     }
 
-    /// The player's state (its event thread: no call into the player here).
-    pub fn on_state(self: &Arc<Self>, state: &PlaybackState) {
-        let paused = !is_playing(state.status);
-        let owner = self.owner();
+    /// Starts the minute of pause when one begins, and lets the engine go after it.
+    fn arm_pause(self: &Arc<Self>, paused: bool, owner: Owner) {
         let minute = self
             .pause
             .lock()
             .expect("pause clock poisoned")
             .state(paused, owner);
-        if let Some(generation) = minute {
-            let core = self.clone();
-            tauri::async_runtime::spawn(async move {
-                if after_pause(&core.pause, generation).await {
-                    let _ = tauri::async_runtime::spawn_blocking(move || {
-                        core.feed(Event::PausedLong, None)
-                    })
-                    .await;
-                }
-            });
-        }
+        let Some(generation) = minute else {
+            return;
+        };
+        let core = self.clone();
+        tauri::async_runtime::spawn(async move {
+            if after_pause(&core.pause, generation).await {
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    core.feed(Event::PausedLong, None)
+                })
+                .await;
+            }
+        });
+    }
+
+    /// The player's state (its event thread: no call into the player here).
+    pub fn on_state(self: &Arc<Self>, state: &PlaybackState) {
+        let paused = !is_playing(state.status);
+        let owner = self.owner();
+        self.arm_pause(paused, owner);
         // Sound started past the commands (a media key): the user's action too.
         let woke = !paused && matches!(owner, Owner::Idle | Owner::Parked);
         let core = self.clone();
