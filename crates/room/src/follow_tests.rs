@@ -487,3 +487,38 @@ fn a_delay_of_five_seconds_is_learned_and_a_longer_one_is_not() {
         assert_eq!(f.start_delay_ms(), learned, "{late}");
     }
 }
+
+#[test]
+fn a_jump_that_waited_for_the_network_teaches_nothing() {
+    for (late, learned) in [(500, 500), (501, 0), (4_000, 0)] {
+        let mut f = settled(0);
+        let mut p = plan();
+        p.anchor_pos_ms += 60_000;
+        p.revision += 1;
+        assert!(matches!(f.step(20_000, Some(1), &p, 0), Correction::JumpTo(_)));
+        let at = |now: u64| Some(p.position(now) - late);
+        f.step(25_000, at(25_000), &p, 0);
+        f.step(26_000, at(26_000), &p, 0);
+        assert_eq!(f.jump_delay_ms(), learned, "{late} ms late");
+    }
+}
+
+#[test]
+fn corrections_in_one_track_come_ever_less_often() {
+    let mut f = settled(0);
+    let mut jumps = Vec::new();
+    // Every jump helps for a while, then he runs dry again.
+    let mut good = 0;
+    for now in (2_000..200_000).step_by(500) {
+        let diff = if now < good { 0 } else { -900 };
+        if matches!(step(&mut f, now, diff), Correction::JumpTo(_)) {
+            jumps.push(now);
+            good = now + 7_000;
+        }
+    }
+    let spaces: Vec<u64> = jumps.windows(2).map(|w| w[1] - w[0]).collect();
+    assert!(spaces.len() >= 3, "{jumps:?}");
+    for (i, s) in spaces.iter().enumerate() {
+        assert!(*s >= JUMP_SPACING_MS << i.min(4), "{jumps:?}");
+    }
+}

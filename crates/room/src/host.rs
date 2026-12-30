@@ -88,6 +88,8 @@ pub struct Host {
     queue_dirty: bool,
     added_by: HashMap<u64, String>,
     plan: Option<Plan>,
+    /// The length of the plan's item, 0 when unknown.
+    length: u64,
     plan_sent: u64,
     members_dirty: bool,
     members_sent: u64,
@@ -105,6 +107,7 @@ impl Host {
     pub fn new(name: String, secret: [u8; 16]) -> Self {
         Self {
             ticked: 0,
+            length: 0,
             dead: HashSet::new(),
             name,
             secret,
@@ -537,6 +540,7 @@ impl Host {
             (Some(old), Some(new)) => same_course(old, new, now),
             _ => false,
         };
+        self.length = spot.duration_ms;
         if !kept {
             self.revision += 1;
             self.plan = planned.map(|p| Plan { revision: self.revision, ..p });
@@ -571,13 +575,20 @@ impl Host {
     fn plan_from(&self, now: u64, spot: &crate::deck::Spot) -> Option<Plan> {
         let item = spot.item?;
         let track = self.queue.iter().find(|q| q.item == item)?.track.id.clone();
-        // A stall of the host is his own: the others play on, and he catches up by himself or
-        // moves the plan when the sound is back.
-        if spot.state == Playing::Stalled
-            && let Some(p) = self.plan.as_ref().filter(|p| p.item == item && p.playing)
-        {
-            return Some(p.clone());
-        }
+        let here = self.plan.as_ref().filter(|p| p.item == item);
+        let playing = match spot.state {
+            Playing::Playing if spot.heard || spot.live => true,
+            // Said to play, but no sound yet: a track just picked is waited for, or the others
+            // would start, and be thrown back once it is there (bug room-stutter).
+            Playing::Playing => here.map_or_else(|| self.ran_out(now), |p| p.playing),
+            // A stall of the host is his own: the others play on, and he moves the plan when the
+            // sound is back.
+            Playing::Stalled | Playing::Loading => match here.filter(|p| p.playing) {
+                Some(p) => return Some(p.clone()),
+                None => false,
+            },
+            _ => false,
+        };
         Some(Plan {
             epoch: self.epoch,
             revision: self.revision,
@@ -585,7 +596,14 @@ impl Host {
             track,
             anchor_pos_ms: spot.pos_ms,
             anchor_at: now,
-            playing: spot.state == Playing::Playing,
+            playing,
+        })
+    }
+
+    /// The plan's item came to its end by itself: the next one follows without a gap.
+    fn ran_out(&self, now: u64) -> bool {
+        self.plan.as_ref().is_some_and(|p| {
+            p.playing && (self.length == 0 || p.position(now).saturating_add(crate::BORDER_MS) >= self.length)
         })
     }
 
