@@ -140,7 +140,16 @@ mod tests {
             .split_whitespace()
             .next()
             .unwrap();
-        install(&dir.path().join("tools"), &staged, version, sha, 1, false, KEY).unwrap();
+        install(
+            &dir.path().join("tools"),
+            &staged,
+            version,
+            sha,
+            1,
+            false,
+            KEY,
+        )
+        .unwrap();
         dir
     }
 
