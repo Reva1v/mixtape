@@ -213,3 +213,5 @@ Mixtape is an independent project. It is not affiliated with, endorsed or sponso
 ## License
 
 Mixtape is free software under the [GNU General Public License v3.0 or later](LICENSE). Bundled and used third-party components and their licenses are listed in [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md).
+
+The license covers the code, not the «Mixtape» name, logo and icon: a modified or sold version needs its own, see [`TRADEMARK.md`](TRADEMARK.md).
