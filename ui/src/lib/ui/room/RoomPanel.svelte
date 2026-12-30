@@ -3,21 +3,21 @@
   // with the same movement, also over the full-screen player. One page per state of the room;
   // the old page folds away while the new one unfolds, so the panel's height never jumps.
   import { onMount, tick } from "svelte";
-  import { slide } from "svelte/transition";
+  import { fade, slide } from "svelte/transition";
   import { t } from "$lib/i18n";
   import { rise, springCurve, springs } from "$lib/motion";
   import { escapeLayer } from "$lib/stores/escape";
   import { layout } from "$lib/stores/layout.svelte";
   import { toasts } from "$lib/stores/overlay.svelte";
   import { room, shortName, type RoomStore } from "$lib/stores/room.svelte";
-  import { resetRoomUi, roomUi } from "./panel.svelte";
+  import { inviteQr, resetRoomUi, roomUi, type InviteQr } from "./panel.svelte";
   import RoomMembers from "./RoomMembers.svelte";
   import RoomStart from "./RoomStart.svelte";
   import IconClose from "~icons/solar/close-circle-linear";
   import IconCopy from "~icons/solar/copy-linear";
   import IconLoader from "~icons/lucide/loader-circle";
 
-  let { store = room }: { store?: RoomStore } = $props();
+  let { store = room, qr = inviteQr }: { store?: RoomStore; qr?: InviteQr } = $props();
 
   const titleId = $props.id();
   const smooth = springCurve(springs.smooth);
@@ -50,8 +50,11 @@
       const at = document.activeElement;
       if (at === document.body || root?.contains(at)) opener?.focus?.({ preventScroll: true });
       resetRoomUi();
+      qr.shown = false;
     };
   });
+  // A new room, or none: the old code goes.
+  $effect(() => qr.follow(view.invite));
   // Once in a room the pasted invitation is spent; a join that failed keeps it for another try.
   $effect(() => {
     if (page === "host" || page === "guest") resetRoomUi();
@@ -188,6 +191,39 @@
                 <button type="button" class="{primary} mt-2 w-full" data-room-copy data-room-autofocus onclick={copyInvite}>
                   <IconCopy class="size-4" />{t.room.copy}
                 </button>
+                <button type="button" class="{secondary} mt-2 w-full" data-room-qr-toggle aria-expanded={qr.shown} onclick={() => qr.toggle()}>
+                  {qr.shown ? t.room.qrHide : t.room.qrShow}
+                </button>
+                {#if qr.shown}
+                  <!-- The card's room is taken at once, so nothing moves when the code arrives. -->
+                  <div transition:slide={smooth} onintroend={(e) => e.currentTarget.scrollIntoView({ block: "nearest", behavior: "smooth" })}>
+                    <div class="pt-3">
+                      <div class="relative mx-auto size-[224px]" data-room-qr>
+                        {#if qr.svg}
+                          <!-- Black on white with the quiet zone, whatever the theme: phones read it best. -->
+                          <div
+                            class="absolute inset-0 overflow-hidden rounded-[10px] bg-white [&>svg]:block [&>svg]:size-full"
+                            role="img"
+                            aria-label={t.room.qrName}
+                            in:fade={{ duration: 200 }}
+                          >
+                            {@html qr.svg}
+                          </div>
+                        {:else}
+                          <div class="absolute inset-0 grid place-items-center rounded-[10px] bg-fill-1 px-5 text-center ring-1 ring-line" role="status">
+                            {#if qr.failed}
+                              <p class="text-[12.5px] leading-snug text-ink-2" data-room-qr-failed>{t.room.qrFailed}</p>
+                            {:else}
+                              <IconLoader class="size-6 animate-spin text-ink-2" />
+                            {/if}
+                          </div>
+                        {/if}
+                      </div>
+                      <!-- Hidden, not removed, when there is no code: its room stays. -->
+                      <p class="mt-2 text-center text-[11.5px] leading-snug text-ink-3" class:invisible={qr.failed} data-room-qr-hint>{t.room.qrHint}</p>
+                    </div>
+                  </div>
+                {/if}
                 <p class="mt-1.5 text-[11.5px] leading-snug text-ink-3">{t.room.noticeHost}</p>
               </div>
             {/if}

@@ -147,6 +147,7 @@ enum Command {
     Toggle,
     Seek(u64),
     Volume(f32),
+    Mute(bool),
     Fader {
         level: f32,
         ms: u32,
@@ -252,6 +253,12 @@ impl Engine {
     /// User volume 0…1 (perceptual curve applied here).
     pub fn set_volume(&self, v: f32) {
         self.send(Command::Volume(v));
+    }
+
+    /// Plays on without sound (50 ms ramp) or with it again. Apart from the volume and the
+    /// sleep fader, and kept over loads and new devices.
+    pub fn set_muted(&self, muted: bool) {
+        self.send(Command::Mute(muted));
     }
 
     /// The sleep fader: moves an output level, separate from [`Engine::set_volume`] and never
@@ -437,6 +444,8 @@ struct State {
     volume: f32,
     /// Where the sleep fader is heading (0…1); the callback owns the actual level.
     fader: f32,
+    /// Every output plays without sound ([`Engine::set_muted`]).
+    muted: bool,
     /// Sources play at their `gain_db` (else at unity).
     normalize: bool,
     seq: u64,
@@ -492,6 +501,7 @@ impl State {
             playing: false,
             volume: 1.0,
             fader: 1.0,
+            muted: false,
             normalize: true,
             seq: 0,
             need_next_sent: false,
@@ -674,6 +684,12 @@ impl State {
                     o.shared
                         .volume
                         .store(self.volume.to_bits(), Ordering::Relaxed);
+                }
+            }
+            Command::Mute(on) => {
+                self.muted = on;
+                if let Some(o) = &self.out {
+                    o.shared.muted.store(on, Ordering::Release);
                 }
             }
             Command::Fader { level, ms } => self.set_fader(level, ms),
@@ -1172,6 +1188,8 @@ impl State {
                     // A new device starts at full level: bring it to where the old one was.
                     out.shared.set_fader(self.fader, 0);
                 }
+                // Before anything is pushed to it: nothing is heard from a muted player.
+                out.shared.muted.store(self.muted, Ordering::Release);
                 self.out = Some(out);
                 self.written = 0;
                 self.underruns_seen = 0;
@@ -2847,6 +2865,111 @@ mod tests {
         assert_eq!(dev.opened(), 2, "rebuilt after the device error");
         let heard = play_ms(&mut st, &dev, 100);
         assert!(peak(&heard) < 1e-6, "the new device starts at the old target");
+    }
+
+    // ----- mute (a pause the system made for a room's host) -----
+
+    /// Frames of the 50 ms mute ramp, as samples.
+    const MUTE_RAMP: usize = RATE as usize / 20 * 2;
+
+    #[test]
+    fn muting_ramps_to_silence_while_the_position_goes_on() {
+        let (mut st, _rx, dev) = engine();
+        load(&mut st, A, 0, true);
+        st.turn();
+        assert!(peak(&play_ms(&mut st, &dev, 100)) > 0.05, "the fixture is audible");
+        let before = position(&st).unwrap().1;
+        st.handle(Command::Mute(true));
+        let during = play_ms(&mut st, &dev, 200);
+        assert!(peak(&during[..MUTE_RAMP / 2]) > 0.02, "a ramp, not a cut");
+        assert!(peak(&during[MUTE_RAMP + 2..]) == 0.0, "silent once the ramp is over");
+        let at = position(&st).unwrap().1;
+        assert!(at >= before + 190, "{before} -> {at}");
+        st.handle(Command::Mute(false));
+        let after = play_ms(&mut st, &dev, 200);
+        assert!(peak(&after[..200]) < 0.01, "back over a ramp");
+        assert!(peak(&after[MUTE_RAMP..]) > 0.05);
+    }
+
+    #[test]
+    fn mute_outlasts_a_seek_the_next_track_and_a_new_device() {
+        let (mut st, _rx, dev) = engine();
+        load(&mut st, A, 0, true);
+        st.handle(Command::SetNext(Some(src(B, true))));
+        st.turn();
+        play_ms(&mut st, &dev, 50);
+        st.handle(Command::Mute(true));
+        play_ms(&mut st, &dev, 100);
+
+        flushing(&mut st, &dev, |st| st.handle(Command::Seek(500)));
+        assert!(peak(&play_ms(&mut st, &dev, 200)) == 0.0, "after a seek");
+
+        // Over the gapless border.
+        assert!(peak(&play_ms(&mut st, &dev, 1_500)) == 0.0, "the next track");
+        assert_eq!(position(&st).unwrap().0, B);
+
+        st.out.as_ref().unwrap().shared.failed.store(true, Ordering::Release);
+        st.turn();
+        assert_eq!(dev.opened(), 2, "rebuilt after the device error");
+        assert!(peak(&play_ms(&mut st, &dev, 200)) == 0.0, "not even the start of the new device");
+
+        flushing(&mut st, &dev, |st| load(st, A, 0, true));
+        assert!(peak(&play_ms(&mut st, &dev, 200)) == 0.0, "a new load");
+    }
+
+    #[test]
+    fn muting_before_the_device_exists_lets_nothing_out() {
+        let (mut st, _rx, dev) = engine();
+        load(&mut st, A, 0, false);
+        st.handle(Command::Mute(true));
+        st.handle(Command::Play);
+        st.turn();
+        assert!(peak(&play_ms(&mut st, &dev, 200)) == 0.0);
+        assert!(position(&st).unwrap().1 >= 190);
+    }
+
+    #[test]
+    fn mute_leaves_volume_and_the_sleep_fader_alone() {
+        let (mut st, _rx, dev) = engine();
+        load(&mut st, A, 0, true);
+        st.turn();
+        play_ms(&mut st, &dev, 50);
+        st.handle(Command::Volume(0.5));
+        play_ms(&mut st, &dev, 50);
+        // A fade that runs meanwhile goes on to its end.
+        st.handle(Command::Mute(true));
+        st.handle(Command::Fader { level: 0.5, ms: 300 });
+        assert!(peak(&play_ms(&mut st, &dev, 500)[MUTE_RAMP + 2..]) == 0.0);
+        assert_eq!((st.volume, st.fader), (volume_curve(0.5), 0.5));
+        let shared = &st.out.as_ref().unwrap().shared;
+        assert_eq!(f32::from_bits(shared.volume.load(Ordering::Relaxed)), volume_curve(0.5));
+        st.handle(Command::Mute(false));
+        play_ms(&mut st, &dev, 100);
+        let half = peak(&play_ms(&mut st, &dev, 100));
+        st.handle(Command::Fader { level: 1.0, ms: 0 });
+        play_ms(&mut st, &dev, 50);
+        let full = peak(&play_ms(&mut st, &dev, 100));
+        let want = volume_curve(0.5);
+        assert!((half / full - want).abs() < 0.05, "{half} / {full} vs {want}");
+    }
+
+    #[test]
+    fn an_unmute_right_after_a_pause_is_never_heard() {
+        let (mut st, _rx, dev) = engine();
+        load(&mut st, A, 0, true);
+        st.turn();
+        play_ms(&mut st, &dev, 50);
+        st.handle(Command::Mute(true));
+        play_ms(&mut st, &dev, 100);
+        // Both before the device asks again: the pause still has its ramp to run.
+        st.handle(Command::Pause);
+        st.handle(Command::Mute(false));
+        let mut pcm = Vec::new();
+        step(&mut st, &dev, Duration::from_millis(200), &mut pcm);
+        assert!(peak(&pcm) == 0.0, "{}", peak(&pcm));
+        st.handle(Command::Play);
+        st.turn();
+        assert!(peak(&play_ms(&mut st, &dev, 200)) > 0.05, "play brings the sound back");
     }
 
     #[test]

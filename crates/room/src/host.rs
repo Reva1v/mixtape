@@ -46,6 +46,7 @@ struct Stranger {
     since: u64,
     /// Said who he is and knows the secret.
     name: Option<String>,
+    beats: bool,
 }
 
 #[derive(Debug)]
@@ -57,7 +58,18 @@ struct Guest {
     relay: bool,
     state: Listening,
     away_since: Option<u64>,
+    /// When anything last came from him.
+    heard: u64,
+    /// He pings often: [`crate::SILENCE_MS`] for him, [`crate::OLD_SILENCE_MS`] otherwise.
+    beats: bool,
     bucket: TokenBucket,
+}
+
+impl Guest {
+    /// How long he may say nothing.
+    fn patience(&self) -> u64 {
+        if self.beats { crate::SILENCE_MS } else { crate::OLD_SILENCE_MS }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,12 +95,17 @@ pub struct Host {
     guests: Vec<Guest>,
     removed: HashSet<[u8; 32]>,
     next_id: u32,
+    ticked: u64,
+    /// Closed for silence: not waited for.
+    dead: HashSet<Conn>,
 }
 
 impl Host {
     #[must_use]
     pub fn new(name: String, secret: [u8; 16]) -> Self {
         Self {
+            ticked: 0,
+            dead: HashSet::new(),
             name,
             secret,
             epoch: 1,
@@ -158,6 +175,12 @@ impl Host {
 
     // ---------- connections ----------
 
+    /// Asked once for a connection to close: `true` when it said nothing any more, so that
+    /// nothing is to be waited for on it.
+    pub fn is_dead(&mut self, conn: Conn) -> bool {
+        self.dead.remove(&conn)
+    }
+
     pub fn connected(&mut self, now: u64, conn: Conn, key: [u8; 32], relay: bool) -> Vec<Out> {
         if self.strangers.len() >= MAX_WAITING {
             return vec![Out::Close(conn)];
@@ -169,6 +192,7 @@ impl Host {
                 relay,
                 since: now,
                 name: None,
+                beats: false,
             },
         );
         Vec::new()
@@ -210,6 +234,9 @@ impl Host {
         let Some(at) = self.guests.iter().position(|g| g.conn == Some(conn)) else {
             return Vec::new();
         };
+        if let Some(g) = self.guests.get_mut(at) {
+            g.heard = now;
+        }
         match message {
             Message::Ping { t1 } => vec![Out::Send(conn, Message::Pong { t1, t2: now, t3: now })],
             Message::Status { state, .. } => {
@@ -237,7 +264,7 @@ impl Host {
     }
 
     fn stranger_says(&mut self, now: u64, conn: Conn, message: Message) -> Vec<Out> {
-        let Message::Hello { rev, name, secret, .. } = message else {
+        let Message::Hello { rev, name, secret, beats, .. } = message else {
             return Vec::new();
         };
         let Some(s) = self.strangers.get(&conn) else {
@@ -262,6 +289,8 @@ impl Host {
             let old = g.conn.replace(conn);
             g.relay = relay;
             g.away_since = None;
+            g.heard = now;
+            g.beats = beats;
             g.state = Listening::Loading;
             g.bucket = TokenBucket::new(now);
             self.strangers.remove(&conn);
@@ -278,6 +307,7 @@ impl Host {
         if let Some(s) = self.strangers.get_mut(&conn) {
             s.name = Some(name.clone());
             s.since = now;
+            s.beats = beats;
         }
         vec![
             Out::Send(conn, Message::Wait { rev: REVISION }),
@@ -326,6 +356,8 @@ impl Host {
             relay: s.relay,
             state: Listening::Loading,
             away_since: None,
+            heard: now,
+            beats: s.beats,
             bucket: TokenBucket::new(now),
         });
         self.members_dirty = true;
@@ -480,6 +512,13 @@ impl Host {
 
     /// A few times a second, and after anything the player did.
     pub fn tick(&mut self, now: u64, deck: &dyn HostDeck) -> Vec<Out> {
+        // Woken up: what the guests sent meanwhile is read first.
+        if now.saturating_sub(self.ticked) > crate::WAKE_GAP_MS {
+            for g in &mut self.guests {
+                g.heard = g.heard.max(now.saturating_sub(g.patience() - crate::WAKE_GRACE_MS));
+            }
+        }
+        self.ticked = now;
         let mut out = self.expire(now);
         let mut whole = false;
         let spot = deck.spot();
@@ -588,6 +627,19 @@ impl Host {
             if named {
                 out.push(Out::Changed);
             }
+        }
+        // A dead link: closed, and the member keeps his place as after any cut.
+        for g in &mut self.guests {
+            if now.saturating_sub(g.heard) <= g.patience() {
+                continue;
+            }
+            let Some(conn) = g.conn.take() else { continue };
+            g.state = Listening::Offline;
+            g.away_since = Some(now);
+            self.members_dirty = true;
+            self.dead.insert(conn);
+            out.push(Out::Close(conn));
+            out.push(Out::Changed);
         }
         while let Some(at) = self
             .guests

@@ -12,4 +12,5 @@
 - [X] T09 All gates; build without the feature; island builds
 - [X] T10 Release, notes (PC 0.15.0, 2026-12-25)
 - [X] T11 (closed by the owner 2026-12-25) **owner** listens with the friend (two real players in sync)
-- [ ] T12 The phone side in `../mixtape-android` and the QR code (FR-001, FR-002, FR-003), after T11
+- [ ] T12 The phone side in `../mixtape-android` and the QR code (FR-001, FR-002, FR-003), after T11: [plan-phone.md](plan-phone.md),
+  [tasks-phone.md](tasks-phone.md), and `specs/030-listening-rooms` there

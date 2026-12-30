@@ -5,8 +5,8 @@ use super::deck::Deck;
 use super::net::Outbox;
 use super::{RoomMember, RoomPhase, RoomRequest, RoomView, text};
 use mixtape_core::TrackId;
-use mixtape_player::UserAction;
-use mixtape_room::deck::GuestDeck;
+use mixtape_player::{Status, UserAction};
+use mixtape_room::deck::{GuestDeck, HostDeck, Playing};
 use mixtape_room::guest::{self, End, Guest, Press};
 use mixtape_room::host::{self, Host};
 use mixtape_room::wire::{ByeReason, Link, Listening, Member, Message};
@@ -30,6 +30,35 @@ pub enum Ev {
     Admit(u32, bool),
     Remove(u32),
     HostOnly(bool),
+    /// The device moved to another network.
+    NetworkChanged,
+    /// The system takes the sound; answered with whether the room took the pause. `ours`: it
+    /// took the one before, which the system has not ended yet.
+    SystemPause { ask: Ask, ours: bool },
+    /// The system gives it back.
+    SystemResume(Ask),
+    /// The user pressed play; answered with whether he was held.
+    Unhold(Ask),
+}
+
+/// A question to the room that its asker may give up on.
+pub struct Ask {
+    answer: SyncSender<bool>,
+    /// Set by whoever comes first: the room that carries it out, or the asker who gives up.
+    taken: Arc<AtomicBool>,
+}
+
+impl Ask {
+    pub fn new() -> (Self, Receiver<bool>, Arc<AtomicBool>) {
+        let (answer, rx) = sync_channel(1);
+        let taken = Arc::new(AtomicBool::new(false));
+        (Self { answer, taken: taken.clone() }, rx, taken)
+    }
+
+    /// Where to answer, or `None` when nobody waits for it to be done any more.
+    pub fn take(self) -> Option<SyncSender<bool>> {
+        (!self.taken.swap(true, Ordering::SeqCst)).then_some(self.answer)
+    }
 }
 
 /// Set when the user ends or leaves the room; answered when it is done. Not an event, so that no
@@ -37,12 +66,12 @@ pub enum Ev {
 type Leave = Arc<Mutex<Option<SyncSender<()>>>>;
 
 #[derive(Clone)]
-pub struct Inbox(SyncSender<Ev>, Leave, Arc<AtomicBool>);
+pub struct Inbox(SyncSender<Ev>, Leave, Arc<AtomicBool>, Arc<tokio::sync::Notify>);
 
 impl Inbox {
     pub fn channel() -> (Self, Receiver<Ev>) {
         let (tx, rx) = sync_channel(INBOX);
-        (Self(tx, Leave::default(), Arc::default()), rx)
+        (Self(tx, Leave::default(), Arc::default(), Arc::default()), rx)
     }
 
     /// Ends the room and waits until it is over, `limit` at most.
@@ -50,6 +79,18 @@ impl Inbox {
         let (tx, rx) = sync_channel(1);
         *self.1.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
         let _ = rx.recv_timeout(limit);
+    }
+
+    /// Tells the network side and the room that the device moved to another network. Never
+    /// blocks; many calls in a row are as good as one.
+    pub fn network_changed(&self) {
+        self.3.notify_one();
+        self.send(Ev::NetworkChanged);
+    }
+
+    /// Resolves when the network changed since the last time.
+    pub async fn network(&self) {
+        self.3.notified().await;
     }
 
     pub fn is_over(&self) -> bool {
@@ -81,6 +122,10 @@ pub trait Stage: Send + Sync + 'static {
     fn unknown(&self, tracks: Vec<TrackId>);
     /// The room is over; nothing of it is called afterwards.
     fn closed(&self);
+    /// The room's clock ([`Shell::now_ms`](crate::Shell::now_ms)).
+    fn now_ms(&self) -> u64 {
+        crate::monotonic_ms()
+    }
 }
 
 pub enum Role {
@@ -91,26 +136,33 @@ pub enum Role {
 struct Actor {
     deck: Deck,
     stage: Arc<dyn Stage>,
-    started: Instant,
+    /// The stage's clock when the room began.
+    started: u64,
     outs: HashMap<u32, Outbox>,
     shown: Option<RoomView>,
     inbox: Inbox,
     /// A guest: his own connection, relayed or not.
     relay: bool,
     next_tick: Instant,
+    /// Held by a pause of the system (a muted host, a guest who stepped aside): the player's
+    /// [`stops`](mixtape_player::Player::stops) when it began, by which a guest's kept pause
+    /// is told. A host's hold does not end by a pause.
+    held: Option<u64>,
 }
 
 /// Runs the room until it ends; `over` stops the network side when dropped.
 pub fn run(role: Role, deck: Deck, stage: Arc<dyn Stage>, inbox: Inbox, rx: Receiver<Ev>, over: tokio::sync::watch::Sender<bool>) {
+    let started = stage.now_ms();
     let mut a = Actor {
         deck,
         stage,
-        started: Instant::now(),
+        started,
         outs: HashMap::new(),
         shown: None,
         inbox,
         relay: false,
         next_tick: Instant::now(),
+        held: None,
     };
     let (ended, answer) = match role {
         Role::Host { room, invite } => a.host(*room, invite, &rx),
@@ -131,7 +183,7 @@ type Ended = (Option<String>, Option<SyncSender<()>>);
 
 impl Actor {
     fn now(&self) -> u64 {
-        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
+        self.stage.now_ms().saturating_sub(self.started)
     }
 
     /// The next event, or `None` when a tick is due: events, however many, do not put it off.
@@ -173,6 +225,7 @@ impl Actor {
             }
             let ev = self.next(rx);
             let now = self.now();
+            let mut reply = None;
             // Messages carry times of at most a day.
             if now >= mixtape_room::MAX_TIME_MS {
                 break None;
@@ -195,21 +248,92 @@ impl Actor {
                 Ok(Some(Ev::Admit(id, allow))) => room.admit(now, id, allow),
                 Ok(Some(Ev::Remove(id))) => room.remove(id),
                 Ok(Some(Ev::HostOnly(on))) => room.set_host_only(on),
-                Ok(Some(Ev::Press(_))) => Vec::new(),
+                Ok(Some(Ev::Press(_) | Ev::NetworkChanged)) => Vec::new(),
+                Ok(Some(Ev::SystemPause { ask, ours })) => {
+                    if let Some(tx) = ask.take() {
+                        reply = Some((tx, self.hold_host(&room, ours)));
+                    }
+                    Vec::new()
+                }
+                Ok(Some(Ev::SystemResume(ask))) => {
+                    if let Some(tx) = ask.take() {
+                        reply = Some((tx, self.unmute()));
+                    }
+                    Vec::new()
+                }
+                Ok(Some(Ev::Unhold(ask))) => {
+                    if let Some(tx) = ask.take() {
+                        let held = self.unmute();
+                        // A track that is opening starts by itself; «play» would call it playing
+                        // already, and the others would run ahead of its sound.
+                        let status = self.deck.player.state().status;
+                        let on_its_way = self.deck.player.is_opening()
+                            || matches!(status, Status::Playing | Status::Loading | Status::Buffering);
+                        // The room may have paused meanwhile, or have nothing at all.
+                        if held && !on_its_way && self.deck.player.spot().current.is_some() {
+                            self.deck.player.play();
+                        }
+                        reply = Some((tx, held));
+                    }
+                    Vec::new()
+                }
                 Ok(None) => room.tick(now, &self.deck),
                 Err(()) => break None,
             };
             self.host_out(out, now, &mut room);
             self.complete();
-            let view = host_view(&room, &invite);
+            // A pause made meanwhile, by a guest, by him or by the sleep timer, ends no hold:
+            // the room is paused and this phone stays silent, whoever presses «play» next.
+            if room.members().len() < 2 {
+                self.release_paused();
+            }
+            let view = RoomView { held: self.held.is_some(), ..host_view(&room, &invite) };
             self.show(view);
+            answer_to(reply);
         };
+        self.release_paused();
         let out = room.end();
         let now = self.now();
         self.host_out(out, now, &mut room);
         self.deck.player.set_plain_transitions(false);
         let ended = answer.is_none().then(|| text::end(End::Ended));
         (ended, answer)
+    }
+
+    /// A host with somebody listening is held whatever his player does, paused or idle too: a
+    /// guest's «play» must not make this phone sound during a call. Muted, the player goes on
+    /// as the room's clock, queue, autoplay and gapless order. A host alone is the shell's to
+    /// pause; `ours`: a second pause before the first was ended; stopped meanwhile (the last
+    /// guest left), there is nothing to pause nor to start again.
+    fn hold_host(&mut self, room: &Host, ours: bool) -> bool {
+        if self.held.is_some() {
+            return true;
+        }
+        if room.members().len() < 2 {
+            // A track that is opening will sound, whatever the status says meanwhile.
+            let sounds = self.deck.player.is_opening()
+                || matches!(HostDeck::spot(&self.deck).state, Playing::Playing | Playing::Loading | Playing::Stalled);
+            return !sounds && ours;
+        }
+        self.held = Some(self.deck.player.stops());
+        self.deck.player.set_muted(true);
+        true
+    }
+
+    /// Ends a host's hold with the sound back.
+    fn unmute(&mut self) -> bool {
+        let held = self.held.take().is_some();
+        if held {
+            self.deck.player.set_muted(false);
+        }
+        held
+    }
+
+    /// Ends a host's hold because there is nobody to play for.
+    fn release_paused(&mut self) {
+        if self.held.take().is_some() {
+            pause_then_unmute(&*self.deck.player);
+        }
     }
 
     fn host_out(&mut self, out: Vec<host::Out>, now: u64, room: &mut Host) {
@@ -222,7 +346,12 @@ impl Actor {
                     }
                 }
                 host::Out::Close(conn) => {
-                    self.outs.remove(&conn);
+                    let dead = room.is_dead(conn);
+                    if let Some(link) = self.outs.remove(&conn)
+                        && dead
+                    {
+                        link.cut();
+                    }
                 }
                 host::Out::Note(n) => self.stage.toast(text::note(&n)),
                 host::Out::Changed => {}
@@ -235,6 +364,8 @@ impl Actor {
     fn guest(&mut self, mut room: Guest, host_name: Option<String>, again: &tokio::sync::Notify, rx: &Receiver<Ev>) -> Ended {
         // Only the newest connection counts: an old one may end late.
         let mut current: Option<u32> = None;
+        // Cut for its silence: the next dial waits until it is gone.
+        let mut closing: Option<u32> = None;
         let mut taken = false;
         let ended = loop {
             if let Some(tx) = self.inbox.leaving() {
@@ -243,8 +374,10 @@ impl Actor {
             let ev = self.next(rx);
             let now = self.now();
             let mut state = false;
+            let mut reply = None;
             let out = match ev {
                 Ok(Some(Ev::Connected { conn, relay, out, .. })) => {
+                    closing = None;
                     self.outs.clear();
                     self.outs.insert(conn, out);
                     current = Some(conn);
@@ -268,7 +401,50 @@ impl Actor {
                     }
                     room.lost(now)
                 }
+                Ok(Some(Ev::Gone { conn })) if closing == Some(conn) => {
+                    closing = None;
+                    again.notify_one();
+                    Vec::new()
+                }
                 Ok(Some(Ev::Press(p))) => room.press(now, p, &self.deck),
+                // Once let in, a pause of the system is never the shell's to make: its «pause»
+                // would be asked of the whole room.
+                Ok(Some(Ev::SystemPause { ask, .. })) => match ask.take() {
+                    Some(tx) if room.is_admitted() => {
+                        reply = Some((tx, true));
+                        let new = !room.is_aside();
+                        let out = room.press(now, Press::Aside, &self.deck);
+                        if new && room.is_aside() {
+                            self.held = Some(self.deck.player.stops());
+                        }
+                        out
+                    }
+                    Some(tx) => {
+                        reply = Some((tx, false));
+                        Vec::new()
+                    }
+                    None => Vec::new(),
+                },
+                Ok(Some(Ev::SystemResume(ask))) => match ask.take() {
+                    Some(tx) => {
+                        reply = Some((tx, room.is_aside()));
+                        room.press(now, Press::Back, &self.deck)
+                    }
+                    None => Vec::new(),
+                },
+                Ok(Some(Ev::Unhold(ask))) => match ask.take() {
+                    Some(tx) => {
+                        let held = room.is_aside();
+                        reply = Some((tx, held));
+                        if held { room.press(now, Press::Play, &self.deck) } else { Vec::new() }
+                    }
+                    None => Vec::new(),
+                },
+                Ok(Some(Ev::NetworkChanged)) => {
+                    // Other delays on the new path: the common time is measured anew.
+                    room.path_changed(now);
+                    Vec::new()
+                }
                 Err(()) => break (None, None),
                 Ok(None) => room.tick(now, &self.deck),
                 Ok(Some(_)) => Vec::new(),
@@ -287,6 +463,16 @@ impl Actor {
                     }
                     guest::Out::Note(n) => self.stage.toast(text::note(&n)),
                     guest::Out::Changed => {}
+                    // The link is gone before he dials again (iroh #4600).
+                    guest::Out::Silent => {
+                        tracing::info!("the room's host was not heard from: dialling again");
+                        self.outs.values().for_each(Outbox::cut);
+                        self.outs.clear();
+                        closing = current.take();
+                        if closing.is_none() {
+                            again.notify_one();
+                        }
+                    }
                     guest::Out::Over(e) => over = Some(text::end(e)),
                 }
             }
@@ -301,8 +487,13 @@ impl Actor {
                 self.deck.set_queue(room.deck_queue());
                 self.complete();
             }
+            // The sleep timer ran out (or found him stopped): he stays stopped.
+            if room.is_aside() && self.held.is_some_and(|stops| stops != self.deck.player.stops()) {
+                room.keep_pause();
+            }
             let view = self.guest_view(&room, host_name.as_deref());
             self.show(view);
+            answer_to(reply);
         };
         let bye = Message::Bye { reason: ByeReason::Left };
         for b in self.outs.values() {
@@ -335,6 +526,7 @@ impl Actor {
             can_control: room.may_control(),
             unsynced: room.is_unsynced(),
             unavailable: room.is_unavailable(),
+            held: room.is_aside(),
             added_by: room
                 .queue()
                 .iter()
@@ -342,6 +534,34 @@ impl Actor {
                 .collect(),
             ended: None,
         }
+    }
+}
+
+/// The player as the end of a hold needs it.
+trait Hush {
+    fn pause(&self);
+    fn set_muted(&self, muted: bool);
+}
+
+impl Hush for mixtape_player::Player {
+    fn pause(&self) {
+        mixtape_player::Player::pause(self);
+    }
+    fn set_muted(&self, muted: bool) {
+        mixtape_player::Player::set_muted(self, muted);
+    }
+}
+
+/// Paused first, then unmuted: no sound may start by itself after a call.
+fn pause_then_unmute(player: &impl Hush) {
+    player.pause();
+    player.set_muted(false);
+}
+
+/// Answered after the view says the same.
+fn answer_to(reply: Option<(SyncSender<bool>, bool)>) {
+    if let Some((tx, answer)) = reply {
+        let _ = tx.try_send(answer);
     }
 }
 
@@ -387,5 +607,29 @@ fn member(m: &Member, me: Option<u32>, relay: bool) -> RoomMember {
             Listening::Listening | Listening::Unknown => super::RoomMemberState::Listening,
         },
         relay: if m.id == 0 { relay } else { m.link == Link::Relay },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Said(Mutex<Vec<&'static str>>);
+
+    impl Hush for Said {
+        fn pause(&self) {
+            self.0.lock().unwrap().push("pause");
+        }
+        fn set_muted(&self, muted: bool) {
+            self.0.lock().unwrap().push(if muted { "mute" } else { "unmute" });
+        }
+    }
+
+    #[test]
+    fn a_hold_without_listeners_is_paused_before_it_is_unmuted() {
+        let player = Said::default();
+        pause_then_unmute(&player);
+        assert_eq!(*player.0.lock().unwrap(), ["pause", "unmute"]);
     }
 }

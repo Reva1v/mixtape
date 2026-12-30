@@ -10,7 +10,9 @@ import MiniPlayer from "../MiniPlayer.svelte";
 import Transport from "../Transport.svelte";
 import RoomPanel from "./RoomPanel.svelte";
 import RoomButton from "./RoomButton.svelte";
-import { InviteCheck, looksLikeInvite, resetRoomUi, roomUi } from "./panel.svelte";
+import { InviteCheck, InviteQr, looksLikeInvite, resetRoomUi, roomUi } from "./panel.svelte";
+import { roomQr } from "$lib/ipc/room";
+import { createRoomMock, DEMO_QR_SVG } from "$lib/ipc/mockRoom";
 import queue from "../QueuePanel.svelte?raw";
 import type { RoomMember, RoomView } from "$lib/ipc/room";
 
@@ -35,6 +37,8 @@ function panel(v: RoomView, set: (s: ReturnType<typeof createRoomStore>) => void
   set(store);
   return render(RoomPanel, { props: { store } }).body;
 }
+
+const sentTo = () => invoke.mock.calls;
 
 afterEach(() => {
   resetRoomUi();
@@ -283,5 +287,146 @@ describe("a pasted invitation", () => {
     expect(check.invite).toBeNull();
     await check.read("");
     expect(check.error).toBeNull();
+  });
+});
+
+describe("the invitation's QR code", () => {
+  const hosting = view({ phase: "hosting", invite: "https://github.com/Reva1v/mixtape#room=abc" });
+  const html = (qr: InviteQr, v: RoomView = hosting) => {
+    const store = createRoomStore({ notify: () => {}, enabled: () => true });
+    store.apply(v);
+    return render(RoomPanel, { props: { store, qr } }).body;
+  };
+  const code = (svg: string | null = "<svg/>") => {
+    const ask = vi.fn(async () => svg);
+    const qr = new InviteQr(ask);
+    qr.follow("a");
+    return { qr, ask };
+  };
+  /** An answer settled by hand. */
+  const held = () => {
+    let resolve!: (v: string) => void;
+    let reject!: (e: unknown) => void;
+    const promise = new Promise<string>((a, b) => ((resolve = a), (reject = b)));
+    return { promise, resolve, reject };
+  };
+
+  it("is asked of the core with no arguments", async () => {
+    await roomQr();
+    expect(sentTo()).toEqual([["room_qr"]]);
+  });
+
+  it("is asked for once per invitation, only when shown", async () => {
+    const { qr, ask } = code();
+    expect(ask).not.toHaveBeenCalled();
+    await qr.toggle();
+    await qr.toggle();
+    await qr.toggle();
+    qr.follow("a");
+    expect(ask).toHaveBeenCalledOnce();
+    expect([qr.shown, qr.svg]).toEqual([true, "<svg/>"]);
+  });
+
+  it("is not asked for twice while the answer is on its way", async () => {
+    const answer = held();
+    const ask = vi.fn(() => answer.promise);
+    const qr = new InviteQr(ask);
+    qr.follow("a");
+    const first = qr.toggle();
+    await qr.toggle();
+    await qr.toggle();
+    answer.resolve("<svg/>");
+    await first;
+    expect(ask).toHaveBeenCalledOnce();
+    expect(qr.svg).toBe("<svg/>");
+  });
+
+  it("is dropped and folded by a new room, and asked for anew", async () => {
+    const { qr, ask } = code();
+    await qr.toggle();
+    qr.follow("b");
+    expect([qr.shown, qr.svg, qr.failed]).toEqual([false, null, false]);
+    await qr.toggle();
+    expect(ask).toHaveBeenCalledTimes(2);
+  });
+
+  it("ignores an answer that comes after the room closed", async () => {
+    for (const settle of ["resolve", "reject"] as const) {
+      const answer = held();
+      const qr = new InviteQr(() => answer.promise);
+      qr.follow("a");
+      const asked = qr.toggle();
+      qr.follow(undefined);
+      answer[settle]("<svg/>");
+      await asked;
+      expect([qr.shown, qr.svg, qr.failed]).toEqual([false, null, false]);
+    }
+  });
+
+  it("asks nothing without an invitation", async () => {
+    const { qr, ask } = code();
+    qr.follow(undefined);
+    await qr.toggle();
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it("says a line when it cannot be made, keeps the invitation and tries again next time", async () => {
+    for (const bad of [async () => Promise.reject(new Error("no")), async () => null]) {
+      const ask = vi.fn(bad as () => Promise<string | null>);
+      const qr = new InviteQr(ask);
+      qr.follow(hosting.invite);
+      await qr.toggle();
+      expect(qr.failed).toBe(true);
+      const out = html(qr);
+      expect(out).toContain("data-room-qr-failed");
+      expect(out).toMatch(/class="[^"]*invisible[^"]*"[^>]*data-room-qr-hint/);
+      expect(out).toContain("data-room-invite");
+      expect(out).toContain("data-room-copy");
+      await qr.toggle();
+      await qr.toggle();
+      expect(ask).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it("has a real button, so the keyboard works, under «Copy»", () => {
+    const out = html(code().qr);
+    expect(out).toMatch(/<button type="button"[^>]*data-room-qr-toggle[^>]*aria-expanded="false"/);
+    expect(out.indexOf("data-room-qr-toggle")).toBeGreaterThan(out.indexOf("data-room-copy"));
+    expect(out).toContain(t.room.qrShow);
+    expect(out).not.toContain("data-room-qr=");
+  });
+
+  it("is a named picture on a white card, its room taken before it arrives", async () => {
+    const answer = held();
+    const qr = new InviteQr(() => answer.promise);
+    qr.follow(hosting.invite);
+    const asked = qr.toggle();
+    const waiting = html(qr);
+    expect(waiting).toContain("size-[224px]");
+    expect(waiting).not.toContain('role="img" aria-label');
+    answer.resolve('<svg id="code"></svg>');
+    await asked;
+    const out = html(qr);
+    expect(out).toContain("size-[224px]");
+    expect(out).toContain("bg-white");
+    expect(out).toContain(`aria-label="${t.room.qrName}"`);
+    expect(out).toContain('<svg id="code">');
+    expect(out).toContain(t.room.qrHide);
+    expect(out).toContain(t.room.qrHint);
+  });
+
+  it("is not offered to a guest", async () => {
+    const { qr } = code();
+    await qr.toggle();
+    const out = html(qr, view({ phase: "following", invite: hosting.invite }));
+    expect(out).not.toContain("data-room-qr");
+  });
+
+  it("comes from the preview's core for a host only, or fails on request", () => {
+    const ask = (scene: "hosting" | "following", qrFails = false) =>
+      createRoomMock(scene, "ru", () => {}, { qrFails })("room_qr", {});
+    expect(ask("hosting")).toEqual({ value: DEMO_QR_SVG });
+    expect(ask("following")).toEqual({ value: null });
+    expect(() => ask("hosting", true)).toThrow();
   });
 });
