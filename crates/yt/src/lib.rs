@@ -6,6 +6,7 @@ pub mod api;
 pub mod auth;
 pub mod chain;
 pub mod direct;
+pub mod google;
 pub mod home;
 pub mod innertube;
 pub mod library_edit;
@@ -16,14 +17,19 @@ pub mod parse;
 pub mod playability;
 pub mod playlist_edit;
 pub mod plays;
+pub mod queue;
 pub mod radio;
 pub mod related;
 pub mod resolver;
 pub mod search;
 pub mod thumbs;
+pub mod tv;
 pub mod visitor;
 pub mod ytdlp_release;
 pub mod ytdlp_update;
+
+#[cfg(test)]
+pub(crate) mod test_server;
 
 use mixtape_core::{AppError, ErrorKind, Unplayable, tr};
 

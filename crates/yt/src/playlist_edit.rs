@@ -8,6 +8,8 @@
 use crate::innertube::{InnerTube, MAX_PAGES};
 use crate::parse;
 use crate::{Result, YtError};
+use crate::api::TV_ROWS;
+use crate::tv;
 use mixtape_core::{PlaylistId, TrackId, tr};
 use serde_json::{Value, json};
 
@@ -79,7 +81,7 @@ fn succeeded(resp: &Value) -> bool {
 impl InnerTube {
     /// Appends songs to one of the account's playlists.
     pub async fn playlist_add(&self, playlist: &PlaylistId, videos: &[TrackId]) -> Result<()> {
-        let resp = self.call("browse/edit_playlist", add_body(playlist, videos)).await?;
+        let resp = self.call_account("browse/edit_playlist", add_body(playlist, videos)).await?;
         if succeeded(&resp) {
             Ok(())
         } else {
@@ -92,7 +94,8 @@ impl InnerTube {
 
     /// Removes one row (`set_video_id`, from [`Self::playlist_set_ids`]) of `video_id`.
     pub async fn playlist_remove(&self, playlist: &PlaylistId, video_id: &TrackId, set_video_id: &str) -> Result<()> {
-        let resp = self.call("browse/edit_playlist", remove_body(playlist, video_id, set_video_id)).await?;
+        let body = remove_body(playlist, video_id, set_video_id);
+        let resp = self.call_account("browse/edit_playlist", body).await?;
         if succeeded(&resp) {
             Ok(())
         } else {
@@ -107,6 +110,10 @@ impl InnerTube {
     /// Signed in: a guest answer is `Auth`.
     pub async fn playlist_set_ids(&self, playlist: &PlaylistId) -> Result<Vec<(TrackId, String)>> {
         let page = self.browse_signed_in(&format!("VL{}", bare(playlist))).await?;
+        if self.is_google() {
+            let rows = self.tv_items(&page, TV_ROWS).await?.unwrap_or_default();
+            return Ok(tv::set_id_rows(&rows));
+        }
         let (items, mut token) = parse::shelf_items(&page);
         let mut rows = set_id_rows(&items);
         for _ in 0..MAX_PAGES {
@@ -121,7 +128,8 @@ impl InnerTube {
 
     /// Renames one of the account's playlists; `description`, when given, replaces its description.
     pub async fn playlist_rename(&self, playlist: &PlaylistId, title: &str, description: Option<&str>) -> Result<()> {
-        let resp = self.call("browse/edit_playlist", rename_body(playlist, title, description)).await?;
+        let body = rename_body(playlist, title, description);
+        let resp = self.call_account("browse/edit_playlist", body).await?;
         if succeeded(&resp) {
             Ok(())
         } else {
@@ -134,7 +142,7 @@ impl InnerTube {
 
     /// Deletes one of the account's playlists.
     pub async fn playlist_delete(&self, playlist: &PlaylistId) -> Result<()> {
-        let resp = self.call("playlist/delete", delete_body(playlist)).await?;
+        let resp = self.call_account("playlist/delete", delete_body(playlist)).await?;
         if succeeded(&resp) {
             Ok(())
         } else {
@@ -147,7 +155,7 @@ impl InnerTube {
 
     /// Creates a private playlist in the account; returns its id.
     pub async fn playlist_create(&self, title: &str, videos: &[TrackId]) -> Result<PlaylistId> {
-        let resp = self.call("playlist/create", create_body(title, videos)).await?;
+        let resp = self.call_account("playlist/create", create_body(title, videos)).await?;
         created_id(&resp).ok_or_else(|| {
             YtError::Parse(
                 tr("YouTube Music didn't create the playlist", "YouTube Music не створив плейлист", "YouTube Music не создал плейлист")

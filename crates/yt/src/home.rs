@@ -6,9 +6,11 @@
 use crate::api::{YtAlbumCard, YtArtistCard, YtPlaylistCard, YtTrack};
 use crate::innertube::InnerTube;
 use crate::parse::{self, at, find_all, find_first, runs, text};
+use crate::tv;
 use crate::{Result, YtError};
 use mixtape_core::{ArtistRef, PlaylistId, TrackId, tr};
-use serde_json::Value;
+use serde_json::{Value, json};
+use std::collections::HashSet;
 
 /// Upper bound on continuation pages of the home feed.
 const MAX_HOME_PAGES: usize = 20;
@@ -382,6 +384,48 @@ impl InnerTube {
         Ok(categories(&self.browse("FEmusic_moods_and_genres").await?))
     }
 
+    /// The personal shelves of a Google session (`FEtopics_music`, the TV's), with album and
+    /// artists filled in. None at all is not an error: the app has shelves of its own.
+    async fn tv_home(&self, max_shelves: usize) -> Result<Vec<HomeShelf>> {
+        let first = self.browse_signed_in("FEtopics_music").await?;
+        let (sections, mut token) =
+            tv::first_list(&first, "sectionListRenderer").unwrap_or_default();
+        let mut shelves: Vec<HomeShelf> = sections.iter().filter_map(tv::shelf).collect();
+        let mut asked = HashSet::new();
+        while shelves.len() < max_shelves
+            && asked.len() + 1 < MAX_HOME_PAGES
+            && let Some(t) = token.take()
+            && asked.insert(t.clone())
+        {
+            let page = self.call_tv("browse", json!({ "continuation": t })).await?;
+            let (sections, next) = tv::next_list(&page)
+                .ok_or_else(|| YtError::Parse("browse: a continuation without a list".into()))?;
+            shelves.extend(sections.iter().filter_map(tv::shelf));
+            token = next;
+        }
+        shelves.truncate(max_shelves);
+        self.fill_tracks(shelves).await
+    }
+
+    /// [`Self::with_details`] over the songs of every shelf at once.
+    async fn fill_tracks(&self, mut shelves: Vec<HomeShelf>) -> Result<Vec<HomeShelf>> {
+        fn songs(shelves: &mut [HomeShelf]) -> impl Iterator<Item = &mut YtTrack> {
+            shelves
+                .iter_mut()
+                .flat_map(|s| &mut s.items)
+                .filter_map(|i| match i {
+                    HomeItem::Track(t) | HomeItem::Live(t) => Some(t),
+                    _ => None,
+                })
+        }
+        let rows: Vec<YtTrack> = songs(&mut shelves).map(|t| t.clone()).collect();
+        let filled = self.with_details(rows).await?;
+        for (song, full) in songs(&mut shelves).zip(filled) {
+            *song = full;
+        }
+        Ok(shelves)
+    }
+
     /// `browse FEmusic_home`, then its continuations until `max_shelves` shelves are
     /// collected or the feed ends.
     pub async fn home(&self, max_shelves: usize) -> Result<Vec<HomeShelf>> {
@@ -389,7 +433,15 @@ impl InnerTube {
     }
 
     /// The home feed and its chips; with `chip` (a chip's params) the feed for that mood.
+    /// A Google session's home is its own shelves and no chips; a mood is catalogue.
     pub async fn home_feed(&self, chip: Option<&str>, max_shelves: usize) -> Result<HomeFeed> {
+        if chip.is_none() && self.is_google() {
+            let shelves = self.tv_home(max_shelves).await?;
+            return Ok(HomeFeed {
+                chips: Vec::new(),
+                shelves,
+            });
+        }
         let first = match chip {
             Some(params) => self.browse_params("FEmusic_home", params).await?,
             None => self.browse("FEmusic_home").await?,
@@ -418,6 +470,107 @@ impl InnerTube {
             ));
         }
         Ok(HomeFeed { chips, shelves })
+    }
+}
+
+#[cfg(test)]
+mod google_tests {
+    use super::*;
+    use crate::google::GoogleSession;
+    use crate::queue::made_up as queue;
+    use crate::test_server::{Seen, Server, serve};
+    use crate::tv::made_up::*;
+
+    async fn account(tv: impl Fn(&Seen) -> Value + Send + Sync + 'static) -> (Server, InnerTube) {
+        let server = serve(move |r| {
+            let body = if r.path.contains("/music/get_queue") {
+                queue::answer(&r.json())
+            } else {
+                tv(r)
+            };
+            (200, body.to_string())
+        })
+        .await;
+        let mut yt = InnerTube::new("en", "US").unwrap();
+        yt.set_hosts(&server.base);
+        yt.set_google(Some(GoogleSession {
+            refresh: "r".into(),
+            access: "a".into(),
+            expires_at: u64::MAX,
+        }));
+        (server, yt)
+    }
+
+    fn feed(r: &Seen) -> Value {
+        match r.json()["continuation"].as_str() {
+            None => home_page(
+                &[shelf_of("First", &[song_tile("a", "A", "x")])],
+                Some("p2"),
+            ),
+            Some("p2") => home_next(&[shelf_of("Empty", &[])], Some("p3")),
+            _ => home_next(
+                &[shelf_of(
+                    "Last",
+                    &[song_tile("b", "B", "x"), song_tile("unknown1", "U", "x")],
+                )],
+                Some("p2"),
+            ),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_personal_shelves_with_details() {
+        let (server, yt) = account(feed).await;
+        let got = yt.home_feed(None, 10).await.unwrap();
+        assert!(got.chips.is_empty());
+        let titles: Vec<&str> = got.shelves.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(titles, ["First", "Last"]);
+        let tracks: Vec<&YtTrack> = got
+            .shelves
+            .iter()
+            .flat_map(|s| &s.items)
+            .filter_map(|i| match i {
+                HomeItem::Track(t) => Some(t),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            tracks[0].artists[0].id.as_ref().unwrap().as_str(),
+            "UClinked"
+        );
+        assert_eq!(tracks[1].id.as_str(), "b");
+        assert!(tracks[1].album.is_some());
+        assert_eq!(tracks[2].artists[0].name, "x");
+        let seen = server.seen();
+        assert_eq!(seen[0].json()["browseId"], "FEtopics_music");
+        assert_eq!(
+            seen.iter().filter(|r| r.path.contains("get_queue")).count(),
+            1
+        );
+        assert_eq!(seen.len(), 4, "three pages and one details request");
+    }
+
+    #[tokio::test]
+    async fn no_more_pages_than_the_shelves_asked_for() {
+        let (server, yt) = account(feed).await;
+        assert_eq!(yt.home(1).await.unwrap().len(), 1);
+        assert_eq!(server.seen().len(), 2, "one page and its details");
+    }
+
+    #[tokio::test]
+    async fn no_personal_shelf_is_an_empty_home_not_an_error() {
+        let (server, yt) = account(|_| home_page(&[], None)).await;
+        assert!(yt.home(8).await.unwrap().is_empty());
+        assert_eq!(server.seen().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_mood_is_the_web_feed_without_the_account() {
+        let (server, yt) = account(|_| json!({})).await;
+        let _ = yt.home_feed(Some("mood"), 4).await;
+        let seen = server.seen();
+        assert_eq!(seen[0].header("authorization"), None);
+        assert_eq!(seen[0].json()["browseId"], "FEmusic_home");
     }
 }
 

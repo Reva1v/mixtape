@@ -2,8 +2,13 @@
 //! the web player makes, signed with SAPISIDHASH from the user's cookies. A second identity,
 //! `ANDROID_MUSIC`, asks pages the web client gets only in part (a track's «Related» page);
 //! it never carries the account.
+//!
+//! An account signed in through the browser ([`crate::google`]) has no cookies: only the TV
+//! client (`TVHTML5`, [`InnerTube::call_tv`]) takes its token, so the web client asks as a
+//! guest then.
 
 use crate::auth::{Cookies, ORIGIN};
+use crate::google::{self, GoogleApp, GoogleSession};
 use crate::parse::find_all;
 use crate::{Result, YtError};
 use serde_json::{Value, json};
@@ -12,6 +17,10 @@ use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const API_HOST: &str = "music.youtube.com";
+/// Where the TV client is served.
+const TV_ORIGIN: &str = "https://www.youtube.com";
+/// An access token is renewed this long before its end.
+const REFRESH_AHEAD_SECS: u64 = 5 * 60;
 const ROTATE_HOST: &str = "accounts.youtube.com";
 const ROTATE_ORIGIN: &str = "https://accounts.youtube.com";
 const ROTATE_URL: &str = "https://accounts.youtube.com/RotateCookies";
@@ -73,6 +82,26 @@ pub const ANDROID_MUSIC: ClientInfo = ClientInfo {
         ("osVersion", ClientParam::Str("14")),
     ],
 };
+
+/// The TV app: the one client that takes the token of a Google sign-in, which
+/// [`InnerTube::call_tv`] adds; it never carries cookies.
+pub const TVHTML5: ClientInfo = ClientInfo {
+    name: "TVHTML5",
+    version: "7.20261230.10.00",
+    id: "7",
+    user_agent: Some("Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version"),
+    signed_in: false,
+    extra: &[],
+};
+
+/// How the account is signed in: one way at a time.
+#[derive(Debug, Clone)]
+pub enum Credentials {
+    /// The sign-in window's cookie jar: the web client carries the account.
+    Cookies(Arc<Cookies>),
+    /// The browser sign-in: only the TV client carries the account.
+    Google(Arc<GoogleSession>),
+}
 
 /// The `context` object of a request body for `client`, answered in `hl`/`gl`.
 pub fn client_context(client: &ClientInfo, hl: &str, gl: &str) -> Value {
@@ -136,14 +165,20 @@ type ReachHook = Box<dyn Fn(Reach) + Send + Sync>;
 
 pub struct InnerTube {
     http: reqwest::Client,
-    cookies: RwLock<Option<Arc<Cookies>>>,
+    credentials: RwLock<Option<Credentials>>,
+    google_app: OnceLock<GoogleApp>,
+    /// Held while a token is renewed: one refresh at a time.
+    refreshing: tokio::sync::Mutex<()>,
+    web_base: String,
+    tv_base: String,
     /// Language YouTube answers in (shelf titles, chips, subtitles); follows the app's.
     hl: RwLock<String>,
     gl: String,
     on_reach: OnceLock<ReachHook>,
-    /// Counts the jars given to [`Self::set_cookies`]: an answer to an older one is dropped.
+    /// Counts the sign-ins given to [`Self::set_credentials`]: an answer to an older one is
+    /// dropped.
     generation: AtomicU64,
-    /// YouTube changed the jar since the last [`Self::take_changed`].
+    /// The jar or the Google session changed since the last [`Self::take_changed`].
     changed: AtomicBool,
 }
 
@@ -157,7 +192,11 @@ impl InnerTube {
             .build()?;
         Ok(Self {
             http,
-            cookies: RwLock::new(None),
+            credentials: RwLock::new(None),
+            google_app: OnceLock::new(),
+            refreshing: tokio::sync::Mutex::new(()),
+            web_base: ORIGIN.to_owned(),
+            tv_base: TV_ORIGIN.to_owned(),
             hl: RwLock::new(hl.to_owned()),
             gl: gl.to_owned(),
             on_reach: OnceLock::new(),
@@ -187,26 +226,69 @@ impl InnerTube {
         &self.http
     }
 
-    pub fn set_cookies(&self, cookies: Option<Cookies>) {
-        let mut slot = self.cookies.write().unwrap_or_else(|e| e.into_inner());
-        self.generation.fetch_add(1, Ordering::SeqCst);
-        self.changed.store(false, Ordering::SeqCst);
-        *slot = cookies.map(Arc::new);
+    /// Sends the TV and web requests to a local server.
+    #[cfg(test)]
+    pub(crate) fn set_hosts(&mut self, base: &str) {
+        self.web_base = base.to_owned();
+        self.tv_base = base.to_owned();
     }
 
-    pub fn cookies(&self) -> Option<Arc<Cookies>> {
-        self.cookies
+    /// Mixtape's key at Google, without which a Google session cannot be renewed; set once.
+    pub fn set_google_app(&self, app: GoogleApp) {
+        let _ = self.google_app.set(app);
+    }
+
+    /// Replaces the sign-in, whatever kind it was; `None` signs out.
+    pub fn set_credentials(&self, credentials: Option<Credentials>) {
+        let mut slot = self.credentials.write().unwrap_or_else(|e| e.into_inner());
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.changed.store(false, Ordering::SeqCst);
+        *slot = credentials;
+    }
+
+    /// The sign-in in use, to put back when a new one is refused.
+    pub fn credentials(&self) -> Option<Credentials> {
+        self.credentials
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
 
-    /// Changes whenever [`Self::set_cookies`] replaces the jar.
+    /// [`Self::set_credentials`] with a cookie jar: `None` signs out a Google session too.
+    pub fn set_cookies(&self, cookies: Option<Cookies>) {
+        self.set_credentials(cookies.map(|c| Credentials::Cookies(Arc::new(c))));
+    }
+
+    /// The cookie jar; `None` for a Google session.
+    pub fn cookies(&self) -> Option<Arc<Cookies>> {
+        match self.credentials()? {
+            Credentials::Cookies(c) => Some(c),
+            Credentials::Google(_) => None,
+        }
+    }
+
+    /// [`Self::set_credentials`] with a Google session: `None` signs out cookies too.
+    pub fn set_google(&self, session: Option<GoogleSession>) {
+        self.set_credentials(session.map(|s| Credentials::Google(Arc::new(s))));
+    }
+
+    pub fn google(&self) -> Option<Arc<GoogleSession>> {
+        match self.credentials()? {
+            Credentials::Google(s) => Some(s),
+            Credentials::Cookies(_) => None,
+        }
+    }
+
+    pub fn is_google(&self) -> bool {
+        self.google().is_some()
+    }
+
+    /// Changes whenever [`Self::set_credentials`] (or a setter built on it) replaces the sign-in.
     pub fn generation(&self) -> u64 {
         self.generation.load(Ordering::SeqCst)
     }
 
-    /// True once after YouTube changed the jar: time to store it.
+    /// True once after YouTube changed the jar or the token was renewed: time to store it.
     pub fn take_changed(&self) -> bool {
         self.changed.swap(false, Ordering::SeqCst)
     }
@@ -248,10 +330,7 @@ impl InnerTube {
         if headers.is_empty() {
             return;
         }
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+        let now = unix_now();
         let values = headers.iter().map(String::as_str);
         self.update_jar_if(generation, |jar| {
             jar.merge_set_cookies(values, default_domain, now)
@@ -271,20 +350,138 @@ impl InnerTube {
     }
 
     fn update_jar_if(&self, generation: u64, change: impl FnOnce(&mut Cookies) -> bool) {
-        let mut slot = self.cookies.write().unwrap_or_else(|e| e.into_inner());
+        let mut slot = self.credentials.write().unwrap_or_else(|e| e.into_inner());
         if self.generation.load(Ordering::SeqCst) != generation {
             return;
         }
-        let Some(current) = slot.as_ref() else { return };
+        let Some(Credentials::Cookies(current)) = slot.as_ref() else {
+            return;
+        };
         let mut next = (**current).clone();
         if change(&mut next) {
-            *slot = Some(Arc::new(next));
+            *slot = Some(Credentials::Cookies(Arc::new(next)));
             self.changed.store(true, Ordering::SeqCst);
         }
     }
 
     pub fn is_authenticated(&self) -> bool {
-        self.cookies().is_some()
+        self.credentials().is_some()
+    }
+
+    /// The Google session, only while it is the one of `generation`.
+    fn google_of(&self, generation: u64) -> Result<Arc<GoogleSession>> {
+        let slot = self.credentials.read().unwrap_or_else(|e| e.into_inner());
+        match slot.as_ref() {
+            Some(Credentials::Google(s)) if self.generation() == generation => Ok(s.clone()),
+            _ => Err(YtError::Auth),
+        }
+    }
+
+    /// Takes a renewed session, unless the sign-in was replaced or removed meanwhile.
+    fn store_refreshed(&self, generation: u64, session: GoogleSession) -> Result<()> {
+        let mut slot = self.credentials.write().unwrap_or_else(|e| e.into_inner());
+        if self.generation.load(Ordering::SeqCst) != generation {
+            return Err(YtError::Auth);
+        }
+        *slot = Some(Credentials::Google(Arc::new(session)));
+        self.changed.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// The access token of the Google session of `generation`, renewed when it ends within
+    /// five minutes or is `refused` (the token YouTube just answered 401 to).
+    async fn access_token(&self, generation: u64, refused: Option<&str>) -> Result<String> {
+        let _one = self.refreshing.lock().await;
+        // Read under the lock: a call that waited sees the token the other one got.
+        let session = self.google_of(generation)?;
+        let now = unix_now();
+        if refused != Some(session.access.as_str()) && session.expires_at > now + REFRESH_AHEAD_SECS
+        {
+            return Ok(session.access.clone());
+        }
+        let app = self.google_app.get().ok_or(YtError::Auth)?;
+        let renewed =
+            google::refresh_reported(&self.http, app, &session, &|r| self.report(r)).await;
+        match renewed {
+            Ok(next) => {
+                let access = next.access.clone();
+                self.store_refreshed(generation, next)?;
+                Ok(access)
+            }
+            // Offline, or Google is unwell: the token in hand still works until its end.
+            Err(e)
+                if !matches!(e, YtError::Auth) && refused.is_none() && session.expires_at > now =>
+            {
+                self.google_of(generation).map(|s| s.access.clone())
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// POST `/youtubei/v1/{endpoint}` as the TV app, with the Google session's token. A
+    /// refused token is renewed once and the request sent again.
+    pub async fn call_tv(&self, endpoint: &str, mut body: Value) -> Result<Value> {
+        let generation = self.generation();
+        body["context"] = client_context(&TVHTML5, &self.language(), &self.gl);
+        let token = self.access_token(generation, None).await?;
+        let mut resp = self.send_tv(endpoint, &body, &token).await?;
+        if resp.status().as_u16() == 401 {
+            let token = self.access_token(generation, Some(&token)).await?;
+            resp = self.send_tv(endpoint, &body, &token).await?;
+        }
+        read_answer(endpoint, resp).await
+    }
+
+    async fn send_tv(
+        &self,
+        endpoint: &str,
+        body: &Value,
+        token: &str,
+    ) -> Result<reqwest::Response> {
+        let mut req = self
+            .http
+            .post(format!(
+                "{}/youtubei/v1/{endpoint}?prettyPrint=false",
+                self.tv_base
+            ))
+            .bearer_auth(token)
+            .json(body);
+        for (name, value) in request_headers(&TVHTML5, None, unix_now()) {
+            req = req.header(name, value);
+        }
+        self.send(req).await
+    }
+
+    /// Sends a request and reports what it said about the network.
+    async fn send(&self, req: reqwest::RequestBuilder) -> Result<reqwest::Response> {
+        match req.send().await {
+            Ok(r) => {
+                self.report(Reach::Answered);
+                Ok(r)
+            }
+            Err(e) => {
+                if e.is_connect() {
+                    self.report(Reach::Unreachable);
+                } else if e.is_timeout() {
+                    self.report(Reach::TimedOut);
+                }
+                Err(e.into())
+            }
+        }
+    }
+
+    fn language(&self) -> String {
+        self.hl.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// A call that acts on the account (like, save, playlist change), the way its sign-in
+    /// is taken.
+    pub(crate) async fn call_account(&self, endpoint: &str, body: Value) -> Result<Value> {
+        if self.is_google() {
+            self.call_tv(endpoint, body).await
+        } else {
+            self.call(endpoint, body).await
+        }
     }
 
     /// POST `/youtubei/v1/{endpoint}` with the web client's context merged into `body`.
@@ -300,68 +497,60 @@ impl InnerTube {
         endpoint: &str,
         mut body: Value,
     ) -> Result<Value> {
-        let hl = self.hl.read().unwrap_or_else(|e| e.into_inner()).clone();
-        body["context"] = client_context(client, &hl, &self.gl);
+        body["context"] = client_context(client, &self.language(), &self.gl);
         let generation = self.generation();
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
         let cookies = self.cookies();
         let mut req = self
             .http
-            .post(format!("{ORIGIN}/youtubei/v1/{endpoint}?prettyPrint=false"))
+            .post(format!(
+                "{}/youtubei/v1/{endpoint}?prettyPrint=false",
+                self.web_base
+            ))
             .json(&body);
-        for (name, value) in request_headers(client, cookies.as_deref(), now) {
+        for (name, value) in request_headers(client, cookies.as_deref(), unix_now()) {
             req = req.header(name, value);
         }
-        let resp = match req.send().await {
-            Ok(r) => {
-                self.report(Reach::Answered);
-                r
-            }
-            Err(e) => {
-                if e.is_connect() {
-                    self.report(Reach::Unreachable);
-                } else if e.is_timeout() {
-                    self.report(Reach::TimedOut);
-                }
-                return Err(e.into());
-            }
-        };
-        let status = resp.status();
-        match status.as_u16() {
-            200..=299 => {}
-            401 | 403 => return Err(YtError::Auth),
-            429 => return Err(YtError::RateLimited),
-            _ => {
-                let msg = read_limited(resp, MAX_ERROR_BYTES)
-                    .await
-                    .unwrap_or_default();
-                let msg = serde_json::from_slice::<Value>(&msg)
-                    .ok()
-                    .and_then(|v| {
-                        v.pointer("/error/message")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned)
-                    })
-                    .unwrap_or_else(|| status.to_string());
-                return Err(YtError::Network(format!("{endpoint}: {msg}")));
-            }
-        }
+        let resp = self.send(req).await?;
         let set_cookies = set_cookie_headers(&resp);
-        let body = read_limited(resp, MAX_JSON_BYTES)
-            .await
-            .map_err(|e| match e {
-                BodyError::Http(e) => YtError::from(e),
-                e @ BodyError::TooLarge(_) => YtError::Parse(format!("{endpoint}: {e}")),
-            })?;
-        let answer: Value = serde_json::from_slice(&body)
-            .map_err(|e| YtError::Parse(format!("{endpoint}: {e}")))?;
+        let answer = read_answer(endpoint, resp).await?;
         if client.signed_in {
             self.absorb_answer(generation, &set_cookies, &answer);
         }
         Ok(answer)
+    }
+
+    /// `endpoint` as the web client with no account, whatever the sign-in; `None` for an entity
+    /// YouTube says it does not have (a JSON 404 `NOT_FOUND`): an answer about what was asked,
+    /// not a failure of the request.
+    pub(crate) async fn call_guest(
+        &self,
+        endpoint: &str,
+        mut body: Value,
+    ) -> Result<Option<Value>> {
+        body["context"] = client_context(&WEB_REMIX, &self.language(), &self.gl);
+        let mut req = self
+            .http
+            .post(format!(
+                "{}/youtubei/v1/{endpoint}?prettyPrint=false",
+                self.web_base
+            ))
+            .json(&body);
+        for (name, value) in request_headers(&WEB_REMIX, None, unix_now()) {
+            req = req.header(name, value);
+        }
+        let resp = self.send(req).await?;
+        if resp.status().as_u16() == 404 {
+            let body = read_limited(resp, MAX_ERROR_BYTES)
+                .await
+                .unwrap_or_default();
+            let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+            if body.pointer("/error/status").and_then(Value::as_str) == Some("NOT_FOUND") {
+                return Ok(None);
+            }
+            // Not the service's own «no such thing»: the endpoint itself is gone.
+            return Err(YtError::Network(format!("{endpoint}: 404 Not Found")));
+        }
+        read_answer(endpoint, resp).await.map(Some)
     }
 
     pub async fn browse(&self, browse_id: &str) -> Result<Value> {
@@ -377,14 +566,60 @@ impl InnerTube {
         self.call("browse", json!({ "continuation": token })).await
     }
 
-    /// Fails with `Auth` if YouTube served the page as to a guest: cookies are dead.
+    /// A page of the account: the web client's with cookies, the TV's with a Google session.
+    /// Fails with `Auth` if YouTube served it as to a guest: the sign-in is dead.
     pub async fn browse_signed_in(&self, browse_id: &str) -> Result<Value> {
-        let page = self.browse(browse_id).await?;
+        let page = self
+            .call_account("browse", json!({ "browseId": browse_id }))
+            .await?;
         if logged_in(&page) == Some(false) {
             return Err(YtError::Auth);
         }
         Ok(page)
     }
+
+    /// Whether the account still lets Mixtape in: `Auth` when it does not.
+    pub async fn check_session(&self) -> Result<()> {
+        self.browse_signed_in("VLLM").await.map(drop)
+    }
+}
+
+pub(crate) fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// An InnerTube answer as JSON, or what its status says went wrong.
+async fn read_answer(endpoint: &str, resp: reqwest::Response) -> Result<Value> {
+    let status = resp.status();
+    match status.as_u16() {
+        200..=299 => {}
+        401 | 403 => return Err(YtError::Auth),
+        429 => return Err(YtError::RateLimited),
+        _ => {
+            let msg = read_limited(resp, MAX_ERROR_BYTES)
+                .await
+                .unwrap_or_default();
+            let msg = serde_json::from_slice::<Value>(&msg)
+                .ok()
+                .and_then(|v| {
+                    v.pointer("/error/message")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                })
+                .unwrap_or_else(|| status.to_string());
+            return Err(YtError::Network(format!("{endpoint}: {msg}")));
+        }
+    }
+    let body = read_limited(resp, MAX_JSON_BYTES)
+        .await
+        .map_err(|e| match e {
+            BodyError::Http(e) => YtError::from(e),
+            e @ BodyError::TooLarge(_) => YtError::Parse(format!("{endpoint}: {e}")),
+        })?;
+    serde_json::from_slice(&body).map_err(|e| YtError::Parse(format!("{endpoint}: {e}")))
 }
 
 /// Largest JSON answer read into memory: a long library page is a few megabytes.
@@ -619,8 +854,252 @@ mod tests {
         }
     }
 
+    use crate::test_server::{Server, serve};
+    use std::sync::atomic::AtomicUsize;
+
+    fn session(access: &str, lives: u64) -> GoogleSession {
+        GoogleSession {
+            refresh: "refresh-1".into(),
+            access: access.into(),
+            expires_at: unix_now() + lives,
+        }
+    }
+
+    /// A client signed in by Google whose requests all go to `server`.
+    fn google_client(server: &Server, session: GoogleSession) -> InnerTube {
+        let mut yt = InnerTube::new("en", "US").unwrap();
+        yt.set_hosts(&server.base);
+        yt.set_google_app(GoogleApp::new("id", "secret").with_base(&server.base));
+        yt.set_google(Some(session));
+        yt
+    }
+
+    /// Answers the token endpoint with the access token `new`, everything else with a page.
+    fn token_and_page(path: &str) -> (u16, String) {
+        if path == "/token" {
+            (200, r#"{"access_token":"new","expires_in":3600}"#.into())
+        } else {
+            (200, r#"{"ok":true}"#.into())
+        }
+    }
+
+    fn paths(server: &Server) -> Vec<String> {
+        server
+            .seen()
+            .iter()
+            .map(|s| s.path.split('?').next().unwrap().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_google_session_is_an_account_without_cookies() {
+        let yt = client();
+        let before = yt.generation();
+        yt.set_google(Some(session("a", 3600)));
+        assert!(yt.generation() > before);
+        assert!(yt.is_authenticated() && yt.is_google());
+        assert!(yt.cookies().is_none());
+        assert!(
+            !yt.take_changed(),
+            "a session we were given is not a change"
+        );
+        assert!(!format!("{:?}", yt.credentials()).contains("refresh-1"));
+
+        let held = yt.credentials();
+        yt.set_cookies(Some(Cookies::parse(JAR).unwrap()));
+        assert!(!yt.is_google() && yt.google().is_none());
+        yt.set_credentials(held);
+        assert!(yt.is_google(), "a refused sign-in puts the old one back");
+        yt.set_google(None);
+        assert!(!yt.is_authenticated());
+    }
+
+    #[test]
+    fn an_answer_to_the_web_client_never_touches_a_google_session() {
+        let yt = client();
+        yt.set_google(Some(session("a", 3600)));
+        yt.absorb_answer(yt.generation(), &[ROTATED.to_owned()], &page("1"));
+        assert!(yt.is_google());
+        assert!(!yt.take_changed());
+    }
+
+    #[tokio::test]
+    async fn the_web_client_is_a_guest_and_the_tv_client_carries_the_token() {
+        let server = serve(|r| token_and_page(&r.path)).await;
+        let yt = google_client(&server, session("live", 3600));
+        yt.browse("FEmusic_home").await.unwrap();
+        yt.call_tv("like/like", json!({"a": 1})).await.unwrap();
+        yt.rotate().await.unwrap();
+        let seen = server.seen();
+        assert_eq!(seen.len(), 2, "no rotation and no refresh: {seen:?}");
+        assert_eq!(seen[0].header("authorization"), None);
+        assert_eq!(seen[0].header("cookie"), None);
+        assert_eq!(seen[1].header("authorization"), Some("Bearer live"));
+        assert_eq!(seen[1].header("x-youtube-client-name"), Some("7"));
+        assert_eq!(seen[1].path, "/youtubei/v1/like/like?prettyPrint=false");
+        assert_eq!(seen[1].json()["context"]["client"]["clientName"], "TVHTML5");
+        assert_eq!(seen[1].json()["context"]["client"]["hl"], "en");
+        assert_eq!(seen[1].json()["a"], 1);
+        assert!(!yt.take_changed());
+    }
+
+    #[tokio::test]
+    async fn a_token_near_its_end_is_renewed_first_and_once_for_all_callers() {
+        let server = serve(|r| token_and_page(&r.path)).await;
+        let yt = google_client(&server, session("old", REFRESH_AHEAD_SECS - 1));
+        let (a, b, c) = tokio::join!(
+            yt.call_tv("browse", json!({})),
+            yt.call_tv("browse", json!({})),
+            yt.call_tv("browse", json!({})),
+        );
+        assert!(a.is_ok() && b.is_ok() && c.is_ok());
+        assert_eq!(paths(&server).iter().filter(|p| *p == "/token").count(), 1);
+        for r in server.seen().iter().filter(|r| r.path != "/token") {
+            assert_eq!(r.header("authorization"), Some("Bearer new"));
+        }
+        assert_eq!(yt.google().unwrap().access, "new");
+        assert_eq!(yt.google().unwrap().refresh, "refresh-1");
+        assert!(yt.take_changed(), "the app stores the renewed session");
+        assert!(!yt.take_changed());
+    }
+
+    #[tokio::test]
+    async fn a_refused_token_is_renewed_once_and_the_request_repeated() {
+        let server = serve(|r| {
+            if r.path == "/token" {
+                (200, r#"{"access_token":"new","expires_in":3600}"#.into())
+            } else if r.header("authorization") == Some("Bearer new") {
+                (200, r#"{"ok":true}"#.into())
+            } else {
+                (401, "{}".into())
+            }
+        })
+        .await;
+        let yt = google_client(&server, session("old", 3600));
+        assert_eq!(yt.call_tv("browse", json!({})).await.unwrap()["ok"], true);
+        assert_eq!(
+            paths(&server),
+            ["/youtubei/v1/browse", "/token", "/youtubei/v1/browse"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_second_refusal_is_a_lost_sign_in() {
+        let server = serve(|r| {
+            if r.path == "/token" {
+                (200, r#"{"access_token":"new","expires_in":3600}"#.into())
+            } else {
+                (401, "{}".into())
+            }
+        })
+        .await;
+        let yt = google_client(&server, session("old", 3600));
+        let got = yt.call_tv("browse", json!({})).await;
+        assert!(matches!(got, Err(YtError::Auth)), "{got:?}");
+        assert_eq!(server.seen().len(), 3, "one renewal, one repeat");
+    }
+
+    #[tokio::test]
+    async fn an_ended_sign_in_is_auth_and_an_unreachable_google_is_not() {
+        let server = serve(|_| (400, r#"{"error":"invalid_grant"}"#.into())).await;
+        let yt = google_client(&server, session("old", 100));
+        let got = yt.check_session().await;
+        assert!(
+            matches!(got, Err(YtError::Auth)),
+            "even with time left on the token: {got:?}"
+        );
+
+        let server = serve(|r| {
+            if r.path == "/token" {
+                (503, String::new())
+            } else {
+                (200, r#"{"ok":true}"#.into())
+            }
+        })
+        .await;
+        let yt = google_client(&server, session("old", 100));
+        yt.call_tv("browse", json!({})).await.unwrap();
+        assert_eq!(
+            server.seen().last().unwrap().header("authorization"),
+            Some("Bearer old"),
+            "a token with time left still serves"
+        );
+
+        let yt = google_client(&server, session("old", 0));
+        let got = yt.call_tv("browse", json!({})).await;
+        assert!(matches!(got, Err(YtError::Network(_))), "{got:?}");
+        assert!(yt.is_google(), "still signed in");
+    }
+
+    #[tokio::test]
+    async fn without_the_key_a_spent_token_cannot_be_renewed() {
+        let server = serve(|r| token_and_page(&r.path)).await;
+        let mut yt = InnerTube::new("en", "US").unwrap();
+        yt.set_hosts(&server.base);
+        yt.set_google(Some(session("old", 0)));
+        let got = yt.call_tv("browse", json!({})).await;
+        assert!(matches!(got, Err(YtError::Auth)), "{got:?}");
+        assert!(server.seen().is_empty());
+    }
+
+    /// Runs one TV call whose sign-in is changed by `meanwhile` while Google renews the token.
+    async fn refreshed_after(meanwhile: fn(&InnerTube)) -> (Arc<InnerTube>, Result<Value>) {
+        let slot: Arc<OnceLock<Arc<InnerTube>>> = Arc::new(OnceLock::new());
+        let held = slot.clone();
+        let calls = AtomicUsize::new(0);
+        let server = serve(move |r| {
+            if r.path == "/token" && calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                meanwhile(held.get().unwrap());
+            }
+            token_and_page(&r.path)
+        })
+        .await;
+        let yt = Arc::new(google_client(&server, session("old", 0)));
+        slot.set(yt.clone()).ok().unwrap();
+        let got = yt.call_tv("browse", json!({})).await;
+        assert_eq!(
+            paths(&server),
+            ["/token"],
+            "nothing sent for the old account"
+        );
+        (yt, got)
+    }
+
+    #[tokio::test]
+    async fn a_refresh_finishing_after_sign_out_brings_nothing_back() {
+        let (yt, got) = refreshed_after(|yt| yt.set_google(None)).await;
+        assert!(matches!(got, Err(YtError::Auth)), "{got:?}");
+        assert!(!yt.is_authenticated());
+        assert!(!yt.take_changed());
+    }
+
+    #[tokio::test]
+    async fn a_refresh_finishing_after_a_new_sign_in_does_not_overwrite_it() {
+        let (yt, got) =
+            refreshed_after(|yt| yt.set_google(Some(session("another account", 3600)))).await;
+        assert!(matches!(got, Err(YtError::Auth)), "{got:?}");
+        assert_eq!(yt.google().unwrap().access, "another account");
+        assert!(!yt.take_changed());
+    }
+
+    #[tokio::test]
+    async fn a_guest_page_is_a_lost_sign_in_only_where_the_account_was_asked() {
+        let guest = page("0").to_string();
+        let server = serve(move |_| (200, guest.clone())).await;
+        let yt = google_client(&server, session("live", 3600));
+        yt.browse("MPREb_x").await.unwrap();
+        assert_eq!(server.seen()[0].header("authorization"), None);
+        let got = yt.browse_signed_in("VLLM").await;
+        assert!(matches!(got, Err(YtError::Auth)), "{got:?}");
+        assert_eq!(
+            server.seen()[1].header("authorization"),
+            Some("Bearer live")
+        );
+    }
+
     #[test]
     fn only_the_web_client_is_signed_in() {
+        const { assert!(!TVHTML5.signed_in) };
         const { assert!(WEB_REMIX.signed_in) };
         const { assert!(!ANDROID_MUSIC.signed_in) };
         assert!(WEB_REMIX.user_agent.is_none());

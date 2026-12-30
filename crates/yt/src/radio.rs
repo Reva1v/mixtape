@@ -124,7 +124,7 @@ pub fn queue_item(item: &Value) -> Option<YtTrack> {
 }
 
 /// Every version a wrapper row holds: the primary one first, then the counterparts.
-fn wrapper_versions(w: &Value) -> Vec<YtTrack> {
+pub(crate) fn wrapper_versions(w: &Value) -> Vec<YtTrack> {
     let primary = w
         .get("primaryRenderer")
         .and_then(|p| p.get("playlistPanelVideoRenderer"));
@@ -141,7 +141,7 @@ fn wrapper_versions(w: &Value) -> Vec<YtTrack> {
 }
 
 /// The audio side of a clip-first wrapper often has bare artist names; borrow the links.
-fn borrow_artist_links(track: &mut YtTrack, versions: &[YtTrack]) {
+pub(crate) fn borrow_artist_links(track: &mut YtTrack, versions: &[YtTrack]) {
     if track.artists.iter().all(|a| a.id.is_none())
         && let Some(linked) = versions
             .iter()
@@ -162,9 +162,10 @@ pub struct SeedVersions {
     pub audio: Option<YtTrack>,
 }
 
-/// Cookies are set but YouTube answered as to a guest: the session is dead.
-fn session_lost(authenticated: bool, resp: &Value) -> bool {
-    authenticated && logged_in(resp) == Some(false)
+/// Cookies are set but YouTube answered as to a guest: the session is dead. A Google session
+/// sends the web client no account, so its guest answer says nothing about the sign-in.
+fn session_lost(cookies: bool, resp: &Value) -> bool {
+    cookies && logged_in(resp) == Some(false)
 }
 
 /// Finds the panel row of `seed` in a `next` response (a plain row, or a wrapper with the seed
@@ -294,7 +295,7 @@ impl InnerTube {
     /// (`Auth`, as for [`InnerTube::browse_signed_in`]).
     pub async fn seed_versions(&self, seed: &TrackId) -> Result<SeedVersions> {
         let resp = self.call("next", radio_body(seed)).await?;
-        if session_lost(self.is_authenticated(), &resp) {
+        if session_lost(self.cookies().is_some(), &resp) {
             return Err(YtError::Auth);
         }
         if parse_page(&resp).is_none() {
@@ -325,7 +326,7 @@ impl InnerTube {
     /// like/like or like/removelike with {target:{videoId}}.
     pub async fn set_like(&self, id: &TrackId, liked: bool) -> Result<()> {
         let (endpoint, body) = like_request(id, liked);
-        self.call(endpoint, body).await.map(drop)
+        self.call_account(endpoint, body).await.map(drop)
     }
 }
 
@@ -619,6 +620,48 @@ mod tests {
         // A guest client was never signed in; an answer with no flag says nothing.
         assert!(!session_lost(false, &answer("0")));
         assert!(!session_lost(true, &json!({})));
+    }
+
+    #[tokio::test]
+    async fn a_guest_answer_to_a_google_session_is_not_a_lost_session() {
+        let answer = json!({
+            "responseContext": {"serviceTrackingParams": [{"params": [{"key": "logged_in", "value": "0"}]}]},
+            "playlistPanelRenderer": {"contents": [panel_video("seed0000001", "MUSIC_VIDEO_TYPE_OMV", None)]},
+        })
+        .to_string();
+        let server = crate::test_server::serve(move |_| (200, answer.clone())).await;
+        let mut yt = InnerTube::new("en", "US").unwrap();
+        yt.set_hosts(&server.base);
+        yt.set_google(Some(crate::google::GoogleSession {
+            refresh: "r".into(),
+            access: "a".into(),
+            expires_at: u64::MAX,
+        }));
+        let got = yt.seed_versions(&TrackId::new("seed0000001")).await.unwrap();
+        assert_eq!(got.seed_kind, VideoKind::Video);
+        assert_eq!(server.seen()[0].header("authorization"), None);
+    }
+
+    #[tokio::test]
+    async fn a_like_of_a_google_session_goes_through_the_tv() {
+        let server = crate::test_server::serve(|_| (200, "{}".into())).await;
+        let mut yt = InnerTube::new("en", "US").unwrap();
+        yt.set_hosts(&server.base);
+        yt.set_google(Some(crate::google::GoogleSession {
+            refresh: "r".into(),
+            access: "a".into(),
+            expires_at: u64::MAX,
+        }));
+        yt.set_like(&TrackId::new("vid00000001"), true).await.unwrap();
+        yt.set_like(&TrackId::new("vid00000001"), false).await.unwrap();
+        let seen = server.seen();
+        assert!(seen[0].path.contains("/like/like?"));
+        assert!(seen[1].path.contains("/like/removelike?"));
+        for r in &seen {
+            assert_eq!(r.header("authorization"), Some("Bearer a"));
+            assert_eq!(r.json()["context"]["client"]["clientName"], "TVHTML5");
+            assert_eq!(r.json()["target"]["videoId"], "vid00000001");
+        }
     }
 
     #[test]
