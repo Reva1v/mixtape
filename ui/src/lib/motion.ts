@@ -137,6 +137,42 @@ export function liftable(px = 3): Attachment<HTMLElement> {
   };
 }
 
+/**
+ * A box that follows the height of its only child on a spring, so a change of content never jumps.
+ * The first measure is taken as it is. Give the box an `overflow-clip-margin` for focus rings.
+ */
+export function followHeight(s: Spring = springs.smooth): Attachment<HTMLElement> {
+  return (el) => {
+    const inner = el.firstElementChild as HTMLElement | null;
+    if (!inner || reduced() || typeof ResizeObserver === "undefined") return;
+    let height: number | undefined;
+    let running: ReturnType<typeof animate> | undefined;
+    const observer = new ResizeObserver(() => {
+      const next = inner.offsetHeight;
+      if (next === height) return;
+      const from = running ? el.offsetHeight : height;
+      height = next;
+      if (from === undefined) return;
+      running?.stop();
+      el.style.overflow = "clip";
+      el.style.height = `${from}px`;
+      const run = animate(el, { height: [`${from}px`, `${next}px`] }, { type: "spring", ...s });
+      running = run;
+      void run.finished.then(() => {
+        if (running !== run) return;
+        running = undefined;
+        el.style.removeProperty("height");
+        el.style.removeProperty("overflow");
+      });
+    });
+    observer.observe(inner);
+    return () => {
+      observer.disconnect();
+      running?.stop();
+    };
+  };
+}
+
 /** Animates an element's width with a spring; resolves when it settles. */
 export function springWidth(el: HTMLElement, to: number | string, s: Spring = springs.smooth) {
   if (reduced()) {

@@ -13,7 +13,18 @@ export type AccountStatus = {
   avatar?: string;
   /** Unix time in ms. */
   lastSyncAt?: number;
+  /** How the account signed in (spec 022). */
+  kind?: AccountKind;
 };
+
+/** `browser`: through the person's own browser; `window`: the sign-in window or pasted cookies. */
+export type AccountKind = "browser" | "window";
+
+/** The code to compare or enter on Google's page; `expiresAt` is Unix time in ms. */
+export type BrowserSignInStart = { code: string; url: string; expiresAt: number };
+
+/** The payload of the event `account:browser`. */
+export type BrowserSignInFailure = { reason: "refused" | "expired" | "failed"; message?: string };
 
 export type SyncPreview = { liked: number; playlists: Playlist[]; albums: number; artists: number };
 
@@ -44,6 +55,10 @@ export const accountConnectCookies = (cookiesTxt: string) => invoke<AccountStatu
 /** Opens Google sign-in in a Mixtape window; resolves once the account is connected. */
 export const accountConnectWebview = () => invoke<AccountStatus>("account_connect_webview");
 export const accountDisconnect = () => invoke<void>("account_disconnect");
+/** Opens the browser and returns the code; while waiting, the same code again. Success is the event
+ * `account:changed`, failure `account:browser`. Only with the host cap `browser_sign_in`. */
+export const accountBrowserStart = () => invoke<BrowserSignInStart>("account_browser_start");
+export const accountBrowserCancel = () => invoke<void>("account_browser_cancel");
 
 export const syncPreview = () => invoke<SyncPreview>("sync_preview");
 export const syncStart = (sel: SyncSelection) => invoke<void>("sync_start", sel);

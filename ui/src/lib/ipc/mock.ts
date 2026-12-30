@@ -11,6 +11,9 @@
 // `scene=eq` (the equalizer open over a playing track) or `eq=` with any scene (e.g. `scene=fullscreen&eq=simple`):
 // `eq=simple|expert|picker|profiles|empty|import|off|loading|nooutput|failed` (what the panel shows; `empty` is a search
 // that finds nothing; a K11 with a linked correction is the output, except with `nooutput`).
+// `signin=idle|waiting|refused|expired|failed|nocap|lost` (the account dialog, with no account: at its start, waiting for
+// the browser with a code, the three ways that can end, a host without the browser sign-in; `lost` is a signed-in
+// account whose session ends, for the notice and its button).
 // `peer=paired|firewall` (Settings → «Phone» paired, or not paired with the firewall rule missing).
 // `room=idle|join|notice|opening|hosting|requests|badge|connecting|waiting|following|guest|reconnecting|unavailable|ended|long|off|missing`
 // (listening rooms: where the room starts, its panel open; `badge` is a request with the panel closed, `guest` one without
@@ -55,6 +58,7 @@ import type { Card, PreviewEvent, Reason, Round, Summary, Verdict } from "./disc
 import type { ViewKind } from "./bindings/ViewKind";
 import { setCoverSource } from "./index";
 import { router } from "$lib/stores/router.svelte";
+import { downloads } from "$lib/stores/downloads.svelte";
 import { layout } from "$lib/stores/layout.svelte";
 import { added, removed, type RecentItem } from "$lib/stores/recentList";
 
@@ -475,8 +479,9 @@ const lyrics: Lyrics = {
 
 // ---- Sync and downloads (Downloads screen) ----
 
-let account: AccountStatus = { connected: params.get("mock") !== "off" };
-const named = (): AccountStatus => ({ connected: true, name: "Demo User", lastSyncAt: Date.now() - 3_600_000 });
+const signin = params.get("signin");
+let account: AccountStatus = { connected: signin ? signin === "lost" : params.get("mock") !== "off" };
+const named = (): AccountStatus => ({ connected: true, name: "Demo User", lastSyncAt: Date.now() - 3_600_000, kind: signin === "lost" ? "browser" : "window" });
 if (account.connected) account = named();
 
 const preview: SyncPreview = {
@@ -715,7 +720,9 @@ mockIPC(
       case "host_caps": {
         // The island answers only the update row (its `music/host.rs`, CAPS).
         const own = embedded ? ["app_version", "update_check", "update_install"] : [...APP_COMMANDS];
-        return roomScene === "missing" ? own : [...own, "rooms"];
+        // The browser sign-in and rooms are the session's caps, in both hosts.
+        const session = signin === "nocap" ? own : [...own, "browser_sign_in"];
+        return roomScene === "missing" ? session : [...session, "rooms"];
       }
       case "app_ready":
         return null;
@@ -759,6 +766,12 @@ mockIPC(
       case "account_connect_cookies":
         if (!String(a.cookiesTxt).includes("youtube")) throw { kind: "auth", message: "No youtube.com cookies in the text" };
         return (account = named());
+      case "account_browser_start":
+        if (signin === "refused" || signin === "expired" || signin === "failed")
+          setTimeout(() => void emit("account:browser", { reason: signin, message: signin === "failed" ? "error sending request for url (https://oauth2.googleapis.com/device/code): operation timed out" : undefined }), 200);
+        return { code: "GQVK-JBQR", url: "https://www.google.com/device", expiresAt: Date.now() + 29 * 60_000 + 32_000 };
+      case "account_browser_cancel":
+        return null;
       case "account_disconnect":
         account = { connected: false };
         return null;
@@ -1059,4 +1072,16 @@ if (roomPanelOpen(roomScene)) {
   }
   // The store opens only once it knows the core has rooms.
   void room.init().then(() => (room.open = true));
+}
+
+// The account dialog (and the end of a session), on whatever screen is open.
+if (signin === "lost") {
+  setTimeout(() => {
+    account = { ...account, connected: false };
+    void emit("account:expired", null);
+  }, 500);
+} else if (signin) {
+  // Any state past the start is reached the way the person reaches it.
+  if (signin !== "idle" && signin !== "nocap") downloads.connectStart = "browser";
+  downloads.connectOpen = true;
 }

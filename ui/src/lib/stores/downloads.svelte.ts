@@ -2,8 +2,10 @@
 // startup; without the core (plain browser, commands not built yet) everything stays in
 // the "not connected / idle" state instead of throwing.
 
-import { Channel, on } from "$lib/ipc";
+import { Channel, hostHas, on } from "$lib/ipc";
 import {
+  accountBrowserCancel,
+  accountBrowserStart,
   accountConnectCookies,
   accountConnectWebview,
   accountDisconnect,
@@ -14,25 +16,38 @@ import {
   downloadsResume,
   downloadsSubscribe,
   syncPreview,
+  type AccountKind,
   type AccountStatus,
+  type BrowserSignInFailure,
   type DownloadsProgress,
   type FailedJob,
   type SyncPreview,
 } from "$lib/ipc/sync";
 import { toasts } from "./overlay.svelte";
+import { createBrowserSignIn, type BrowserSignIn } from "./browserSignIn";
 import { t } from "$lib/i18n";
 
-const idle: DownloadsProgress = { running: false, paused: false, done: 0, total: 0, failed: 0, bytesPerSec: 0 };
+const idle: DownloadsProgress = {
+  running: false,
+  paused: false,
+  done: 0,
+  total: 0,
+  failed: 0,
+  bytesPerSec: 0,
+};
 
 class Downloads {
   #account = $state<AccountStatus>({ connected: false });
   /** The account the playlist picks were made for: another account's playlists are not offered. */
   #pickOwner: string | undefined;
+  /** The way last signed in: an expired session is repeated the same way. */
+  #lastKind: AccountKind | undefined;
   get account(): AccountStatus {
     return this.#account;
   }
   set account(a: AccountStatus) {
     this.#account = a;
+    if (a.connected && a.kind) this.#lastKind = a.kind;
     if (a.connected && a.name !== this.#pickOwner) {
       if (this.#pickOwner !== undefined) this.preview = null;
       this.#pickOwner = a.name;
@@ -45,6 +60,17 @@ class Downloads {
   ready = $state(false);
   /** Global modals: account connect and «Добавить по ссылке» (`importUrl` = prefilled link). */
   connectOpen = $state(false);
+  /** Whether the host signs in through the browser (cap `browser_sign_in`); undefined until asked. */
+  hasBrowser = $state<boolean>();
+  /** A sign-in the dialog starts by itself when it opens. */
+  connectStart = $state<AccountKind | null>(null);
+  /** The attempt through the browser, followed by `browserFlow`. */
+  browser = $state.raw<BrowserSignIn>({ step: "idle" });
+  readonly browserFlow = createBrowserSignIn({
+    start: accountBrowserStart,
+    cancel: accountBrowserCancel,
+    change: (s) => (this.browser = s),
+  });
   importUrl = $state<string | null>(null);
 
   /** What the account has to sync. Kept between visits to the Downloads screen and
@@ -65,6 +91,7 @@ class Downloads {
   async init() {
     if (this.#started) return;
     this.#started = true;
+    void hostHas("browser_sign_in").then((has) => (this.hasBrowser = has));
     try {
       this.account = await accountStatus();
       this.ready = true;
@@ -75,16 +102,17 @@ class Downloads {
     // Sign-in finished in its own window; the call that opened it may be gone (reload).
     await on("account:changed", async () => {
       await this.refreshAccount();
-      if (this.connectOpen && this.account.connected) {
-        this.connectOpen = false;
-        toasts.push(this.account.name ? t.connect.connected(this.account.name) : t.connect.connectedPlain);
-      }
+      if (this.account.connected) this.finishConnect();
     }).catch(() => {});
+    await on<BrowserSignInFailure>("account:browser", (f) => this.browserFlow.fail(f)).catch(
+      () => {},
+    );
     await on("account:expired", () => {
+      const way = this.account.kind ?? this.#lastKind;
       this.account = { ...this.account, connected: false };
       toasts.push(t.account.expired, "error", 10000, {
         label: t.connect.connect,
-        run: () => (this.connectOpen = true),
+        run: () => this.signInAgain(way),
       });
     }).catch(() => {});
     try {
@@ -101,6 +129,31 @@ class Downloads {
       console.warn("downloads_subscribe unavailable", e);
     }
     void this.refreshFailed();
+  }
+
+  /** The dialog's one successful end, however many times success is reported. */
+  finishConnect() {
+    if (!this.connectOpen) return;
+    this.browserFlow.succeed();
+    this.connectStart = null;
+    this.connectOpen = false;
+    toasts.push(
+      this.account.name ? t.connect.connected(this.account.name) : t.connect.connectedPlain,
+    );
+  }
+
+  /** Closed by the person: a sign-in still waiting for the browser is cancelled. */
+  closeConnect() {
+    this.browserFlow.reset();
+    this.connectStart = null;
+    this.connectOpen = false;
+  }
+
+  /** The expired notice's button: the way last used, or just the dialog when that is unknown. */
+  signInAgain(way: AccountKind | undefined) {
+    if (this.account.connected) return;
+    this.connectStart = way ?? null;
+    this.connectOpen = true;
   }
 
   async refreshAccount() {
@@ -120,7 +173,8 @@ class Downloads {
       if (JSON.stringify(next) !== JSON.stringify(this.preview)) this.preview = next;
       this.previewError = "";
     } catch (e) {
-      if (!this.preview) this.previewError = e instanceof Error && e.message ? e.message : t.account.previewFailed;
+      if (!this.preview)
+        this.previewError = e instanceof Error && e.message ? e.message : t.account.previewFailed;
     } finally {
       this.#previewLoading = false;
     }
