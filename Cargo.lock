@@ -4052,6 +4052,7 @@ dependencies = [
  "mixtape-library",
  "mixtape-player",
  "mixtape-session",
+ "mixtape-yt",
  "serde",
  "serde_json",
  "tauri",
