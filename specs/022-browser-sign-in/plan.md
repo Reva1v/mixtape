@@ -8,7 +8,7 @@ two `account.rs`; everything else calls the same functions. V: no server, no new
 ## `crates/yt`
 
 - `google.rs`: `GoogleApp { id, secret }`; `DeviceCode { user_code, url, url_complete, interval, expires_at, .. }`;
-  `Poll::{Pending, SlowDown, Refused, Expired, Done(GoogleSession)}`; `start`, `poll`, `refresh`, `revoke`.
+  `Poll::{Pending, SlowDown, Refused, Expired, Done(GoogleSession)}`; `start`, `poll`, `refresh`.
   `GoogleSession { refresh, access, expires_at }`, `Debug` without the values, `to_sealed`/`from_sealed` (text with the
   first line `mixtape-google-1`, so a cookie jar is never taken for it).
 - `innertube.rs`: `Credentials::{Cookies, Google}` in place of `cookies`; `set_google`, `google`, `is_google`;
@@ -27,7 +27,7 @@ two `account.rs`; everything else calls the same functions. V: no server, no new
   returns the same code. The core waits by itself and emits `account:browser` (`refused`, `expired`, `failed`) or the
   present `account:changed`. `account_connect_cancel`.
 - `connect_google` shares name, picture, saving and `apply` with `connect`; the present sign-in is replaced only after
-  the new one answered. `restore` and `reload_from_disk` read both kinds. `disconnect` revokes (best effort, 5 s).
+  the new one answered. `restore` and `reload_from_disk` read both kinds.
 - `AccountStatus.kind`: `browser` | `window`. A build without the key has no `browser_sign_in` cap and shows the
   present way alone.
 - yt-dlp and the resolver get no cookies with a Google session.

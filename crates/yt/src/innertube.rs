@@ -429,6 +429,10 @@ impl InnerTube {
             let token = self.access_token(generation, Some(&token)).await?;
             resp = self.send_tv(endpoint, &body, &token).await?;
         }
+        // Not the network's fault, and must not look so: a sync stops at a lost network.
+        if let status @ (400 | 404) = resp.status().as_u16() {
+            return Err(YtError::Unavailable(format!("{endpoint}: {status}")));
+        }
         read_answer(endpoint, resp).await
     }
 

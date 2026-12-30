@@ -119,6 +119,8 @@
     "mixtape:allow-account-status",
     "mixtape:allow-account-connect-cookies",
     "mixtape:allow-account-connect-webview",
+    "mixtape:allow-account-connect-browser",
+    "mixtape:allow-account-connect-cancel",
     "mixtape:allow-account-disconnect",
     "mixtape:allow-sync-preview",
     "mixtape:allow-sync-start",

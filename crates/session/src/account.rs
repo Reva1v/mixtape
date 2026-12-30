@@ -1,12 +1,14 @@
-//! The connected YouTube Music account: cookies sealed with DPAPI in `account.bin`, the
-//! name and avatar for the UI in settings, and the hand-off of cookies to the InnerTube
-//! client and yt-dlp.
+//! The connected YouTube Music account: the sign-in (cookies, or a Google session from
+//! `browser_login`) sealed with DPAPI in `account.bin`, the name and avatar for the UI in
+//! settings, and the hand-off to the InnerTube client and yt-dlp (cookies only).
 
 use crate::state::Session;
 use mixtape_core::{AppError, ErrorKind, tr, trf};
 use mixtape_library::settings;
 use mixtape_yt::api::YtMusic;
 use mixtape_yt::auth::Cookies;
+use mixtape_yt::google::GoogleSession;
+use mixtape_yt::innertube::Credentials;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,6 +32,19 @@ pub struct AccountStatus {
     /// Unix ms of the last successful sync.
     #[ts(optional, type = "number")]
     pub last_sync_at: Option<i64>,
+    #[ts(optional)]
+    pub kind: Option<AccountKind>,
+}
+
+/// How the account signed in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum AccountKind {
+    /// Through the person's own browser.
+    Browser,
+    /// In the sign-in window, or with pasted cookies.
+    Window,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -91,19 +106,41 @@ pub fn restore(st: &Session) {
     let Ok(sealed) = std::fs::read(sealed_path(st)) else {
         return;
     };
-    match open(&sealed).and_then(|text| Cookies::parse(&text).map_err(AppError::from)) {
-        Ok(cookies) => {
+    match open(&sealed).and_then(|text| read_text(&text)) {
+        Ok(saved) => {
             *st.account.sealed() = Some(sealed);
-            apply(st, Some(cookies));
+            apply(st, Some(saved));
         }
-        Err(e) => tracing::warn!(error = %e, "stored YouTube cookies are unreadable"),
+        Err(e) => tracing::warn!(error = %e, "stored YouTube sign-in is unreadable"),
     }
 }
 
-fn apply(st: &Session, cookies: Option<Cookies>) {
-    st.resolver
-        .set_cookies(cookies.as_ref().map(Cookies::to_netscape));
-    st.yt.set_cookies(cookies);
+/// The sign-in of an opened `account.bin`.
+fn read_text(text: &str) -> Result<Credentials, AppError> {
+    if let Some(session) = GoogleSession::from_sealed(text) {
+        return Ok(Credentials::Google(Arc::new(session)));
+    }
+    Ok(Credentials::Cookies(Arc::new(Cookies::parse(text)?)))
+}
+
+fn text_of(saved: &Credentials) -> String {
+    match saved {
+        Credentials::Cookies(c) => c.to_netscape(),
+        Credentials::Google(s) => s.to_sealed(),
+    }
+}
+
+/// What yt-dlp gets: it cannot use a Google session.
+fn jar_of(saved: Option<&Credentials>) -> Option<String> {
+    match saved {
+        Some(Credentials::Cookies(c)) => Some(c.to_netscape()),
+        _ => None,
+    }
+}
+
+fn apply(st: &Session, saved: Option<Credentials>) {
+    st.resolver.set_cookies(jar_of(saved.as_ref()));
+    st.yt.set_credentials(saved);
     st.account.revive();
     st.catalog_pages.clear();
     st.search.clear();
@@ -114,10 +151,10 @@ pub fn usable(st: &Session) -> bool {
     st.yt.is_authenticated() && !st.account.is_dead()
 }
 
-/// Seals the jar and replaces `account.bin` in one step, so the other process sharing the
+/// Seals the sign-in and replaces `account.bin` in one step, so the other process sharing the
 /// file never reads half of it.
-fn save(st: &Session, cookies: &Cookies) -> Result<(), AppError> {
-    let sealed = seal(&cookies.to_netscape())?;
+fn save(st: &Session, saved: &Credentials) -> Result<(), AppError> {
+    let sealed = seal(&text_of(saved))?;
     let path = sealed_path(st);
     let tmp = path.with_extension("bin.tmp");
     std::fs::write(&tmp, &sealed)
@@ -136,18 +173,18 @@ fn save(st: &Session, cookies: &Cookies) -> Result<(), AppError> {
     Ok(())
 }
 
-/// Stores what YouTube changed in the jar and passes it on to yt-dlp.
+/// Stores what YouTube or Google renewed in the sign-in and passes it on to yt-dlp.
 fn persist_changes(st: &Session) {
     // A signed out jar is not worth a write: it would only wake the other process.
     if !st.yt.take_changed() || st.account.is_dead() {
         return;
     }
-    let Some(cookies) = st.yt.cookies() else {
+    let Some(saved) = st.yt.credentials() else {
         return;
     };
-    st.resolver.set_cookies(Some(cookies.to_netscape()));
-    if let Err(e) = save(st, &cookies) {
-        tracing::warn!(error = %e.message, "refreshed YouTube cookies not saved");
+    st.resolver.set_cookies(jar_of(Some(&saved)));
+    if let Err(e) = save(st, &saved) {
+        tracing::warn!(error = %e.message, "refreshed YouTube sign-in not saved");
     }
 }
 
@@ -160,20 +197,31 @@ pub fn reload_from_disk(st: &Session) {
             if st.account.sealed().as_deref() == Some(bytes.as_slice()) {
                 return;
             }
-            match open(&bytes).and_then(|text| Cookies::parse(&text).map_err(AppError::from)) {
-                Ok(cookies) => {
+            match open(&bytes).and_then(|text| read_text(&text)) {
+                Ok(saved) => {
                     *st.account.sealed() = Some(bytes);
                     // The same session refreshed by the other process: what is known about it
                     // holds, and a signed out one stays signed out.
-                    if st.yt.cookies().is_some_and(|c| c.same_session(&cookies)) {
-                        st.resolver.set_cookies(Some(cookies.to_netscape()));
-                        st.yt.set_cookies(Some(cookies));
-                        return;
+                    match (&saved, st.yt.credentials()) {
+                        (Credentials::Cookies(new), Some(Credentials::Cookies(old)))
+                            if old.same_session(new) =>
+                        {
+                            st.resolver.set_cookies(jar_of(Some(&saved)));
+                            st.yt.set_credentials(Some(saved));
+                            return;
+                        }
+                        // Each process renews its own access token, the session behind it is one.
+                        (Credentials::Google(new), Some(Credentials::Google(old)))
+                            if old.refresh == new.refresh =>
+                        {
+                            return;
+                        }
+                        _ => {}
                     }
-                    apply(st, Some(cookies));
+                    apply(st, Some(saved));
                 }
                 Err(e) => {
-                    tracing::warn!(error = %e, "stored YouTube cookies are unreadable");
+                    tracing::warn!(error = %e, "stored YouTube sign-in is unreadable");
                     return;
                 }
             }
@@ -325,41 +373,78 @@ pub fn status(st: &Session) -> AccountStatus {
             .read(mixtape_library::ytm::last_synced_at)
             .ok()
             .flatten(),
+        kind: Some(if st.yt.is_google() {
+            AccountKind::Browser
+        } else {
+            AccountKind::Window
+        }),
     }
 }
 
 /// Checks the cookies against YouTube, then stores them sealed.
 pub async fn connect(st: &Session, text: &str) -> Result<AccountStatus, AppError> {
     let cookies = Cookies::parse(text)?;
-    let previous = st.yt.cookies();
-    st.yt.set_cookies(Some(cookies.clone()));
-    let account = match st.yt.account().await {
-        Ok(a) => a,
-        Err(e) => {
-            st.yt.set_cookies(previous.map(|c| (*c).clone()));
-            return Err(match e {
-                mixtape_yt::YtError::Auth => AppError::new(
-                    ErrorKind::Auth,
-                    tr(
-                        "YouTube didn't accept these cookies, sign in again and export them once more",
-                        "YouTube не прийняв ці cookies — увійдіть знову й експортуйте їх ще раз",
-                        "YouTube не принял эти cookies — войдите заново и экспортируйте их ещё раз",
-                    ),
-                ),
-                e => e.into(),
-            });
-        }
-    };
-    // The check above may already have refreshed the jar.
-    let cookies = st.yt.cookies().map_or(cookies, |c| (*c).clone());
-    save(st, &cookies)?;
-    apply(st, Some(cookies));
+    let account = check(st, Credentials::Cookies(Arc::new(cookies))).await.map_err(|e| match e {
+        mixtape_yt::YtError::Auth => AppError::new(
+            ErrorKind::Auth,
+            tr(
+                "YouTube didn't accept these cookies, sign in again and export them once more",
+                "YouTube не прийняв ці cookies — увійдіть знову й експортуйте їх ще раз",
+                "YouTube не принял эти cookies — войдите заново и экспортируйте их ещё раз",
+            ),
+        ),
+        e => e.into(),
+    })?;
+    keep(st)?;
     // A fresh jar starts its 10-minute cycle at once.
     if let Err(e) = st.yt.rotate().await {
         tracing::debug!(error = %e, "new YouTube session not refreshed");
     }
     persist_changes(st);
+    show(st, account).await
+}
 
+/// The same for a session the person allowed in their browser.
+pub async fn connect_google(st: &Session, session: GoogleSession) -> Result<AccountStatus, AppError> {
+    let account = check(st, Credentials::Google(Arc::new(session))).await.map_err(|e| match e {
+        mixtape_yt::YtError::Auth | mixtape_yt::YtError::Unavailable(_) => AppError::new(
+            ErrorKind::Auth,
+            tr(
+                "YouTube didn't let Mixtape in. Choose an account with YouTube and allow access to it",
+                "YouTube не впустив Mixtape. Виберіть акаунт із YouTube і дозвольте доступ до нього",
+                "YouTube не впустил Mixtape. Выберите аккаунт с YouTube и разрешите доступ к нему",
+            ),
+        ),
+        e => e.into(),
+    })?;
+    keep(st)?;
+    show(st, account).await
+}
+
+/// Asks YouTube for the account of `new`; the sign-in there was comes back if it refuses.
+async fn check(st: &Session, new: Credentials) -> mixtape_yt::Result<mixtape_yt::api::Account> {
+    let previous = st.yt.credentials();
+    st.yt.set_credentials(Some(new));
+    let account = st.yt.account().await;
+    if account.is_err() {
+        st.yt.set_credentials(previous);
+    }
+    account
+}
+
+/// Stores the checked sign-in and starts using it.
+fn keep(st: &Session) -> Result<(), AppError> {
+    // As the client holds it: the check may already have refreshed it.
+    let saved = st.yt.credentials();
+    if let Some(saved) = &saved {
+        save(st, saved)?;
+    }
+    apply(st, saved);
+    Ok(())
+}
+
+/// The name and picture for the interface.
+async fn show(st: &Session, account: mixtape_yt::api::Account) -> Result<AccountStatus, AppError> {
     let mut avatar = None;
     if let Some(url) = &account.avatar
         && let Ok(bytes) = mixtape_yt::thumbs::download_small(st.yt.http(), url).await
@@ -393,6 +478,32 @@ pub fn disconnect(st: &Session) -> Result<(), AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const JAR: &str = ".youtube.com\tTRUE\t/\tTRUE\t0\tSAPISID\tfake\n";
+
+    #[test]
+    fn both_kinds_are_read_back_and_only_cookies_go_to_yt_dlp() {
+        let jar = read_text(JAR).unwrap();
+        assert!(matches!(&jar, Credentials::Cookies(_)));
+        assert!(matches!(read_text(&text_of(&jar)).unwrap(), Credentials::Cookies(_)));
+        assert!(jar_of(Some(&jar)).unwrap().contains("SAPISID"));
+
+        let session = GoogleSession { refresh: "r".into(), access: "a".into(), expires_at: 7 };
+        let google = Credentials::Google(Arc::new(session.clone()));
+        let Credentials::Google(back) = read_text(&text_of(&google)).unwrap() else {
+            panic!("a Google session came back as cookies");
+        };
+        assert_eq!(*back, session);
+        assert_eq!(jar_of(Some(&google)), None);
+        assert_eq!(jar_of(None), None);
+    }
+
+    #[test]
+    fn a_damaged_sign_in_is_an_error() {
+        for text in ["", "mixtape-google-1\n{", "mixtape-google-1\n{}\n"] {
+            assert!(read_text(text).is_err(), "{text:?}");
+        }
+    }
 
     #[test]
     fn a_dead_session_is_announced_once() {

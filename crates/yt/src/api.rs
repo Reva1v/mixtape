@@ -189,6 +189,22 @@ impl InnerTube {
         self.with_details(tracks).await
     }
 
+    /// The songs of a generated mix, each once: it may offer pages without end, so reading stops
+    /// at [`MIX_ROWS`] songs or at a page with nothing new.
+    async fn tv_mix_rows(&self, first: &Value) -> Result<Vec<YtTrack>> {
+        let mut seen = HashSet::new();
+        let mut out: Vec<YtTrack> = Vec::new();
+        let mut list = tv::first_list(first, TV_ROWS).map(|(items, next)| (items.to_vec(), next));
+        while let Some((items, next)) = list {
+            let had = out.len();
+            out.extend(tv::tiles(&items).filter_map(tv::song).filter(|t| seen.insert(t.id.clone())));
+            let Some(token) = next.filter(|_| out.len() > had && out.len() < MIX_ROWS) else { break };
+            let page = self.call_tv("browse", json!({ "continuation": token })).await?;
+            list = tv::next_list(&page).map(|(items, next)| (items.to_vec(), next));
+        }
+        Ok(out)
+    }
+
     /// The cards of a library tab of the TV.
     async fn tv_grid<T>(&self, browse_id: &str, map: fn(&Value) -> Option<T>) -> Result<Vec<T>> {
         let page = self.browse_signed_in(browse_id).await?;
@@ -199,19 +215,26 @@ impl InnerTube {
     async fn tv_artists(&self) -> Result<Vec<YtArtistCard>> {
         let page = self.browse_signed_in("FEmusic_library_corpus_artists").await?;
         let items = self.tv_items(&page, "gridRenderer").await?.unwrap_or_default();
+        let tiles: Vec<&Value> = tv::tiles(&items).collect();
+        let card = async |tile: Option<&&Value>| -> Result<Option<YtArtistCard>> {
+            let Some(tile) = tile else { return Ok(None) };
+            match (tv::artist(tile), tv::artist_mix(tile)) {
+                (Some(card), _) => Ok(Some(card)),
+                (None, Some(mix)) => self.artist_of_mix(mix).await,
+                (None, None) => Ok(None),
+            }
+        };
         let mut out = Vec::new();
         let mut seen = HashSet::new();
-        for tile in tv::tiles(&items) {
-            let card = match (tv::artist(tile), tv::artist_mix(tile)) {
-                (Some(card), _) => Some(card),
-                (None, Some(mix)) => self.artist_of_mix(mix).await?,
-                (None, None) => None,
-            };
-            if let Some(card) = card
-                && seen.insert(card.id.clone())
-            {
-                out.push(card);
-            }
+        // A request for each artist, four at a time: a person may wait for the list.
+        for four in tiles.chunks(4) {
+            let (a, b, c, d) = tokio::try_join!(
+                card(four.first()),
+                card(four.get(1)),
+                card(four.get(2)),
+                card(four.get(3))
+            )?;
+            out.extend([a, b, c, d].into_iter().flatten().filter(|c| seen.insert(c.id.clone())));
         }
         Ok(out)
     }
@@ -232,12 +255,14 @@ impl InnerTube {
         Ok(id.map(|id| YtArtistCard { id, name: mix.name, thumbnail: mix.thumbnail }))
     }
 
-    async fn tv_playlist(&self, browse_id: String) -> Result<YtPlaylist> {
-        let page = self.browse_signed_in(&browse_id).await?;
+    pub(crate) async fn tv_playlist(&self, browse_id: String) -> Result<YtPlaylist> {
+        let page = match self.browse_signed_in(&browse_id).await {
+            // The TV has no page for some saved lists (an endless mix, for one).
+            Err(YtError::Unavailable(_)) => return Err(playlist_not_found()),
+            page => page?,
+        };
         let tracks: Vec<YtTrack> = if is_generated_radio(&browse_id) {
-            let items = tv::first_list(&page, TV_ROWS).map_or(&[][..], |(items, _)| items);
-            let mut seen = HashSet::new();
-            tv::tiles(items).filter_map(tv::song).filter(|t| seen.insert(t.id.clone())).collect()
+            self.tv_mix_rows(&page).await?
         } else {
             let rows = self.tv_items(&page, TV_ROWS).await?.unwrap_or_default();
             tv::tiles(&rows).filter_map(tv::song).collect()
@@ -483,6 +508,9 @@ fn playlist_not_found() -> YtError {
     )
 }
 
+/// Songs read of a generated mix: about what the web client's first page has.
+const MIX_ROWS: usize = 50;
+
 /// Lists of the catalogue, read without the account under a Google session too: an album's
 /// audio playlist, curated lists and the mixes of a song or an artist. Any other list may be
 /// the account's own, or private.
@@ -645,6 +673,61 @@ mod google_tests {
         let got = yt.library_playlists().await.unwrap();
         let got: Vec<&str> = got.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(got, ["VLPLone", "VLPLtwo"]);
+    }
+
+    /// Mix pages without end: page `n` has `per` songs of its own, or repeats when `n` > `fresh`.
+    fn endless(per: usize, fresh: usize) -> impl Fn(&Seen) -> Value {
+        move |r| {
+            let n = r.json()["continuation"].as_str().map_or(1, |t| t.parse::<usize>().unwrap());
+            let page = n.min(fresh);
+            let names: Vec<String> = (0..per).map(|i| format!("s{page}x{i}")).collect();
+            let rows = rows(&names.iter().map(String::as_str).collect::<Vec<_>>());
+            let next = (n + 1).to_string();
+            match n {
+                1 => playlist_page("Mix", "", &rows, Some(&next)),
+                _ => playlist_next(&rows, Some(&next)),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_endless_mix_ends_at_enough_songs_or_at_repeats() {
+        let (server, yt) = account(endless(20, 99)).await;
+        let got = yt.playlist(&PlaylistId::new("RDTMAKx")).await.unwrap();
+        assert_eq!(got.tracks.len(), 60, "whole pages until there are 50");
+        assert_eq!(server.seen().iter().filter(|r| r.path.contains("/browse?")).count(), 3);
+
+        let (_server, yt) = account(endless(4, 2)).await;
+        let got = yt.playlist(&PlaylistId::new("RDTMAKx")).await.unwrap();
+        assert_eq!(got.tracks.len(), 8);
+    }
+
+    #[tokio::test]
+    async fn a_mix_made_for_the_account_plays_from_the_tv() {
+        let (_server, yt) = account(|r| {
+            // The guest `next` answers without a queue, as measured.
+            if r.path.contains("/next?") { json!({}) } else { endless(20, 1)(r) }
+        })
+        .await;
+        let page = yt.radio_playlist("RDTMAKx").await.unwrap();
+        assert_eq!(page.tracks.len(), 20);
+        assert_eq!(page.playlist_id.as_deref(), Some("RDTMAKx"));
+        assert_eq!(page.continuation, None);
+
+        yt.set_google(None);
+        assert!(matches!(yt.radio_playlist("RDTMAKx").await, Err(YtError::Unavailable(_))), "a guest has no such mix");
+    }
+
+    #[tokio::test]
+    async fn a_list_the_tv_refuses_is_missing_and_not_a_lost_network() {
+        for status in [400, 404] {
+            let server = serve(move |_| (status, r#"{"error":{"message":"invalid"}}"#.into())).await;
+            let mut yt = InnerTube::new("en", "US").unwrap();
+            yt.set_hosts(&server.base);
+            yt.set_google(Some(GoogleSession { refresh: "r".into(), access: "a".into(), expires_at: u64::MAX }));
+            let got = yt.playlist(&PlaylistId::new("VLRDREx")).await;
+            assert!(matches!(got, Err(YtError::Unavailable(_))), "{got:?}");
+        }
     }
 
     #[tokio::test]

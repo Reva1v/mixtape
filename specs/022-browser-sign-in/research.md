@@ -27,3 +27,8 @@ client only: `TVHTML5` on `www.youtube.com` with `Authorization: Bearer`. `WEB_R
 - Google does not replace the refresh token on refresh, so the window and the island may each hold it.
 - The key is baked into the build as the Last.fm key is. Google does not count the secret of an installed app as
   secret; it is still kept out of the repository.
+- «Выйти» does not call Google's `revoke`: a grant belongs to the person and the app, so it could sign the phone out
+  together with the PC (not measured, avoided).
+- `https://www.google.com/device?user_code=…` opens with the code filled in (2026-12-31); Google's answer has no such link.
+- Mixes made for the account (`RDTMAK…`) are empty for a guest `next`; the TV's page of the list has the songs. A saved
+  endless mix (`RDRE…`) is 400 on the TV: told as missing.

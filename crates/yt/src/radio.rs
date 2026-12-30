@@ -278,11 +278,21 @@ impl InnerTube {
     }
 
     /// A ready-made mix (`RD…`, from a home page card): `next` {playlistId}. The first track
-    /// is where the mix starts; continuations work as for a track's mix.
+    /// is where the mix starts; continuations work as for a track's mix. With a Google session a
+    /// mix made for the account (`RDTMAK…`) is empty to the guest `next`: the TV has its songs.
     pub async fn radio_playlist(&self, playlist_id: &str) -> Result<RadioPage> {
         let resp = self.call("next", playlist_body(playlist_id)).await?;
+        let page = parse_page(&resp).filter(|p| !self.is_google() || !p.tracks.is_empty());
+        if page.is_none() && self.is_google() {
+            let list = self.tv_playlist(format!("VL{playlist_id}")).await?;
+            return Ok(RadioPage {
+                tracks: list.tracks,
+                playlist_id: Some(playlist_id.to_owned()),
+                ..RadioPage::default()
+            });
+        }
         let mut page =
-            parse_page(&resp).ok_or_else(|| YtError::Unavailable(tr("Mix unavailable", "Мікс недоступний", "микс недоступен").into()))?;
+            page.ok_or_else(|| YtError::Unavailable(tr("Mix unavailable", "Мікс недоступний", "микс недоступен").into()))?;
         page.playlist_id
             .get_or_insert_with(|| playlist_id.to_owned());
         Ok(page)

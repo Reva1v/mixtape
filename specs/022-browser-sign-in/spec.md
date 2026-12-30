@@ -39,7 +39,8 @@ present sign-in window staying as the second way.
 1. The sign-in renews itself with no action by the person, also after days with the app closed.
 2. When Google ends it, Mixtape says so once and offers one button that repeats the browser sign-in; the library,
    downloads and settings stay.
-3. «Выйти» also withdraws Mixtape's access at Google.
+3. «Выйти» removes the sign-in from this device. Other devices stay signed in; the access itself is withdrawn on
+   Google's page of connected apps.
 
 ### US5 - Nobody loses what they have (P1)
 

@@ -5,6 +5,7 @@
 
 pub mod account;
 pub mod background;
+pub mod browser_login;
 pub mod commands;
 pub mod cover_protocol;
 pub mod discord;
@@ -47,10 +48,12 @@ pub fn open(app: &AppHandle) -> Result<Arc<Session>, Box<dyn std::error::Error>>
 /// The app commands the host offers (`Host::caps`), for `ipc.hostHas` in the interface.
 #[tauri::command]
 fn host_caps(host: tauri::State<'_, HostRef>) -> Vec<String> {
-    #[allow(unused_mut)]
     let mut caps = host.0.caps();
     #[cfg(feature = "rooms")]
     caps.push("rooms".to_owned());
+    if browser_login::google_app().is_some() {
+        caps.push("browser_sign_in".to_owned());
+    }
     caps
 }
 
@@ -167,6 +170,8 @@ pub fn plugin(host: Arc<dyn Host>) -> TauriPlugin<Wry> {
             commands::sync::account_status,
             commands::sync::account_connect_cookies,
             commands::sync::account_connect_webview,
+            commands::sync::account_connect_browser,
+            commands::sync::account_connect_cancel,
             commands::sync::account_disconnect,
             commands::sync::sync_preview,
             commands::sync::sync_start,

@@ -62,6 +62,7 @@ pub struct Session {
     /// Looks for the audio versions of clips in the background.
     pub checker: Arc<Checker<InnerTube>>,
     pub account: crate::account::AccountHealth,
+    pub browser_login: crate::browser_login::BrowserLogin,
     pub catalog_pages: crate::commands::catalog::CatalogPages,
     /// Catalog search: the result cache and the gate that cancels a superseded search.
     pub search: mixtape_sync::search::CatalogSearch,
@@ -138,6 +139,9 @@ impl Session {
         }
         tracing::info!(root = %paths.root.display(), ?report, "data directory ready");
         let yt = Arc::new(InnerTube::new("ru", "RU")?);
+        if let Some(app) = crate::browser_login::google_app() {
+            yt.set_google_app(app);
+        }
         let tmp = paths.root.join("tmp");
         std::fs::create_dir_all(&tmp)?;
         let resolver = Arc::new(StreamResolver::new(
@@ -190,6 +194,7 @@ impl Session {
             mapped,
             checker,
             account: Default::default(),
+            browser_login: Default::default(),
             catalog_pages: Default::default(),
             search: Default::default(),
             recognition: Default::default(),

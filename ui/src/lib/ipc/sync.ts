@@ -2,6 +2,9 @@
 // TODO: hand-written to match the contract; replace with ts-rs bindings once the Rust
 // commands exist (src-tauri/src/commands/sync.rs).
 
+import type { AccountKind } from "./bindings/AccountKind";
+import type { BrowserSignInFailure } from "./bindings/BrowserSignInFailure";
+import type { BrowserSignInStart } from "./bindings/BrowserSignInStart";
 import { Channel, invoke } from "./index";
 import type { Playlist } from "./bindings/Playlist";
 import type { TrackId } from "./bindings/TrackId";
@@ -17,14 +20,7 @@ export type AccountStatus = {
   kind?: AccountKind;
 };
 
-/** `browser`: through the person's own browser; `window`: the sign-in window or pasted cookies. */
-export type AccountKind = "browser" | "window";
-
-/** The code to compare or enter on Google's page; `expiresAt` is Unix time in ms. */
-export type BrowserSignInStart = { code: string; url: string; expiresAt: number };
-
-/** The payload of the event `account:browser`. */
-export type BrowserSignInFailure = { reason: "refused" | "expired" | "failed"; message?: string };
+export type { AccountKind, BrowserSignInStart, BrowserSignInFailure };
 
 export type SyncPreview = { liked: number; playlists: Playlist[]; albums: number; artists: number };
 

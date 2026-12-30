@@ -80,6 +80,21 @@ pub async fn account_connect_webview(state: State<'_, Arc<Session>>) -> CmdResul
     crate::login_window::sign_in(state.inner()).await
 }
 
+/// Opens Google's page in the person's browser; the session waits for the answer by itself.
+/// Success is the event `account:changed`, failure `account:browser`.
+#[tauri::command]
+pub async fn account_connect_browser(
+    state: State<'_, Arc<Session>>,
+) -> CmdResult<crate::browser_login::BrowserSignInStart> {
+    crate::browser_login::start(state.inner()).await
+}
+
+#[tauri::command]
+pub async fn account_connect_cancel(state: State<'_, Arc<Session>>) -> CmdResult<()> {
+    state.browser_login.cancel();
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn account_disconnect(state: State<'_, Arc<Session>>) -> CmdResult<()> {
     let st = state.inner().clone();

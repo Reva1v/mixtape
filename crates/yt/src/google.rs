@@ -144,12 +144,14 @@ pub async fn start(http: &reqwest::Client, app: &GoogleApp) -> Result<DeviceCode
     let url = field("verification_url")
         .or_else(|| field("verification_uri"))
         .ok_or_else(incomplete)?;
+    let user_code = field("user_code").ok_or_else(incomplete)?;
     Ok(DeviceCode {
-        user_code: field("user_code").ok_or_else(incomplete)?,
         url_complete: field("verification_url_complete")
             .or_else(|| field("verification_uri_complete"))
-            .unwrap_or_else(|| url.clone()),
+            // Google's page takes the code from the address, though its answer has no such link.
+            .unwrap_or_else(|| format!("{url}?user_code={user_code}")),
         url,
+        user_code,
         interval: body.get("interval").and_then(Value::as_u64).unwrap_or(5),
         expires_at: unix_now()
             + body
@@ -219,20 +221,6 @@ pub(crate) async fn refresh_reported(
         Some("invalid_grant") => YtError::Auth,
         _ => failure(status, &body),
     })
-}
-
-/// Withdraws Mixtape's access at Google. An access already withdrawn counts as done.
-pub async fn revoke(
-    http: &reqwest::Client,
-    app: &GoogleApp,
-    session: &GoogleSession,
-) -> Result<()> {
-    let form = [("token", session.refresh.as_str())];
-    let (status, body) = post(http, app, "revoke", &form, &|_| {}).await?;
-    if ok(status) || error_code(&body) == Some("invalid_token") {
-        return Ok(());
-    }
-    Err(failure(status, &body))
 }
 
 /// A form POST to a token endpoint: the status and the JSON body (`Null` when it is none).
@@ -392,7 +380,10 @@ mod tests {
         let c = start(&client(), &app(&server)).await.unwrap();
         assert_eq!(c.user_code, "ABCD-EFGH");
         assert_eq!(c.url, "https://example.com/device");
-        assert_eq!(c.url_complete, c.url, "none given: the plain page");
+        assert_eq!(
+            c.url_complete, "https://example.com/device?user_code=ABCD-EFGH",
+            "none given: the page with the code filled in"
+        );
         assert_eq!(c.interval, 7);
         assert!(c.expires_at >= before + 900);
         let seen = server.seen();
@@ -531,21 +522,6 @@ mod tests {
         clean(&format!("{e:?} {e}"));
     }
 
-    #[tokio::test]
-    async fn revoke_sends_the_refresh_token_and_accepts_an_already_withdrawn_one() {
-        let server = serve(|_| (200, "{}".into())).await;
-        revoke(&client(), &app(&server), &old()).await.unwrap();
-        let seen = server.seen();
-        assert_eq!(seen[0].path, "/revoke");
-        assert_eq!(seen[0].form("token").as_deref(), Some("REFRESH-TOKEN"));
-
-        let server = serve(|_| (400, r#"{"error":"invalid_token"}"#.into())).await;
-        revoke(&client(), &app(&server), &old()).await.unwrap();
-
-        let server = serve(|_| (500, String::new())).await;
-        assert!(revoke(&client(), &app(&server), &old()).await.is_err());
-    }
-
     #[test]
     fn debug_shows_no_token_code_or_secret() {
         let app = GoogleApp::new("made-up id", "SECRET");
@@ -570,7 +546,6 @@ mod tests {
             refresh(&client(), &app, &old()).await.unwrap_err(),
             poll(&client(), &app, &mut code()).await.unwrap_err(),
             start(&client(), &app).await.unwrap_err(),
-            revoke(&client(), &app, &old()).await.unwrap_err(),
         ];
         for e in errors {
             clean(&format!("{e} {e:?}"));
