@@ -116,6 +116,9 @@
   let autostart = $state<Autostart>("off");
   // The tray and the start with Windows are the Mixtape app's: the island has neither.
   let ownWindow = $state(!embedded);
+  // Keeping yt-dlp up to date is the app's job too: the island gets it with the package.
+  let ownYtdlp = $state(!embedded);
+  void hostHas("ytdlp_check").then((has) => (ownYtdlp = has));
   void hostHas("autostart_get").then(async (has) => {
     ownWindow = has;
     if (has) autostart = await invoke<Autostart>("autostart_get").catch(() => autostart);
@@ -506,6 +509,7 @@
         <Switch checked={p.autoUpdate} label={t.updates.auto} onchange={(v) => prefs.update({ autoUpdate: v })} />
       {/snippet}
       {@render row(t.updates.auto, t.updates.autoHint, autoSwitch, IconAutoUpdate)}
+      {#if ownYtdlp}
       {#snippet ytdlpButtons()}
         {@const y = updates.ytdlp}
         <div class="flex shrink-0 items-center gap-2">
@@ -549,6 +553,7 @@
         <Switch checked={p.ytdlpAutoUpdate} label={t.updates.ytdlp.auto} onchange={(v) => prefs.update({ ytdlpAutoUpdate: v })} />
       {/snippet}
       {@render row(t.updates.ytdlp.auto, t.updates.ytdlp.autoHint, ytdlpAutoSwitch, IconYtdlp)}
+      {/if}
     </div>
   </section>
 
