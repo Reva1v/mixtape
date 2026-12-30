@@ -18,5 +18,13 @@ portmapper = ["iroh/portmapper"]
 [lints]
 workspace = true
 
+# The phone's probe joins this PC room without a player; its tests run with the crate's.
+[[example]]
+name = "room_host"
+test = true
+
 [dev-dependencies]
+getrandom = "0.4"
+mixtape-core.workspace = true
+mixtape-room.workspace = true
 tokio = { workspace = true, features = ["io-util", "test-util"] }

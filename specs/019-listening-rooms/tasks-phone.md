@@ -12,7 +12,7 @@ through the watchdog. Who must change a contract of the plan stops and reports.
 
 ## K. Risk first
 
-- [ ] K01 `examples/room_host.rs`: `--local <addr>` or n0; prints the invitation (and the address when local), admits everybody, a fixed queue of 3 items whose plan
+- [X] K01 `examples/room_host.rs`: `--local <addr>` or n0; prints the invitation (and the address when local), admits everybody, a fixed queue of 3 items whose plan
   runs; prints `joined`, `left`, clock samples; no names and no addresses of others in the output. Test (in `room-link`, 127.0.0.1): a `room::guest::Guest`
   gets in, receives the state and a pong; a wrong secret is refused
 
