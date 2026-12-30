@@ -21,6 +21,7 @@ pub mod qr;
 #[cfg(test)]
 mod qr_read;
 pub mod radio_mix;
+pub mod related;
 pub mod search;
 pub mod sources;
 pub mod spotify;

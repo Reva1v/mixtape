@@ -120,9 +120,17 @@ pub fn snap_restore_bounds(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
     }
 }
 
-/// Opens an `https://` link in the default browser. Returns whether the shell took it.
+/// Whether the shell may be handed `url`: `http://` or `https://`, in any case. Anything else
+/// (a file, a program, another app's scheme) Windows would open or run.
+fn is_web_link(url: &str) -> bool {
+    ["https://", "http://"].iter().any(|scheme| {
+        url.get(..scheme.len()).is_some_and(|head| head.eq_ignore_ascii_case(scheme))
+    })
+}
+
+/// Opens an `http(s)://` link in the default browser. Returns whether the shell took it.
 pub fn open_url(url: &str) -> bool {
-    if !url.starts_with("https://") {
+    if !is_web_link(url) {
         return false;
     }
     #[cfg(windows)]
@@ -235,6 +243,45 @@ mod stub {
         }
         pub fn set_playing(&self, _playing: bool) -> Result<(), Error> {
             Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Only the check: `open_url` itself would start a browser.
+    #[test]
+    fn both_web_schemes_pass_in_any_case() {
+        for url in [
+            "https://www.last.fm/api/auth/?api_key=k&token=t",
+            "http://creativecommons.org/licenses/by-sa/3.0/legalcode",
+            "HTTPS://example.com",
+            "Http://example.com/a?b=c#d",
+        ] {
+            assert!(is_web_link(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn nothing_else_reaches_the_shell() {
+        for url in [
+            "",
+            "http",
+            "https:/x",
+            "file:///C:/Windows/System32/calc.exe",
+            r"C:\Windows\System32\calc.exe",
+            r"\\server\share\run.exe",
+            "calc.exe",
+            "javascript:alert(1)",
+            "mixtape://open",
+            "ftp://example.com",
+            " https://example.com",
+            "httpx://example.com",
+            "ссылка://example.com",
+        ] {
+            assert!(!is_web_link(url), "{url}");
         }
     }
 }

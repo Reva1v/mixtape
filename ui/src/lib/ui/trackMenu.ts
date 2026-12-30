@@ -12,6 +12,7 @@ import { playlistPicker } from "$lib/stores/playlistPicker.svelte";
 import { audioVersions, otherVersion } from "$lib/stores/audioVersions.svelte";
 import { mixBlocked, selectionActions, type Ids, type SelectionAction } from "$lib/stores/selectionActions.svelte";
 import { isYtmTrack, share } from "./share";
+import { aboutRoute } from "./relatedActions";
 import IconMix from "~icons/solar/radio-minimalistic-linear";
 import IconNext from "~icons/solar/list-arrow-up-linear";
 import IconQueue from "~icons/solar/list-arrow-down-linear";
@@ -21,6 +22,7 @@ import IconHeart from "~icons/solar/heart-linear";
 import IconHeartOff from "~icons/solar/heart-unlock-linear";
 import IconAlbum from "~icons/solar/vinyl-linear";
 import IconArtist from "~icons/solar/microphone-3-linear";
+import IconAbout from "~icons/solar/info-circle-linear";
 import IconShare from "~icons/solar/share-linear";
 import IconDownload from "~icons/solar/download-minimalistic-linear";
 import IconTrash from "~icons/solar/trash-bin-minimalistic-linear";
@@ -158,6 +160,14 @@ export function trackMenu(track: Track, { live = false, extra = [] }: { live?: b
       icon: IconArtist,
       disabled: !artist,
       action: () => artist?.id && router.go({ name: "artist", id: artist.id }),
+    },
+    {
+      label: t.related.title,
+      icon: IconAbout,
+      // Only YouTube knows about a song: a file, SoundCloud or Bandcamp has nothing to show.
+      disabled: !isYtmTrack(track.id),
+      action: () =>
+        router.go(aboutRoute({ id: track.id, title: track.title, artist: track.artists.map((a) => a.name).join(", "), coverKey: track.coverKey })),
     },
     // Local files have no YouTube Music page to link to.
     ...(isYtmTrack(track.id)

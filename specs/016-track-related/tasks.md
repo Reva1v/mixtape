@@ -99,7 +99,7 @@ fails (37 of 315 strings) until T002.
 
 ## Later: the PC
 
-- [ ] T014 PC page «О треке»: where and how to show it is designed with the owner first, nothing is built without him
+- [X] T014 PC page «О треке»: designed with the owner (2026-12-25); the work is in [tasks-pc.md](tasks-pc.md)
 
 ## Dependencies
 

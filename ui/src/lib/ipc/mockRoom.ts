@@ -28,6 +28,34 @@ export const roomPanelOpen = (scene: RoomScene | null) => !!scene && scene !== "
 
 export const DEMO_INVITE_CODE = "AbC123-demo_invite_code_0000000000000000000000000000000000000000000000000000";
 
+/** A made-up code for the preview, shaped like the core's SVG; no scanner reads it. */
+export const DEMO_QR_SVG = demoQr();
+
+function demoQr(): string {
+  const n = 55;
+  const quiet = 4;
+  let d = "";
+  const dot = (x: number, y: number) => (d += `M${x + quiet} ${y + quiet}h1v1h-1z`);
+  const corners = [
+    [0, 0],
+    [n - 7, 0],
+    [0, n - 7],
+  ];
+  for (let y = 0; y < n; y++)
+    for (let x = 0; x < n; x++) {
+      const c = corners.find(([cx, cy]) => x >= cx - 1 && x <= cx + 7 && y >= cy - 1 && y <= cy + 7);
+      if (!c) {
+        if ((x * 7 + y * 13 + ((x * y) % 11)) % 5 < 2) dot(x, y);
+        continue;
+      }
+      // Distance from the finder's middle: the eye, a light ring, a dark ring, light around.
+      const r = Math.max(Math.abs(x - c[0] - 3), Math.abs(y - c[1] - 3));
+      if (r <= 1 || r === 3) dot(x, y);
+    }
+  const size = n + 2 * quiet;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" shape-rendering="crispEdges"><rect width="${size}" height="${size}" fill="#ffffff"/><path fill="#000000" d="${d}"/></svg>`;
+}
+
 type Words = { sasha: string; anya: string; max: string; invite: (link: string) => string; damaged: string; closed: string; long: string };
 
 const WORDS: Record<Lang, Words> = {
@@ -62,7 +90,12 @@ const WORDS: Record<Lang, Words> = {
 
 const inviteText = (lang: Lang) => WORDS[lang].invite(`https://github.com/Reva1v/mixtape#room=${DEMO_INVITE_CODE}`);
 
-export function createRoomMock(scene: RoomScene | null, lang: Lang, send: (v: RoomView) => void) {
+export function createRoomMock(
+  scene: RoomScene | null,
+  lang: Lang,
+  send: (v: RoomView) => void,
+  { qrFails = false }: { qrFails?: boolean } = {},
+) {
   const w = WORDS[lang];
   const member = (id: number, name: string, more: Partial<RoomMember> = {}): RoomMember => ({
     id,
@@ -81,6 +114,7 @@ export function createRoomMock(scene: RoomScene | null, lang: Lang, send: (v: Ro
     canControl: true,
     unsynced: false,
     unavailable: false,
+    held: false,
     addedBy: {},
   };
   const hosting = (): RoomView => ({
@@ -153,6 +187,9 @@ export function createRoomMock(scene: RoomScene | null, lang: Lang, send: (v: Ro
         view = { ...none, phase: "opening" };
         send(view);
         return answer(view);
+      case "room_qr":
+        if (qrFails) throw { kind: "internal", message: "no code" };
+        return answer(view.phase === "hosting" ? DEMO_QR_SVG : null);
       case "room_check": {
         const text = String(args.text);
         if (!/mixtape\/?#room=[\w-]{8,}/i.test(text)) throw { kind: "invalid", message: w.damaged };

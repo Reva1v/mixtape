@@ -15,6 +15,8 @@ export type { RoomMemberState } from "./bindings/RoomMemberState";
 export type { RoomPhase } from "./bindings/RoomPhase";
 export type { RoomRequest } from "./bindings/RoomRequest";
 
+/** The invitation as a QR code (SVG, black on white with its quiet zone); the host only. */
+export const roomQr = () => invoke<string | null>("room_qr");
 export const roomStatus = () => invoke<RoomView>("room_status");
 export const roomOpen = (name: string) => invoke<RoomView>("room_open", { name });
 /** Reads an invitation out of pasted text; connects to nothing. */

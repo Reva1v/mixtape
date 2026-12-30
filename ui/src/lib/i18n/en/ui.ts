@@ -122,6 +122,12 @@ export const ui = {
     /** Menu item that starts a multi-select with this row (spec 011). */
     select: "Select",
   },
+  /** What the player bar's buttons are, and the rest under «⋯». */
+  bar: {
+    edit: "Customize this bar…",
+    title: "Quick actions",
+    hint: "Those switched on are buttons in the bar, the rest are under “⋯”",
+  },
   miniPlayer: {
     position: "Position",
   },

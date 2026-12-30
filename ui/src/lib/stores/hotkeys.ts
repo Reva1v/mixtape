@@ -9,6 +9,7 @@ import { mini } from "./mini";
 import { carry } from "./carry.svelte";
 import { selection } from "./selection.svelte";
 import { eq } from "./eq.svelte";
+import { playerSide } from "$lib/ui/playerSide";
 import { setLiked } from "$lib/ui/trackMenu";
 import { t } from "$lib/i18n";
 
@@ -225,7 +226,7 @@ export function handleHotkey(e: KeyboardEvent): boolean {
       layout.toggleDrawer("queue");
       return true;
     case "KeyT":
-      if (player.track) layout.toggleLyrics();
+      if (player.track) playerSide.toggle("lyrics");
       return true;
     case "KeyZ":
       layout.sleepMenu++;

@@ -19,6 +19,7 @@ import { discover } from "./discover";
 import { selection } from "./selection";
 import { eq } from "./eq";
 import { room } from "./room";
+import { related } from "./related";
 
 export const ru = {
   ...base,
@@ -40,6 +41,7 @@ export const ru = {
   ...selection,
   ...eq,
   ...room,
+  ...related,
   updates,
   iconStyle,
 };

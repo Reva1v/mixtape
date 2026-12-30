@@ -118,6 +118,12 @@ export const ui: typeof en = {
     /** Menu item that starts a multi-select with this row (spec 011). */
     select: "Выбрать",
   },
+  /** What the player bar's buttons are, and the rest under «⋯». */
+  bar: {
+    edit: "Настроить панель…",
+    title: "Быстрые действия",
+    hint: "Включённые — кнопки в панели, остальные в меню «⋯»",
+  },
   miniPlayer: {
     position: "Позиция",
   },

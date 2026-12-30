@@ -134,9 +134,9 @@ async fn tracks_of(st: &Session, ids: &[mixtape_core::TrackId]) -> CmdResult<Vec
 /// Event: covers that landed after a search answered; the payload is their keys.
 const COVERS_READY: &str = "covers:ready";
 
-/// Where a search's thumbnails go once the answer is out: one background task fetches them
+/// Where the thumbnails of an answer (a search, «О треке») go once it is out: one background task fetches them
 /// and announces each as it lands (`covers:ready`), so a tile draws without a new search.
-fn cover_sink(st: &Session) -> CoverSink<HttpCovers> {
+pub(crate) fn cover_sink(st: &Session) -> CoverSink<HttpCovers> {
     let app = st.app.clone();
     CoverSink {
         db: st.db.clone(),

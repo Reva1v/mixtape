@@ -1,0 +1,248 @@
+<script lang="ts">
+  // «About the track» (specs/016): what YouTube Music shows under «Related», in its order, for one
+  // song. It stands beside the full-screen player (`panel`, following the playing track) and on a
+  // song's own page (`page`). Each state is a layer of its own, keyed by the track and the state,
+  // and a change cross-fades: in the panel every layer scrolls by itself, on the page the layers
+  // share one grid cell and the page scrolls. Otherwise both look the same (owner, 2026-12-26).
+  import { untrack } from "svelte";
+  import { invoke } from "$lib/ipc";
+  import { locale, t } from "$lib/i18n";
+  import { dragScroll, fadeSpring, pressable } from "$lib/motion";
+  import { net } from "$lib/stores/net.svelte";
+  import { toasts } from "$lib/stores/overlay.svelte";
+  import { RelatedView } from "$lib/stores/related.svelte";
+  import { router, type Route } from "$lib/stores/router.svelte";
+  import AboutText from "./AboutText.svelte";
+  import Card from "./Card.svelte";
+  import Cover from "./Cover.svelte";
+  import RelatedRows from "./RelatedRows.svelte";
+  import Skeleton from "./Skeleton.svelte";
+  import { albumLine, artistLine, detailsLines, playlistLine, sections, type RelatedState } from "./related";
+  import IconOffline from "~icons/solar/plug-circle-linear";
+  import IconAlert from "~icons/solar/danger-circle-linear";
+  import IconInfo from "~icons/solar/info-circle-linear";
+
+  interface Props {
+    id: string;
+    variant: "panel" | "page";
+    /** The tests hand in one already in the state they look at. */
+    view?: RelatedView;
+  }
+
+  let { id, variant, view: given }: Props = $props();
+  // svelte-ignore state_referenced_locally
+  const view = given ?? new RelatedView();
+  const tr = $derived(t.related);
+  const panel = $derived(variant === "panel");
+
+  $effect.pre(() => {
+    const track = id;
+    const lang = locale.lang;
+    untrack(() => view.load(track, lang));
+  });
+  $effect(() => {
+    if (net.online) untrack(() => view.reconnected());
+  });
+
+  /** What one layer shows. An outgoing layer keeps the last one it had. */
+  const layer = $derived.by(() => {
+    const track = view.id ?? id;
+    const state: Exclude<RelatedState, "idle"> = view.state === "idle" ? "loading" : view.state;
+    return { key: `${track}:${state}`, id: track, state, page: view.page, error: view.error };
+  });
+
+  const card = "w-36";
+  /** The side padding of headings, of row rails (a row adds 8 px of its own) and of card rails.
+   * A rail ends in mid-air, so it fades out there, with room to scroll the last item clear of
+   * the fade. */
+  const pad = { head: "px-2", rows: "edge-fade pr-7", cards: "edge-fade pl-2 pr-7 scroll-pl-2" };
+  const heading = "mb-3 text-[17px]";
+
+  function open(route: Route) {
+    router.go(route);
+  }
+
+  function openUrl(url: string) {
+    void invoke("open_url", { url }).catch((e) => toasts.push(e instanceof Error && e.message ? e.message : t.trackMenu.failed, "error"));
+  }
+
+  /** A layer on its way out takes no clicks and no focus. */
+  const retire = (e: Event) => ((e.currentTarget as HTMLElement).inert = true);
+</script>
+
+{#snippet title(text: string)}
+  <h2 class="truncate font-bold tracking-tight {heading} {pad.head}">{text}</h2>
+{/snippet}
+
+{#snippet rail(items: { coverKey?: string; title: string; subtitle: string; route: Route }[], round = false)}
+  <div
+    class="no-scrollbar -mt-2 flex snap-x overflow-x-auto pt-2 pb-1 gap-4 {pad.cards}"
+    {@attach dragScroll()}
+  >
+    {#each items as item, i (i)}
+      <div class="shrink-0 snap-start {card}">
+        <Card coverKey={item.coverKey} title={item.title} subtitle={item.subtitle} {round} onopen={() => open(item.route)} />
+      </div>
+    {/each}
+  </div>
+{/snippet}
+
+{#snippet note(Icon: typeof IconInfo, text: string, retry: boolean)}
+  <div class="flex flex-col items-center justify-center gap-3 px-8 text-center text-ink-3 {panel ? 'h-full' : 'py-20'}" role={retry ? "alert" : undefined}>
+    <Icon class="size-9 opacity-60" />
+    <p class="max-w-sm text-[15px]">{text}</p>
+    {#if retry}
+      <button
+        type="button"
+        class="mt-1 rounded-full bg-white/8 px-3.5 py-1.5 text-[13px] text-ink transition-colors hover:bg-white/14"
+        {@attach pressable()}
+        onclick={() => view.retry()}
+      >
+        {t.common.retry}
+      </button>
+    {/if}
+  </div>
+{/snippet}
+
+{#snippet body(l: typeof layer)}
+  {#if l.state === "loading"}
+    <!-- Shown after 150 ms, so a page from the core's cache never flashes it. -->
+    <div class="skeleton" role="status" aria-label={t.catalog.loading}>
+      <Skeleton class="h-5 w-52 mx-2 mb-3" />
+      <div class="flex flex-col gap-1">
+        {#each [0, 1, 2, 3] as r (r)}
+          <div class="flex h-14 items-center gap-3 px-2">
+            <Skeleton class="size-11 shrink-0 rounded-sm" />
+            <div class="flex-1 space-y-2"><Skeleton class="h-3.5 w-1/2" /><Skeleton class="h-3 w-1/3" /></div>
+          </div>
+        {/each}
+      </div>
+      <Skeleton class="mt-8 h-5 w-52 mx-2 mb-3" />
+      <div class="flex overflow-hidden gap-4 px-2">
+        {#each [0, 1, 2, 3, 4] as c (c)}
+          <div class="shrink-0 {card}"><Card /></div>
+        {/each}
+      </div>
+    </div>
+  {:else if l.state === "offline"}
+    {@render note(IconOffline, tr.offline, true)}
+  {:else if l.state === "error"}
+    {@render note(IconAlert, l.error || tr.empty, true)}
+  {:else if l.state === "local" || l.state === "empty"}
+    {@render note(IconInfo, l.state === "local" ? tr.local : tr.empty, false)}
+  {:else if l.page}
+    {@const page = l.page}
+    {#each sections(page) as s (s)}
+      <section class="mt-7 first:mt-0" data-section={s}>
+        {#if s === "similar"}
+          {@render title(tr.similar)}
+          <RelatedRows rows={page.similar} class={pad.rows} />
+        {:else if s === "playlists"}
+          {@render title(tr.playlists)}
+          {@render rail(
+            page.playlists.map((c) => ({ coverKey: c.coverKey, title: c.title, subtitle: playlistLine(c, tr, locale.tag), route: { name: "playlist", id: c.id } })),
+          )}
+        {:else if s === "versions"}
+          {@render title(tr.versions)}
+          <RelatedRows rows={page.versions} class={pad.rows} />
+        {:else if s === "artists"}
+          {@render title(tr.artists)}
+          {@render rail(
+            page.artists.map((c) => ({ coverKey: c.coverKey, title: c.name, subtitle: artistLine(c, tr, locale.tag), route: { name: "artist", id: c.id } })),
+            true,
+          )}
+        {:else if s === "moreFrom" && page.moreFrom}
+          {@const more = page.moreFrom}
+          <div class="mb-3 {pad.head}">
+            <button type="button" data-more-from class="group flex max-w-full items-center gap-3 rounded-md text-left" onclick={() => open({ name: "artist", id: more.artistId })}>
+              <Cover coverKey={more.avatarKey ?? more.artistId} size={40} rounded="full" />
+              <span class="block min-w-0">
+                <span class="block truncate text-[11px] font-semibold tracking-wider text-ink-3 uppercase">{tr.moreFrom}</span>
+                <span class="block truncate font-bold tracking-tight group-hover:underline text-[17px]">{more.name}</span>
+              </span>
+            </button>
+          </div>
+          {@render rail(
+            more.albums.map((c) => ({ coverKey: c.coverKey, title: c.title, subtitle: albumLine(c, tr), route: { name: "album", id: c.id } })),
+          )}
+        {:else if s === "details" && page.details}
+          {@const d = page.details}
+          {@const lines = detailsLines(d, tr, locale.tag)}
+          {@render title(tr.details)}
+          <div class="flex items-start gap-4 {pad.head}">
+            {#if d.albumId}
+              {@const albumId = d.albumId}
+              <button type="button" data-details-cover aria-label={d.albumTitle ?? d.line} class="shrink-0 rounded-md" {@attach pressable(0.96)} onclick={() => open({ name: "album", id: albumId })}>
+                <Cover coverKey={d.coverKey ?? albumId} size={96} />
+              </button>
+            {:else}
+              <Cover coverKey={d.coverKey ?? l.id} size={96} />
+            {/if}
+            <div class="flex min-w-0 flex-1 flex-col gap-0.5 text-[13px] leading-[18px] text-ink-3">
+              {#if d.albumTitle}<span class="text-[15px] leading-5 font-semibold text-ink">{d.albumTitle}</span>{/if}
+              <span class="text-ink-2">{d.line}</span>
+              {#if lines.plays}<span>{lines.plays}</span>{/if}
+              {#if lines.likes}<span>{lines.likes}</span>{/if}
+            </div>
+          </div>
+        {:else if s === "about" && page.about}
+          {@const about = page.about}
+          {@render title(tr.about)}
+          <div class={pad.head}>
+            <div class="max-w-3xl">
+              <AboutText text={about.text} />
+              {#if about.source.length}
+                <p class="mt-2 text-[12px] leading-[18px] wrap-anywhere text-ink-3" data-source>
+                  {#each about.source as run, i (i)}{#if run.url}{@const url = run.url}<button type="button" class="inline text-left text-ink-2 underline hover:text-ink" onclick={() => openUrl(url)}>{run.text}</button>{:else}{run.text}{/if}{/each}
+                </p>
+              {/if}
+            </div>
+          </div>
+        {/if}
+      </section>
+    {/each}
+  {/if}
+{/snippet}
+
+{#if panel}
+  <div class="relative h-full min-w-0" data-about="panel">
+    {#each [layer] as l (l.key)}
+      <div
+        class="scroller no-scrollbar absolute inset-0 overflow-x-hidden overflow-y-auto pt-[62px] pb-8"
+        data-about-layer={l.state}
+        transition:fadeSpring
+        onoutrostart={retire}
+      >
+        {@render body(l)}
+      </div>
+    {/each}
+  </div>
+{:else}
+  <div class="grid grid-cols-[minmax(0,1fr)]" data-about="page">
+    {#each [layer] as l (l.key)}
+      <div class="min-w-0 [grid-area:1/1]" data-about-layer={l.state} transition:fadeSpring onoutrostart={retire}>
+        {@render body(l)}
+      </div>
+    {/each}
+  </div>
+{/if}
+
+<style>
+  /* Content starts under the switch and fades beneath it. A mask, no backdrop blur: the panel
+     fades in, and WebView2 blinks blurred layers whose opacity animates. */
+  .scroller {
+    mask-image: linear-gradient(180deg, transparent 0, transparent 44px, #000 64px, #000 calc(100% - 32px), transparent 100%);
+  }
+  :is(.scroller, [data-about="page"]) :global(.edge-fade) {
+    mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent 100%);
+  }
+  .skeleton {
+    opacity: 0;
+    animation: appear 220ms var(--ease-out-soft) 150ms forwards;
+  }
+  @keyframes appear {
+    to {
+      opacity: 1;
+    }
+  }
+</style>

@@ -1,6 +1,6 @@
 <script lang="ts">
-  // The equalizer (spec 018): a floating, non-modal panel above the player bar, also over the
-  // full-screen player. Clicks outside leave it open, so tracks can be changed while tuning.
+  // The equalizer (spec 018): a floating, non-modal panel above the player bar; beside the
+  // full-screen player it is the side panel's content (`side`). Clicks outside leave it open, so tracks can be changed while tuning.
   import { onMount, tick } from "svelte";
   import { Tween } from "svelte/motion";
   import { slide } from "svelte/transition";
@@ -31,13 +31,18 @@
 
   let {
     store = eq,
-    fill = false,
+    fill: page_ = false,
+    side = false,
   }: {
     store?: EqStore;
     /** Inside Droplet Island: a page over the whole content area instead of a floating panel, which
      * would cover half of it at a time. The graph takes the height that is left. */
     fill?: boolean;
+    /** Beside the full-screen player: over its backdrop, laid out as the page is. The side panel
+     * brings the motion. */
+    side?: boolean;
   } = $props();
+  const fill = $derived(page_ || side);
 
   const titleId = $props.id();
   const texts = $derived({ ...t.eq, tag: locale.tag });
@@ -99,6 +104,9 @@
     };
   });
 
+  /** Beside the player the side panel moves, and only that. */
+  const come: typeof rise = (node, _opts, ctx) => (side ? { duration: 0 } : rise(node, { y: 12 }, ctx));
+
   async function copy() {
     const done = await copyCurve([...settings.curve], {
       format: eqTextFormat,
@@ -115,18 +123,21 @@
 
 <div
   bind:this={root}
-  role="dialog"
+  role={side ? "group" : "dialog"}
   aria-labelledby={titleId}
   tabindex="-1"
   data-eq-panel
   data-fill={fill || undefined}
-  class="flex flex-col rounded-xl outline-none {fill
-    ? '@container absolute inset-0 z-30 bg-panel'
-    : `above-bar fixed right-(--gap) z-[45] w-[640px] max-w-[calc(100vw-2*var(--gap))] bg-raised shadow-pop ring-1 ring-line ${embedded ? 'embedded' : ''}`}"
+  data-side={side || undefined}
+  class="flex flex-col outline-none {side ? '' : 'rounded-xl'} {side
+    ? '@container absolute inset-0 pt-[62px] pb-5'
+    : fill
+      ? '@container absolute inset-0 z-30 bg-panel'
+      : `above-bar fixed right-(--gap) z-[45] w-[640px] max-w-[calc(100vw-2*var(--gap))] bg-raised shadow-pop ring-1 ring-line ${embedded ? 'embedded' : ''}`}"
   onkeydown={(e) => panelKey(e, store)}
-  transition:rise={{ y: 12 }}
+  transition:come
 >
-  <header class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 {fill ? 'pt-6 pr-6 pb-2.5 pl-7' : short ? 'px-4 pt-2 pb-2' : 'px-4 pt-3 pb-2.5'}">
+  <header class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 {side ? 'px-2 pb-2.5' : fill ? 'pt-6 pr-6 pb-2.5 pl-7' : short ? 'px-4 pt-2 pb-2' : 'px-4 pt-3 pb-2.5'}">
     <h2 id={titleId} class="text-[15px] font-semibold text-ink">{t.eq.title}</h2>
     <Switch checked={settings.on} label={t.eq.turnOn} onchange={(on) => store.setOn(on)} />
     <div class="ml-auto flex items-center gap-1">
@@ -162,7 +173,7 @@
   </header>
 
   <!-- One cell for every page, so one fades into the next in the same place. -->
-  <div class="grid min-h-0 grid-cols-[minmax(0,1fr)] overflow-y-auto pt-0.5 *:col-start-1 *:row-start-1 {fill ? 'flex-1 px-7 pb-4' : 'px-4 pb-3'}">
+  <div class="grid min-h-0 grid-cols-[minmax(0,1fr)] overflow-y-auto pt-0.5 *:col-start-1 *:row-start-1 {side ? 'flex-1 px-2 pb-1' : fill ? 'flex-1 px-7 pb-4' : 'px-4 pb-3'}">
     {#if store.loadFailed && !store.ready}
       <div transition:fadeSpring class="flex flex-col items-center gap-3 py-14" data-eq-load-failed>
         <div class="text-[13px] text-ink-2">{t.eq.loadFailed}</div>

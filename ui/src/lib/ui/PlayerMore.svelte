@@ -1,5 +1,5 @@
 <script lang="ts">
-  // «⋯» in the player bar: the sleep timer, the full-screen player, the mini player and rooms.
+  // «⋯» in the player bar: what the listener keeps out of the bar, and the way to choose.
   // While a timer runs its moon with the countdown slides out beside the dots; while a room is
   // open its mark does the same.
   import { untrack } from "svelte";
@@ -10,11 +10,14 @@
   import { menu } from "$lib/stores/overlay.svelte";
   import { player } from "$lib/stores/player.svelte";
   import { room } from "$lib/stores/room.svelte";
+  import { isQuick } from "./barActions";
   import { playerMoreMenu } from "./playerMore";
   import { openSleepMenu } from "./sleepActions";
   import SleepTimer from "./SleepTimer.svelte";
   import RoomButton from "./room/RoomButton.svelte";
   import IconMore from "~icons/solar/menu-dots-bold";
+
+  let { barWidth = 0, sleepButton = isQuick("sleep") }: { barWidth?: number; /** The timer has its own button in the bar. */ sleepButton?: boolean } = $props();
 
   const smooth = springCurve(springs.smooth);
 
@@ -27,7 +30,7 @@
     if (n === seen) return;
     seen = n;
     untrack(() => {
-      if (!layout.fullscreen && !player.sleep) openSleep();
+      if (!layout.fullscreen && !player.sleep && !sleepButton) openSleep();
     });
   });
 </script>
@@ -35,7 +38,7 @@
 {#if room.active}
   <div class="shrink-0 whitespace-nowrap" transition:slide={{ axis: "x", ...smooth }}><RoomButton /></div>
 {/if}
-{#if player.sleep}
+{#if player.sleep && !sleepButton}
   <div class="shrink-0 whitespace-nowrap" transition:slide={{ axis: "x", ...smooth }}><SleepTimer /></div>
 {/if}
 <button
@@ -46,7 +49,7 @@
   data-player-more
   {@attach pressable(0.86)}
   class="grid size-8 place-items-center rounded-md text-[#8a8a8e] transition-colors hover:text-ink"
-  onclick={() => menu.dock(playerMoreMenu(openSleep))}
+  onclick={() => menu.dock(playerMoreMenu(barWidth))}
 >
   <IconMore class="size-[19px]" />
 </button>

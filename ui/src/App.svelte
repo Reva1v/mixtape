@@ -33,6 +33,8 @@
   import { room } from "$lib/stores/room.svelte";
   import RoomPanel from "$lib/ui/room/RoomPanel.svelte";
   import EqPanel from "$lib/ui/eq/EqPanel.svelte";
+  import BarEditor from "$lib/ui/BarEditor.svelte";
+  import { barEditor } from "$lib/ui/barEdit.svelte";
   import ConnectAccount from "$lib/ui/ConnectAccount.svelte";
   import ImportUrlModal from "$lib/ui/ImportUrlModal.svelte";
   import EmptyState from "$lib/ui/EmptyState.svelte";
@@ -46,15 +48,25 @@
   import Downloads from "./screens/Downloads.svelte";
   import Stats from "./screens/Stats.svelte";
   import Discover from "./screens/Discover.svelte";
+  import About from "./screens/About.svelte";
   import FullscreenPlayer from "./screens/FullscreenPlayer.svelte";
   import IconSoon from "~icons/solar/widget-bold";
   import IconBack from "~icons/solar/alt-arrow-left-linear";
   import IconForward from "~icons/solar/alt-arrow-right-linear";
   import IconLeave from "~icons/solar/close-circle-linear";
 
-  /** In the island the equalizer is a page of the content area; over the full-screen player it
-   * floats there too. */
-  const eqAsPage = $derived(embedded && !(layout.fullscreen && player.track));
+  /** The full-screen player shows the equalizer itself, beside the cover. */
+  const eqInPlayer = $derived(layout.fullscreen && !!player.track);
+  /** In the island the equalizer is a page of the content area. */
+  const eqAsPage = $derived(embedded && !eqInPlayer);
+
+  // It belongs to the player it was opened beside, so it closes with it.
+  let wasFullscreen = false;
+  $effect.pre(() => {
+    const now = layout.fullscreen;
+    if (wasFullscreen && !now) untrack(() => (eq.open = false));
+    wasFullscreen = now;
+  });
 
   // The room panel stands where the equalizer does: opening one closes the other.
   $effect(() => {
@@ -252,6 +264,8 @@
             {#key route.id}<Artist id={route.id} />{/key}
           {:else if route.name === "playlist"}
             {#key route.id}<Playlist id={route.id} />{/key}
+          {:else if route.name === "about"}
+            {#key route.id}<About id={route.id} title={route.title} artist={route.artist} coverKey={route.coverKey} />{/key}
           {:else if route.name === "search"}
             <Search query={route.query} />
           {:else if route.name === "stats"}
@@ -302,7 +316,7 @@
   <FullscreenPlayer />
 {/if}
 
-{#if eq.open && !layout.mini && !eqAsPage}
+{#if eq.open && !layout.mini && !eqAsPage && !eqInPlayer}
   <EqPanel />
 {/if}
 {#if room.open && !layout.mini}
@@ -310,6 +324,7 @@
 {/if}
 
 <ContextMenu />
+{#if barEditor.open && !layout.mini && !layout.fullscreen}<BarEditor />{/if}
 {#if !layout.mini}
   <Dialogs />
   <ConnectAccount />
