@@ -17,7 +17,6 @@ pub const RETURN_MS: u64 = 2 * 60_000;
 /// Waiting to be let in, a little longer than the host waits.
 pub const WAIT_MS: u64 = crate::host::ADMIT_MS + 10_000;
 /// Near a track's border the player moves on by itself; the plan or the player may be first.
-const BORDER_MS: u64 = 2_500;
 const STATUS_EVERY_MS: u64 = 1_000;
 const SYNC_EVERY_MS: u64 = 2_000;
 /// Tracks added in one go.
@@ -414,14 +413,14 @@ impl Guest {
                 Playing::Paused => {
                     // From the common place at once, not from where the pause was.
                     self.ran = false;
-                    let at = self.follow.start(now, &plan, offset);
+                    let at = self.follow.resume(now, &plan, offset);
                     deck.seek(at);
                     deck.play();
                     return Vec::new();
                 }
                 // Played to its end a little before the host.
                 Playing::Idle => {
-                    if spot.duration_ms == 0 || plan.position(common) + BORDER_MS < spot.duration_ms {
+                    if spot.duration_ms == 0 || plan.position(common) + crate::BORDER_MS < spot.duration_ms {
                         self.load(now, offset, &plan, deck);
                     }
                     return Vec::new();
@@ -461,13 +460,13 @@ impl Guest {
                 .queue
                 .get(p)
                 .and_then(|q| q.track.duration_ms)
-                .is_some_and(|d| plan.position(common) + BORDER_MS >= d)
-                && spot.pos_ms < BORDER_MS,
+                .is_some_and(|d| plan.position(common) + crate::BORDER_MS >= d)
+                && spot.pos_ms < crate::BORDER_MS,
             // Still finishing the one before; the host's queue may have dropped it already.
             (None, Some(0)) | (Some(_), Some(_)) => {
                 spot.duration_ms > 0
-                    && spot.pos_ms + BORDER_MS >= spot.duration_ms
-                    && plan.position(common) < BORDER_MS
+                    && spot.pos_ms + crate::BORDER_MS >= spot.duration_ms
+                    && plan.position(common) < crate::BORDER_MS
                     && place(here).is_none_or(|h| place(plan.item) == Some(h + 1))
             }
             _ => false,

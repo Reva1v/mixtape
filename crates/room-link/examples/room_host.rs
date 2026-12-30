@@ -416,6 +416,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         secret,
         relay: host.relay().filter(|r| invite::is_valid_relay(r)),
         host_name: Some(HOST_NAME.into()),
+        hidden: options.relay_only,
     };
     println!("invite: {}", invite.link()?);
     if options.local.is_some()

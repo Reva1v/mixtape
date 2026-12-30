@@ -10,11 +10,11 @@ import MiniPlayer from "../MiniPlayer.svelte";
 import Transport from "../Transport.svelte";
 import RoomPanel from "./RoomPanel.svelte";
 import RoomButton from "./RoomButton.svelte";
-import { InviteCheck, InviteQr, looksLikeInvite, resetRoomUi, roomUi } from "./panel.svelte";
+import { InviteCheck, InviteQr, looksLikeInvite, openInvite, resetRoomUi, roomUi } from "./panel.svelte";
 import { roomQr } from "$lib/ipc/room";
 import { createRoomMock, DEMO_QR_SVG } from "$lib/ipc/mockRoom";
 import queue from "../QueuePanel.svelte?raw";
-import type { RoomMember, RoomView } from "$lib/ipc/room";
+import type { RoomInvite, RoomMember, RoomView } from "$lib/ipc/room";
 
 const invoke = vi.hoisted(() => vi.fn(async (..._: unknown[]) => undefined));
 vi.mock("$lib/ipc", async (real) => ({ ...(await real<typeof import("$lib/ipc")>()), invoke }));
@@ -67,6 +67,18 @@ describe("the room panel", () => {
     expect(out).toContain(t.room.notice);
     expect(out).toContain(t.room.noticeHost);
     expect(out).toContain(t.room.noticeHide);
+  });
+
+  it("says that addresses are seen only where direct connections are allowed", () => {
+    const notice = (direct: boolean) => {
+      const store = createRoomStore({ notify: () => {}, enabled: () => true, direct: () => direct });
+      store.apply(view());
+      return render(RoomPanel, { props: { store } }).body;
+    };
+    roomUi.confirm = true;
+    expect(notice(false)).toContain(t.room.notice);
+    expect(notice(false)).not.toContain(t.room.noticeDirect);
+    expect(notice(true)).toContain(t.room.noticeDirect);
   });
 
   it("can be cancelled while opening, connecting and waiting", () => {
@@ -254,27 +266,56 @@ describe("the queue in a room", () => {
   });
 });
 
+describe("an invitation opened from outside", () => {
+  const link = "mixtape://room#abc";
+  const setup = (v: RoomView, enabled = true) => {
+    const join = vi.fn();
+    const store = createRoomStore({ has: async () => true, status: async () => v, onChange: async () => {}, notify: () => {}, enabled: () => enabled, join });
+    return { store, join };
+  };
+
+  it("opens the panel with «Join» filled in, once the core has answered, and joins nothing itself", async () => {
+    const { store, join } = setup(view());
+    await openInvite(store, link);
+    expect([store.open, roomUi.join, roomUi.text]).toEqual([true, true, link]);
+    expect(join).not.toHaveBeenCalled();
+  });
+
+  it("in a room shows that room and leaves the invitation alone", async () => {
+    const { store } = setup(view({ phase: "hosting" }));
+    await openInvite(store, link);
+    expect([store.open, roomUi.join, roomUi.text]).toEqual([true, false, ""]);
+  });
+
+  it("does nothing with rooms turned off", async () => {
+    const { store } = setup(view(), false);
+    await openInvite(store, link);
+    expect([store.open, roomUi.text]).toEqual([false, ""]);
+  });
+});
+
 describe("a pasted invitation", () => {
   it("is recognised in the forms a browser or a messenger leaves", () => {
     expect(looksLikeInvite("Hi https://github.com/Reva1v/mixtape#room=abc")).toBe(true);
     expect(looksLikeInvite("https://github.com/Reva1v/mixtape/#room=abc")).toBe(true);
     expect(looksLikeInvite("MIXTAPE://ROOM#abc")).toBe(true);
+    expect(looksLikeInvite("https://reva1v.github.io/mixtape/#room=abc")).toBe(true);
     expect(looksLikeInvite("https://example.org/#room=abc")).toBe(false);
     expect(looksLikeInvite("")).toBe(false);
   });
 
   it("keeps the answer of the newest text only", async () => {
-    let first!: (v: { hostName: string }) => void;
+    let first!: (v: RoomInvite) => void;
     const check = new InviteCheck(
       vi.fn((text: string) =>
-        text === "a" ? new Promise<{ hostName: string }>((r) => (first = r)) : Promise.resolve({ hostName: "B" }),
+        text === "a" ? new Promise<RoomInvite>((r) => (first = r)) : Promise.resolve({ hostName: "B", hidden: true }),
       ),
     );
     const slow = check.read("a");
     await check.read("b");
-    first({ hostName: "A" });
+    first({ hostName: "A", hidden: true });
     await slow;
-    expect(check.invite).toEqual({ hostName: "B" });
+    expect(check.invite).toEqual({ hostName: "B", hidden: true });
   });
 
   it("shows the core's words for a damaged one and asks nothing about an empty field", async () => {

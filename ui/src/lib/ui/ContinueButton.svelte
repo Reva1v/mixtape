@@ -1,7 +1,8 @@
 <script lang="ts">
   // «Continue on <phone>»: hands the queue to the paired phone. Shown only while paired. When it
   // can't work it stays focusable (aria-disabled) so the tooltip says why; a spinner shows while
-  // the handoff is on its way. Two of these exist (player bar, full-screen player).
+  // the handoff is on its way. It stands in the player bar only
+  // (owner, 2026-12-30); «C» works in the full-screen player too.
   import { carry } from "$lib/stores/carry.svelte";
   import { pressable } from "$lib/motion";
   import IconPhone from "~icons/solar/smartphone-linear";

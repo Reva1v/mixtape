@@ -5,6 +5,7 @@
 
 import type { Component } from "svelte";
 import { t } from "$lib/i18n";
+import { embedded } from "$lib/ipc/embed";
 import { carry } from "$lib/stores/carry.svelte";
 import { eq } from "$lib/stores/eq.svelte";
 import { layout } from "$lib/stores/layout.svelte";
@@ -26,9 +27,12 @@ import IconRepeatOne from "~icons/solar/repeat-one-linear";
 import IconRoom from "~icons/solar/users-group-rounded-linear";
 import IconShuffle from "~icons/solar/shuffle-linear";
 
-/** In the order they stand in the bar and in the menu. */
 export const BAR_IDS = ["shuffle", "repeat", "eq", "lyrics", "phone", "queue", "room", "sleep", "fullscreen", "mini"] as const;
 export type BarId = (typeof BAR_IDS)[number];
+
+/** What has a place in the bar: the volume is always there, but it moves with the others. */
+export type BarItem = BarId | "volume";
+const DEFAULT_ORDER: readonly BarItem[] = ["shuffle", "repeat", "volume", "eq", "lyrics", "phone", "queue", "room", "sleep", "fullscreen", "mini"];
 
 /** In the bar until chosen otherwise. */
 const DEFAULT = new Set<BarId>(["shuffle", "repeat", "lyrics", "phone", "queue"]);
@@ -48,7 +52,7 @@ export interface BarAction {
   run: () => void;
 }
 
-/** What there is now: rooms may be off or missing, the phone not paired. */
+/** What there is now, in the listener's order: rooms may be off or missing, the phone not paired. */
 export function barActions(): BarAction[] {
   const guest = room.guest;
   const phone = carry.view;
@@ -63,9 +67,11 @@ export function barActions(): BarAction[] {
     room.visible && { id: "room", label: t.room.title, icon: IconRoom, active: room.active, disabled: false, run: () => (room.open = true) },
     { id: "sleep", label: t.sleep.title, icon: IconMoon, keys: "Z", active: !!player.sleep, disabled: false, run: () => openSleepMenu() },
     { id: "fullscreen", label: t.player.fullscreen, icon: IconExpand, keys: "F", active: false, disabled: !player.track, run: () => (layout.fullscreen = true) },
-    { id: "mini", label: t.tray.miniPlayer, icon: IconMini, keys: "Ctrl + M", active: false, disabled: false, run: () => void mini.set(true) },
+    // A window of Mixtape's own, which Droplet Island has not.
+    !embedded && { id: "mini", label: t.tray.miniPlayer, icon: IconMini, keys: "Ctrl + M", active: false, disabled: false, run: () => void mini.set(true) },
   ];
-  return all.filter((a): a is BarAction => !!a);
+  const order = barOrder();
+  return all.filter((a): a is BarAction => !!a).sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
 }
 
 /** The listener wants it in the bar. */
@@ -80,8 +86,33 @@ export function setQuick(id: BarId, on: boolean) {
   void prefs.update({ bar });
 }
 
-export const isDefaultBar = () => Object.keys(prefs.value.bar ?? {}).length === 0;
-export const resetBar = () => void prefs.update({ bar: {} });
+/** Every item once: the stored order, and what it does not name (an action of a newer version)
+ * after the one it follows by default. */
+export function barOrder(): BarItem[] {
+  const known = new Set<string>(DEFAULT_ORDER);
+  const order = [...new Set(prefs.value.barOrder ?? [])].filter((id): id is BarItem => known.has(id));
+  if (!order.length) return [...DEFAULT_ORDER];
+  DEFAULT_ORDER.forEach((id, i) => {
+    if (!order.includes(id)) order.splice(i ? order.indexOf(DEFAULT_ORDER[i - 1]) + 1 : 0, 0, id);
+  });
+  return order;
+}
+
+/** Moves `id` to the place `to` among `shown`, the items listed now; those not listed (no phone
+ * paired) keep their place beside their neighbours. */
+export function moveInBar(id: BarItem, to: number, shown: BarItem[]) {
+  const from = shown.indexOf(id);
+  const at = Math.min(shown.length - 1, Math.max(0, to));
+  if (from < 0 || at === from) return;
+  const neighbour = shown[at];
+  const order = barOrder().filter((x) => x !== id);
+  order.splice(order.indexOf(neighbour) + (at > from ? 1 : 0), 0, id);
+  const own = order.some((x, i) => x !== DEFAULT_ORDER[i]);
+  void prefs.update({ barOrder: own ? order : [] });
+}
+
+export const isDefaultBar = () => Object.keys(prefs.value.bar ?? {}).length === 0 && !prefs.value.barOrder?.length;
+export const resetBar = () => void prefs.update({ bar: {}, barOrder: [] });
 
 /** How many chosen buttons fit between the centred transport and the bar's end, with the volume
  * and «⋯» there too. 0 is not measured yet: all of them. */

@@ -56,6 +56,18 @@ describe("canRemove", () => {
   });
 });
 
+describe("what the full-screen player adds", () => {
+  it("stands right before «About the track», with no separator of its own", () => {
+    const sleep: MenuItem = { label: "Sleep", icon: (() => {}) as never, action: () => {} };
+    const plain = trackMenu(track());
+    const menu = trackMenu(track(), { beforeAbout: [sleep] });
+    const at = menu.indexOf(sleep);
+    expect(menu[at + 1]).toMatchObject({ label: t.related.title });
+    expect(menu[at - 1]).toMatchObject({ label: t.track.openArtist });
+    expect(menu.length).toBe(plain.length + 1);
+  });
+});
+
 describe("the remove item", () => {
   it("is active for a downloaded track", () => {
     const remove = item(trackMenu(track({ state: "downloaded" })), t.track.remove)!;

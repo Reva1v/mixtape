@@ -36,10 +36,10 @@
 </script>
 
 {#if room.active}
-  <div class="shrink-0 whitespace-nowrap" transition:slide={{ axis: "x", ...smooth }}><RoomButton /></div>
+  <div class="shrink-0 pr-1 whitespace-nowrap" transition:slide={{ axis: "x", ...smooth }}><RoomButton /></div>
 {/if}
 {#if player.sleep && !sleepButton}
-  <div class="shrink-0 whitespace-nowrap" transition:slide={{ axis: "x", ...smooth }}><SleepTimer /></div>
+  <div class="shrink-0 pr-1 whitespace-nowrap" transition:slide={{ axis: "x", ...smooth }}><SleepTimer /></div>
 {/if}
 <button
   type="button"

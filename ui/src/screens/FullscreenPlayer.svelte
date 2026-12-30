@@ -31,7 +31,6 @@
   import IconEq from "~icons/solar/tuning-linear";
   import { openSleepMenu, sleepItemLabel } from "$lib/ui/sleepActions";
   import IconMoon from "~icons/solar/moon-sleep-linear";
-  import ContinueButton from "$lib/ui/ContinueButton.svelte";
   import IconCollapse from "~icons/solar/alt-arrow-down-linear";
   import IconHeart from "~icons/solar/heart-bold";
   import IconHeartLine from "~icons/solar/heart-linear";
@@ -227,7 +226,7 @@
             e.preventDefault();
             // The sleep timer lives here rather than in the button row (owner, 2026-12-10).
             const { clientX: x, clientY: y } = e;
-            menu.show([...trackMenu(track), "separator", { label: sleepItemLabel(), icon: IconMoon, action: () => openSleepMenu(x, y) }], x, y);
+            menu.show(trackMenu(track, { beforeAbout: [{ label: sleepItemLabel(), icon: IconMoon, action: () => openSleepMenu(x, y) }] }), x, y);
           }}
         >
           <Cover coverKey={track.coverKey} size={coverSize} rounded="lg" class="shadow-[0_30px_80px_-24px_rgb(0_0_0/0.95)]" />
@@ -282,7 +281,6 @@
           >
             <IconEq class="size-4" />
           </button>{/if}
-          <ContinueButton class="size-7 rounded-full" icon="size-4" />
           <button
             type="button"
             aria-label={t.player.lyrics}

@@ -158,10 +158,26 @@ fn a_seek_before_the_stream_opens_is_where_it_starts() {
     let (_dir, player, _events, _streams, _log) = guided_player();
     player.guided_load(70, 1_000, false);
     player.guided_seek(30_000);
-    assert_eq!(player.lock().deferred.as_ref().unwrap().1, 30_000);
     player.guided_play();
     assert_eq!(player.spot().status, Status::Loading);
     assert!(player.spot().position_ms >= 30_000);
+}
+
+#[test]
+fn a_track_the_room_waits_for_is_fetched_once_through_any_pauses() {
+    let (_dir, player, _events, streams, _log) = guided_player();
+    let asked = || streams.opened_ids().iter().filter(|t| *t == "t5").count();
+    player.guided_load(70, 0, false);
+    assert_eq!((asked(), player.spot().status), (1, Status::Paused), "fetched while waiting");
+    for _ in 0..3 {
+        player.guided_play();
+        assert_eq!(player.spot().status, Status::Loading);
+        assert!(player.lock().opening_plays);
+        player.guided_pause();
+        assert_eq!(player.spot().status, Status::Paused);
+        assert!(player.is_opening() && !player.lock().opening_plays, "it will not start by itself");
+    }
+    assert_eq!(asked(), 1, "never thrown away");
 }
 
 #[test]

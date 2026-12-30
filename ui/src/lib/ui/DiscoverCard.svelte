@@ -20,7 +20,7 @@
   onclick={() => router.go({ name: "discover" })}
   {@attach pressable(0.985)}
 >
-  <div class="grid size-14 shrink-0 place-items-center bg-white/[0.06] text-ink-2">
+  <div class="grid h-14 w-[56px] shrink-0 place-items-center bg-white/[0.06] text-ink-2">
     <IconCompass class="size-6" />
   </div>
   <div class="min-w-0 flex-1">

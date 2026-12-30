@@ -1,6 +1,7 @@
 <script lang="ts">
   // Volume: an icon that mutes; the slider slides out on hover in compact mode, or pops
   // up over its left neighbours in popout mode (the mini window has no room to grow).
+  import { untrack } from "svelte";
   import { player } from "$lib/stores/player.svelte";
   import { t } from "$lib/i18n";
   import Slider from "./Slider.svelte";
@@ -13,7 +14,8 @@
     class: cls = "w-36",
     compact = false,
     popout = false,
-  }: { class?: string; compact?: boolean; popout?: boolean } = $props();
+    frozen = false,
+  }: { class?: string; compact?: boolean; popout?: boolean; /** Stays as open as it is: the bar's buttons are being moved. */ frozen?: boolean } = $props();
   const hoverOpen = $derived(compact || popout);
 
   let restore = 0.8;
@@ -24,12 +26,18 @@
   const CLOSE_DELAY = 350;
   let open = $state(false);
   let timer = 0;
-  function hover(inside: boolean) {
+  let inside = false;
+  function hover(now = inside) {
+    inside = now;
     clearTimeout(timer);
-    if (inside === open) return;
+    if (frozen || inside === open) return;
     timer = window.setTimeout(() => (open = inside), inside ? OPEN_DELAY : CLOSE_DELAY);
   }
   $effect(() => () => clearTimeout(timer));
+  $effect(() => {
+    if (frozen) clearTimeout(timer);
+    else untrack(() => hoverOpen && hover());
+  });
 
   // The wheel works over the icon too, not only over the slider.
   function wheel(e: WheelEvent) {

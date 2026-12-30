@@ -14,8 +14,10 @@
   import { room } from "$lib/stores/room.svelte";
   import { t } from "$lib/i18n";
   import { pressable, springCurve, springs } from "$lib/motion";
+  import { flip } from "svelte/animate";
   import { slide } from "svelte/transition";
-  import { barActions, splitBar, type BarAction, type BarId } from "./barActions";
+  import { barActions, barOrder, splitBar, type BarAction } from "./barActions";
+  import { barDrag } from "./barDrag.svelte";
   import { setLiked, trackMenu } from "./trackMenu";
   import { unplayableOf } from "$lib/stores/unplayable.svelte";
   import Cover from "./Cover.svelte";
@@ -27,17 +29,10 @@
   import ContinueButton from "./ContinueButton.svelte";
   import IconHeart from "~icons/solar/heart-bold";
   import IconHeartLine from "~icons/solar/heart-linear";
-  import IconShuffle from "~icons/solar/shuffle-linear";
-  import IconRepeat from "~icons/solar/repeat-linear";
-  import IconRepeatOne from "~icons/solar/repeat-one-linear";
-  import IconQueue from "~icons/solar/panel-right-linear";
-  import IconLyrics from "~icons/solar/microphone-2-linear";
-  import IconEq from "~icons/solar/tuning-linear";
   import { embedded } from "$lib/ipc/embed";
 
   // Inside Droplet Island the frame is narrow: the transport sits in the flow instead of the exact
-  // centre, the title shrinks, and the capsule drops what the island has no room or use for
-  // (window-sized extras always, shuffle/repeat on the narrowest frames, by container width).
+  // centre and the title shrinks. The buttons are the listener's own there too (owner, 2026-12-30).
   let { compact = embedded }: { compact?: boolean } = $props();
 
   const track = $derived(player.track);
@@ -61,9 +56,10 @@
   });
 
   const smooth = springCurve(springs.smooth);
-  const BEFORE_VOLUME = new Set<BarId>(["shuffle", "repeat"]);
   // With a room open its mark stands beside «⋯», in place of the button.
-  const quick = $derived(compact ? [] : splitBar(barActions(), barWidth).quick.filter((a) => a.id !== "room" || !room.active));
+  const quick = $derived(splitBar(barActions(), barWidth).quick.filter((a) => a.id !== "room" || !room.active));
+
+  const order = $derived(barOrder());
 
   // Press anywhere on the bar's empty space and release: playback jumps there. Holding
   // and dragging scrubs: the fill and a time bubble follow the pointer, and nothing
@@ -116,6 +112,13 @@
   }
 </script>
 
+<svelte:window
+  onpointermove={barDrag.move}
+  onpointerup={barDrag.up}
+  onpointercancel={barDrag.cancel}
+  onblur={barDrag.cancel}
+/>
+
 {#snippet capsuleButton(label: string, Icon: Component, active: boolean, onclick: () => void, disabled = false, extra = "")}
   <button
     type="button"
@@ -132,7 +135,6 @@
 {/snippet}
 
 {#snippet quickButton(a: BarAction)}
-  <div class="shrink-0 whitespace-nowrap" data-bar-action={a.id} transition:slide={{ axis: "x", ...smooth }}>
     {#if a.id === "phone"}
       <ContinueButton />
     {:else if a.id === "sleep"}
@@ -140,7 +142,6 @@
     {:else}
       {@render capsuleButton(a.label, a.icon, a.active, a.run, a.disabled)}
     {/if}
-  </div>
 {/snippet}
 
 <div
@@ -276,35 +277,55 @@
     </div>
   {/if}
 
-  <div data-no-seek class="relative ml-auto flex h-10 shrink-0 items-center rounded-[10px] bg-fill-1 px-1.5 ring-1 ring-line {compact ? 'gap-0.5 justify-self-end' : 'gap-1'}">
-    {#if compact}
-      {@render capsuleButton(t.player.shuffle, IconShuffle, player.state.shuffle && !room.guest, () => player.toggleShuffle(), room.guest, "@max-[460px]:hidden")}
-      {@render capsuleButton(
-        player.state.repeat === "one" ? t.player.repeatOne : t.player.repeat,
-        player.state.repeat === "one" ? IconRepeatOne : IconRepeat,
-        player.state.repeat !== "off" && !room.guest,
-        () => player.cycleRepeat(),
-        room.guest,
-        "@max-[460px]:hidden",
-      )}
-      <Volume compact />
-      <!-- No «⋯» in the island: a fixed set, the timer among it. -->
-      <SleepTimer class="@max-[460px]:hidden" />
-      {@render capsuleButton(t.eq.title, IconEq, eq.settings.on, () => (eq.open = !eq.open), false, "@max-[460px]:hidden")}
-      {@render capsuleButton(t.player.lyrics, IconLyrics, false, () => playerSide.toggle("lyrics"), !track)}
-      <ContinueButton class="@max-[460px]:hidden" />
-      {@render capsuleButton(t.player.queue, IconQueue, layout.drawer === "queue", () => layout.toggleDrawer("queue"))}
-    {:else}
-      <!-- The listener's choice (barActions.ts); the volume keeps its place in the middle. -->
-      {#each quick.filter((a) => BEFORE_VOLUME.has(a.id)) as a (a.id)}{@render quickButton(a)}{/each}
-      <Volume compact />
-      {#each quick.filter((a) => !BEFORE_VOLUME.has(a.id)) as a (a.id)}{@render quickButton(a)}{/each}
-      <PlayerMore {barWidth} sleepButton={quick.some((a) => a.id === "sleep")} />
-    {/if}
+  <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
+  <div
+    data-no-seek
+    onclickcapture={barDrag.click}
+    onpointerdown={(e) => (e.target as Element).closest("[role=slider]:not([data-bar])") || barDrag.press(e)}
+    class="relative ml-auto flex h-10 shrink-0 items-center rounded-[10px] bg-fill-1 px-1.5 ring-1 ring-line {compact ? 'justify-self-end' : ''}"
+  >
+    <!-- The listener's choice and order (barActions.ts). The space between two buttons is the
+         left one's own padding, not a gap: it goes and comes with the button's width. -->
+    <!-- Every action has its place here, an empty one for a hidden button: `flip` takes an element
+         that leaves its list out of the flow at once, and the bar would shrink in one frame. -->
+    {#each order as id (id)}
+      {@const held = barDrag.now?.id === id}
+      {@const shift = barDrag.shift(id)}
+      <div
+        data-bar-place={id}
+        class="shrink-0 {held ? 'held z-10' : ''} {barDrag.now && (!held || barDrag.now.settling) ? 'transition-transform duration-200 ease-out-soft' : ''}"
+        style:transform={shift === undefined ? undefined : `translateX(${shift}px)`}
+        animate:flip={{ duration: 260, easing: (x) => 1 - (1 - x) ** 3 }}
+      >
+        {#if id === "volume"}
+          <div class="pr-1 whitespace-nowrap" data-bar-action={id}><Volume compact frozen={barDrag.pressed || !!barDrag.now} /></div>
+        {:else}
+          {@const action = quick.find((a) => a.id === id)}
+          {#if action}
+            <div class="pr-1 whitespace-nowrap" data-bar-action={id} transition:slide={{ axis: "x", ...smooth }}>{@render quickButton(action)}</div>
+          {/if}
+        {/if}
+      </div>
+    {/each}
+    <PlayerMore {barWidth} sleepButton={quick.some((a) => a.id === "sleep")} />
   </div>
 </div>
 
 <style>
+  /* The button being dragged: lifted over its neighbours, without the space on its right. */
+  .held::before {
+    content: "";
+    position: absolute;
+    inset: 0 4px 0 0;
+    z-index: -1;
+    border-radius: 8px;
+    background: var(--color-raised);
+    box-shadow: 0 0 0 1px var(--color-line), 0 6px 16px rgb(0 0 0 / 0.45);
+  }
+  .held,
+  .held :global(*) {
+    cursor: grabbing;
+  }
   /* Compact (Droplet Island): three columns, the middle one the transport. The left one may
      shrink to nothing (the title truncates); the right one never below the capsule. While
      there is room both sides are equal, so the transport sits exactly in the middle. */

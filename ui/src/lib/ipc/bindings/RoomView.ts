@@ -8,7 +8,7 @@ import type { RoomRequest } from "./RoomRequest";
  */
 export type RoomView = { phase: RoomPhase, hostName?: string, 
 /**
- * The whole message to copy (host).
+ * The invitation's link, what is copied and shared (host).
  */
 invite?: string, members: Array<RoomMember>, requests: Array<RoomRequest>, hostOnly: boolean, canControl: boolean, unsynced: boolean, 
 /**

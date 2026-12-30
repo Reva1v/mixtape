@@ -244,6 +244,8 @@ struct Inner {
     load_seq: u64,
     /// The `load_seq` whose stream was asked for and has not answered: see [`Player::is_opening`].
     opening: u64,
+    /// In a room: whether that stream plays once it is there, or waits for the room.
+    opening_plays: bool,
     /// A streamed track restored paused at startup: loaded on the first play, so launching
     /// the app does not start a download.
     deferred: Option<(TrackId, u64)>,
@@ -441,6 +443,7 @@ impl Player {
                 autoplay: Autoplay::default(),
                 load_seq: 0,
                 opening: 0,
+                opening_plays: true,
                 deferred: None,
                 next_request: None,
                 failed_next: None,
@@ -644,8 +647,9 @@ impl Player {
             None => {
                 // Silence the old track while the new one resolves.
                 self.engine.stop();
-                if play {
-                    self.open_stream(id, seq, start_ms);
+                // In a room a paused load is fetched too: everybody waits for the same start.
+                if play || (self.is_guided() && !live_hint) {
+                    self.open_stream(id, seq, start_ms, play);
                 } else {
                     self.lock().deferred = Some((id.clone(), start_ms));
                 }
@@ -695,11 +699,15 @@ impl Player {
 
     /// Asks the provider for the stream of the current track; a late answer for a track the
     /// user already left is dropped.
-    fn open_stream(&self, id: &TrackId, seq: u64, start_ms: u64) {
+    fn open_stream(&self, id: &TrackId, seq: u64, start_ms: u64, play: bool) {
         let Some(streams) = &self.streams else { return };
         let me = self.me.clone();
         let id2 = id.clone();
-        self.lock().opening = seq;
+        {
+            let mut inner = self.lock();
+            inner.opening = seq;
+            inner.opening_plays = play;
+        }
         streams.open(
             id,
             Box::new(move |res| {
@@ -735,7 +743,23 @@ impl Player {
             let was_live = std::mem::replace(&mut inner.state.live, live);
             src.gain_db = self.track_gain(id);
             src.analysis = if live { None } else { self.track_analysis(id) };
-            let at = if live { 0 } else { inner.live_position().max(start_ms) };
+            let guided = inner.guide.is_some();
+            let play = !guided || inner.opening_plays;
+            let at = match inner.asked_ms.filter(|_| guided) {
+                _ if live => 0,
+                // The room may have moved back meanwhile.
+                Some(asked) => asked,
+                None => inner.live_position().max(start_ms),
+            };
+            if live && !play {
+                // It is not held: Play joins it at its edge.
+                inner.state.duration_ms = 0;
+                inner.live_ids.insert(id.clone());
+                inner.set_position(0);
+                inner.deferred = Some((id.clone(), 0));
+                self.emit_state(&mut inner);
+                return;
+            }
             let mut cancelled = false;
             if live {
                 inner.live_ids.insert(id.clone());
@@ -753,10 +777,10 @@ impl Player {
                     inner.state.duration_ms = row_ms.unwrap_or(0);
                 }
             }
-            self.engine.load(src, at, true);
+            self.engine.load(src, at, play);
             // The engine was stopped for this load, so its fader is back at full.
             let mut changed = live || was_live;
-            if let Some(SleepAction::Refade { ms }) = inner.sleep.on_play(now_ms()) {
+            if play && let Some(SleepAction::Refade { ms }) = inner.sleep.on_play(now_ms()) {
                 self.engine.set_fader(0.0, ms);
                 inner.state.sleep = inner.sleep.view();
                 changed = true;
@@ -1448,6 +1472,18 @@ impl Player {
             self.check_autoplay();
             return;
         }
+        {
+            let mut inner = self.lock();
+            // In a room: paused while its stream was on the way, which goes on from there.
+            if inner.guide.is_some() && inner.opening != 0 && inner.opening == inner.load_seq {
+                inner.opening_plays = true;
+                if inner.state.status != Status::Loading {
+                    inner.set_status(Status::Loading);
+                    self.emit_state(&mut inner);
+                }
+                return;
+            }
+        }
         self.engine.play();
         let mut inner = self.lock();
         // The engine put its fader back to full on this Play (when it was paused).
@@ -1476,10 +1512,17 @@ impl Player {
         let mut inner = self.lock();
         inner.stops += 1;
         // In a room (guided, or muted for a call) a track that is still opening must not start by
-        // itself once it is there: it is dropped and opened again by the next Play.
+        // itself once it is there. A guest's is fetched all the same and waits (bug room-stutter:
+        // dropped, it was fetched anew after every pause of the room); a host's is dropped and
+        // opened again by the next Play.
         // The status may already read «paused», by the engine's word about the track left.
         let asked = inner.opening != 0 && inner.opening == inner.load_seq;
-        let opening = (inner.muted || inner.guide.is_some()) && (inner.state.status == Status::Loading || asked);
+        let guided = inner.guide.is_some();
+        if guided && !inner.state.live {
+            inner.opening_plays = false;
+            inner.autoplay.clear_waiting();
+        }
+        let opening = inner.muted && !guided && (inner.state.status == Status::Loading || asked);
         if opening {
             inner.autoplay.clear_waiting();
         }
@@ -2479,6 +2522,33 @@ impl Player {
             }
         }
         self.save_snapshot(true);
+    }
+
+    /// Stops and empties the player: no track, no queue, no mix, no sleep timer; the volume and
+    /// the repeat mode stay. The next start of the app is empty too. Nothing while a room or a
+    /// preview has the player.
+    pub fn clear(&self) {
+        if self.gated(UserAction::Other) || self.lock().preview.is_some() {
+            return;
+        }
+        // The play ends here like with «next»: counted and logged.
+        if is_active(self.lock().state.status) {
+            self.record_end(false);
+        }
+        self.finish_listens();
+        self.cancel_sleep();
+        let empty = {
+            let mut inner = self.lock();
+            inner.stops += 1;
+            // A stream still being opened is not wanted when it comes.
+            inner.load_seq += 1;
+            inner.deferred = None;
+            inner.next_request = None;
+            let mut queue = Queue::new();
+            queue.set_repeat(inner.queue.repeat());
+            Snapshot { queue, position_ms: 0, volume: inner.state.volume, mix: None }
+        };
+        self.restore_snapshot(empty, false);
     }
 
     // ---------- preview ----------
@@ -3783,6 +3853,42 @@ mod tests {
         // And a second leave has nothing to do.
         player.end_preview(EndPreview::Restore);
         assert_eq!(player.state().track_id, Some(tid("t1")));
+    }
+
+    #[test]
+    fn clear_leaves_nothing_to_play_now_or_after_a_restart() {
+        let (_dir, player, events, streams) = stream_player(4);
+        player.set_volume(0.25);
+        player.set_repeat(Repeat::All);
+        player.play_tracks(tids(&["t0", "t1", "t2"]), 1, QueueContext::Library);
+        started(&player, "t1");
+        player.set_sleep(SleepRequest::After { minutes: 30 }).unwrap();
+        let stops = player.stops();
+        events.lock().unwrap().clear();
+        player.clear();
+        let st = player.state();
+        assert_eq!((st.track_id, st.status, st.position_ms), (None, Status::Idle, 0));
+        assert_eq!((st.volume, st.repeat, st.sleep.is_none()), (0.25, Repeat::All, true));
+        assert!(player.queued_ids().is_empty() && player.mix().is_none());
+        assert!(player.stops() > stops);
+        assert!(events.lock().unwrap().iter().any(|e| matches!(e, PlayerEvent::QueueChanged)));
+        let (snap, _) = saved(&player);
+        assert!(snap.queue.current().is_none(), "the next start is empty");
+        // It plays again as ever.
+        player.play_tracks(tids(&["t3"]), 0, QueueContext::Library);
+        assert_eq!(player.state().track_id, Some(tid("t3")));
+        assert!(streams.opened.lock().unwrap().contains(&"t3".to_owned()));
+    }
+
+    #[test]
+    fn a_stream_that_opens_after_clear_starts_nothing() {
+        let (_dir, player, _events, _streams) = stream_player(2);
+        player.play_tracks(tids(&["t0"]), 0, QueueContext::Library);
+        assert!(player.is_opening());
+        player.clear();
+        assert!(!player.is_opening());
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!((player.state().track_id, player.state().status), (None, Status::Idle));
     }
 
     #[test]

@@ -37,6 +37,10 @@ Streams and downloads from your YouTube Music account, plays offline, and keeps 
   <img src="docs/images/album-lyrics-en.png" width="860" alt="An album page next to the full-screen player with synced lyrics">
 </p>
 
+<p align="center">
+  <img src="docs/images/together-bar-en.png" width="860" alt="A listening room with its invitation next to the list where the player bar’s buttons are chosen and ordered">
+</p>
+
 <sub>Screenshots use the built-in demo data: invented artists and generated covers.</sub>
 
 ## Features
@@ -104,16 +108,18 @@ The app talks to these services, and only for the feature named:
 | Discord (local Rich Presence, no network from the app) | only with the Discord status turned on and Discord running | title, artist, cover link and time, to your Discord client |
 | Spotify (`open.spotify.com` and its public web API) | importing a Spotify link | the playlist or album id; no account is used |
 | SoundCloud, Bandcamp (through yt-dlp) | importing such a link | the link you pasted |
-| Connection service n0 (iroh) | only while a listening room is open | the network addresses of the members, so that they find each other, and encrypted room messages when a direct connection is impossible |
+| Connection service n0 (iroh) | only while a listening room is open | your IP address and the encrypted room messages; with **Direct connection** on, also the network addresses by which members find each other |
 | GitHub (`github.com`) | the update check, once a day while it is on in Settings | a request for the latest release |
 
-**Listening rooms** connect members directly, so they see each other's IP address. Members get your room name, the room's queue and the playback position; never audio, files, cookies or your library. Rooms can be turned off in Settings.
+**Listening rooms** pass encrypted messages through n0 only, so members do not see each other's IP address; n0 itself does. **Direct connection** in Settings (off by default) connects members directly with less delay, and then they do see it. Members get your room name, the room's queue and the playback position; never audio, files, cookies or your library. Rooms can be turned off in Settings.
 
 ### I got an invitation
 
 1. [Install Mixtape](#installation) and open it.
-2. Copy the whole message with the invitation.
-3. In the player press «⋯» → **Listen together** → **Join a room**, paste the message and press **Join**. Your friend lets you in.
+2. Open the link your friend sent: Mixtape shows the invitation.
+3. Press **Join**. Your friend lets you in.
+
+If the link does not open the app, copy it, press «⋯» → **Listen together** → **Join a room** in the player and paste it. The page behind the link (https://reva1v.github.io/mixtape/) is a static file in [`docs/`](docs/index.html): the invitation stays after «#», which browsers do not send.
 
 ## Building from source
 
@@ -211,3 +217,5 @@ Mixtape is an independent project. It is not affiliated with, endorsed or sponso
 ## License
 
 Mixtape is free software under the [GNU General Public License v3.0 or later](LICENSE). Bundled and used third-party components and their licenses are listed in [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md).
+
+The license covers the code, not the «Mixtape» name, logo and icon: a modified or sold version needs its own, see [`TRADEMARK.md`](TRADEMARK.md).

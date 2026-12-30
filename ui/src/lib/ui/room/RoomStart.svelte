@@ -133,7 +133,7 @@
               {check.invite.hostName ? t.room.invites(shortName(check.invite.hostName)) : t.room.invitesUnknown}
             </p>
             {#if !store.noticeHidden}
-              <p class="mt-2 text-[12.5px] leading-relaxed text-ink-2" data-room-notice>{t.room.notice}</p>
+              <p class="mt-2 text-[12.5px] leading-relaxed text-ink-2" data-room-notice>{store.direct && !check.invite.hidden ? t.room.noticeDirect : t.room.notice}</p>
               <label class="mt-2 flex cursor-pointer items-center gap-2 text-[12.5px] text-ink-2">
                 <input type="checkbox" class="size-4 accent-white" bind:checked={hideNext} />
                 {t.room.noticeHide}
