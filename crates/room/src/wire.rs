@@ -43,6 +43,10 @@ pub enum Message {
         app: String,
         name: String,
         secret: Secret,
+        /// Pings at least every [`PING_MS`](crate::clock::PING_MS), so that the host may take a
+        /// longer silence for a dead link. Absent from a guest of 0.15.0.
+        #[serde(default)]
+        beats: bool,
     },
     /// Host: waiting to be let in.
     Wait {
@@ -528,6 +532,7 @@ mod tests {
                 app: "0.15.0".into(),
                 name: "Аня".into(),
                 secret: Secret::new([3; 16]),
+                beats: true,
             },
             Message::Wait { rev: REVISION },
             Message::Refused {
@@ -900,6 +905,7 @@ mod tests {
             app: dirty.clone(),
             name: dirty,
             secret: Secret::new([0; 16]),
+            beats: true,
         };
         let Ok(Message::Hello { app, name: got, .. }) =
             decode(&serde_json::to_vec(&hello).unwrap())
@@ -921,9 +927,16 @@ mod tests {
             app: String::new(),
             name: String::new(),
             secret,
+            beats: false,
         };
         let shown = format!("{hello:?} {hello:#?}");
         assert!(!shown.contains("213") && !shown.contains("1dXV"), "{shown}");
+    }
+
+    #[test]
+    fn a_greeting_of_0_15_says_nothing_of_beats() {
+        let old = br#"{"t":"hello","rev":1,"app":"0.15.0","name":"a","secret":"AwMDAwMDAwMDAwMDAwMDAw"}"#;
+        assert!(matches!(decode(old), Ok(Message::Hello { beats: false, .. })));
     }
 
     #[test]

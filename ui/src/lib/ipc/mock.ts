@@ -14,7 +14,8 @@
 // `peer=paired|firewall` (Settings → «Phone» paired, or not paired with the firewall rule missing).
 // `room=idle|join|notice|opening|hosting|requests|badge|connecting|waiting|following|guest|reconnecting|unavailable|ended|long|off|missing`
 // (listening rooms: where the room starts, its panel open; `badge` is a request with the panel closed, `guest` one without
-// control, `long` very long names, `off` the preference turned off, `missing` a core without rooms; add `scene=queue` for names).
+// control, `long` very long names, `off` the preference turned off, `missing` a core without rooms; add `scene=queue` for names,
+// `qrfail` for a QR code that cannot be made).
 // `discover=offline|empty|short|guest` (the discovery game: no network, nothing new, a short round, a guest account).
 // `mix=offline|noRadio|local|failed` (the mix from selected tracks plays only the seeds: no network, no radio, local files
 // only; or one seed of the blend got no radio). Without it a mix of more than 5 tracks is spread to 5, as the core does.
@@ -62,7 +63,7 @@ const scene = params.get("scene");
 const eqScene = (params.get("eq") ?? (scene === "eq" ? "simple" : null)) as EqScene | null;
 const eqMock = createEqMock(eqScene ?? "simple");
 const roomScene = params.get("room") as RoomScene | null;
-const roomMock = createRoomMock(roomScene, lang, (v) => void emit("room:changed", v));
+const roomMock = createRoomMock(roomScene, lang, (v) => void emit("room:changed", v), { qrFails: params.has("qrfail") });
 const aboutScene: AboutScene = ABOUT_SCENES.find((s) => s === params.get("about")) ?? "full";
 const relatedMock = createRelatedMock(aboutScene, lang);
 

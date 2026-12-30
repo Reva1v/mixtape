@@ -74,6 +74,7 @@ const COMMANDS: &[&str] = &[
     "room_admit",
     "room_remove",
     "room_rights",
+    "room_qr",
     "recent_searches",
     "recent_add",
     "recent_remove",

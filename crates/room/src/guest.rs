@@ -43,6 +43,9 @@ pub enum Out {
     Admitted,
     Note(Note),
     Changed,
+    /// Nothing was heard for over [`crate::SILENCE_MS`]: drop the link and dial again. The guest
+    /// already counts it as lost.
+    Silent,
     Over(End),
 }
 
@@ -63,6 +66,12 @@ pub enum Press {
     /// Add and go to the first of them.
     PlayTracks(Vec<TrackId>),
     Other,
+    /// The system takes the sound (a call, another app): this member only stops, whatever his
+    /// rights, and nobody is asked.
+    Aside,
+    /// The system gives the sound back: his own pause of [`Press::Aside`] ends and he returns
+    /// to the common place. Nobody is asked, so a room paused meanwhile stays paused.
+    Back,
 }
 
 pub struct Guest {
@@ -82,8 +91,15 @@ pub struct Guest {
     rights: Rights,
     since: u64,
     lost_at: Option<u64>,
+    /// When the host was last heard.
+    heard: u64,
+    ticked: u64,
+    /// Back after the host had let his place go: he waits to be let in again, in silence.
+    knocking: bool,
     /// He stopped it for himself.
     own_pause: bool,
+    /// The system did it for him: only then [`Press::Back`] ends it.
+    aside: bool,
     /// The sound ran since the last command to play.
     ran: bool,
     status: Option<Listening>,
@@ -114,7 +130,11 @@ impl Guest {
             rights: Rights::HostOnly,
             since: now,
             lost_at: None,
+            heard: now,
+            ticked: now,
+            knocking: false,
             own_pause: false,
+            aside: false,
             ran: false,
             status: None,
             status_at: 0,
@@ -134,6 +154,7 @@ impl Guest {
             app: self.app.clone(),
             name: self.name.clone(),
             secret: Secret::new(self.secret),
+            beats: true,
         }
     }
 
@@ -183,11 +204,25 @@ impl Guest {
         self.status == Some(Listening::Unavailable)
     }
 
+    /// The system stopped him ([`Press::Aside`]) and he has not said otherwise.
+    #[must_use]
+    pub fn is_aside(&self) -> bool {
+        self.aside
+    }
+
+    /// The pause of the system became his own (the sleep timer ran out meanwhile): nothing
+    /// brings him back but himself.
+    pub fn keep_pause(&mut self) {
+        self.aside = false;
+    }
+
     // ---------- the connection ----------
 
     /// A connection stands (again); [`hello`](Self::hello) went with it.
     pub fn connected(&mut self, now: u64) -> Vec<Out> {
         self.lost_at = None;
+        self.heard = now;
+        self.knocking = false;
         self.clock.reset(now);
         self.follow.reset();
         self.status = None;
@@ -208,7 +243,13 @@ impl Guest {
     }
 
     pub fn message(&mut self, now: u64, message: Message, deck: &dyn GuestDeck) -> Vec<Out> {
+        self.heard = now;
         match message {
+            // The first time nothing is judged anyway.
+            Message::Wait { .. } => {
+                self.knocking = self.admitted;
+                Vec::new()
+            }
             Message::Refused { reason, .. } => vec![Out::Over(End::Refused(reason))],
             Message::Bye { reason } => vec![Out::Over(match reason {
                 ByeReason::Removed => End::Removed,
@@ -218,6 +259,7 @@ impl Guest {
                 if !compatible(rev) {
                     return vec![Out::Over(End::Refused(Refusal::Version))];
                 }
+                self.knocking = false;
                 let mut out = Vec::new();
                 if !self.admitted {
                     self.admitted = true;
@@ -276,6 +318,11 @@ impl Guest {
 
     /// A few times a second.
     pub fn tick(&mut self, now: u64, deck: &dyn GuestDeck) -> Vec<Out> {
+        // Woken up: what the host sent meanwhile is read first.
+        if now.saturating_sub(self.ticked) > crate::WAKE_GAP_MS {
+            self.heard = self.heard.max(now.saturating_sub(crate::SILENCE_MS - crate::WAKE_GRACE_MS));
+        }
+        self.ticked = now;
         if let Some(at) = self.lost_at {
             // The player goes on with what it has.
             return if now.saturating_sub(at) >= RETURN_MS {
@@ -290,6 +337,10 @@ impl Guest {
             } else {
                 Vec::new()
             };
+        }
+        if !self.knocking && now.saturating_sub(self.heard) > crate::SILENCE_MS {
+            self.lost_at = Some(now);
+            return vec![Out::Silent, Out::Changed];
         }
         let mut out = Vec::new();
         if self.clock.ping_due(now) {
@@ -464,6 +515,13 @@ impl Guest {
     }
 
     pub fn press(&mut self, now: u64, press: Press, deck: &dyn GuestDeck) -> Vec<Out> {
+        match press {
+            Press::Aside => return self.step_aside(now, deck),
+            Press::Back => return self.come_back(now, deck),
+            // His own word about playing or pausing: the system's pause is over.
+            Press::Toggle | Press::Play | Press::Pause => self.aside = false,
+            _ => {}
+        }
         let spot = deck.spot();
         let playing = self.plan.as_ref().is_some_and(|p| p.playing);
         let press = match press {
@@ -492,12 +550,7 @@ impl Guest {
             };
         };
         let action = match press {
-            Press::Pause if own => {
-                self.own_pause = true;
-                self.ran = false;
-                deck.pause();
-                return self.report(now.max(self.status_at.saturating_add(STATUS_EVERY_MS)), &deck.spot());
-            }
+            Press::Pause if own => return self.pause_alone(now, deck),
             Press::Add { tracks, next } => return self.add(&tracks, next, deck).into_iter().collect(),
             Press::PlayTracks(tracks) => {
                 let Some(add) = self.add(&tracks, !own, deck) else {
@@ -508,6 +561,8 @@ impl Guest {
                 return vec![add];
             }
             Press::Other => return vec![Out::Note(Note::NotHere)],
+            // Handled above.
+            Press::Aside | Press::Back => return Vec::new(),
             _ if own => return vec![Out::Note(Note::HostOnly)],
             Press::Play | Press::Toggle => Action::Play { item },
             Press::Pause => Action::Pause { item },
@@ -519,6 +574,41 @@ impl Guest {
             Press::Place(item, after) => Action::Move { item, after },
         };
         vec![self.ask(action)]
+    }
+
+    /// Stops for himself; the others hear of it at once.
+    fn pause_alone(&mut self, now: u64, deck: &dyn GuestDeck) -> Vec<Out> {
+        self.own_pause = true;
+        self.ran = false;
+        deck.pause();
+        self.report(now.max(self.status_at.saturating_add(STATUS_EVERY_MS)), &deck.spot())
+    }
+
+    fn step_aside(&mut self, now: u64, deck: &dyn GuestDeck) -> Vec<Out> {
+        // Not let in, the player is his own; stopped already, his own pause stays his.
+        if !self.admitted || self.own_pause {
+            return Vec::new();
+        }
+        self.aside = true;
+        self.pause_alone(now, deck)
+    }
+
+    fn come_back(&mut self, now: u64, deck: &dyn GuestDeck) -> Vec<Out> {
+        if !std::mem::take(&mut self.aside) {
+            return Vec::new();
+        }
+        self.own_pause = false;
+        self.ran = false;
+        if self.is_away() {
+            // Without the host he goes on as the room did when last heard of.
+            if self.plan.as_ref().is_some_and(|p| p.playing) {
+                deck.play();
+            }
+            return vec![Out::Changed];
+        }
+        let mut out = self.tick(now, deck);
+        out.push(Out::Changed);
+        out
     }
 
     /// `None` when none of the tracks can be played by the others.

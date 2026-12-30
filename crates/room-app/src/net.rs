@@ -23,9 +23,15 @@ const AGAIN: Duration = Duration::from_secs(3);
 
 /// Sends to one connection. Dropping it ends the connection after what was sent.
 #[derive(Clone)]
-pub struct Outbox(mpsc::Sender<Vec<u8>>);
+pub struct Outbox(pub(crate) mpsc::Sender<Vec<u8>>, pub(crate) Arc<tokio::sync::Notify>);
 
 impl Outbox {
+    /// Drops a link that says nothing any more: closed at once, without waiting for the other
+    /// side to read.
+    pub fn cut(&self) {
+        self.1.notify_one();
+    }
+
     /// `false` when the connection is over or hopelessly behind.
     pub fn send(&self, message: &Message) -> bool {
         match wire::encode(message) {
@@ -39,26 +45,42 @@ impl Outbox {
 }
 
 /// Runs a link until it ends: `conn` names it to the room.
-pub(super) fn attach(conn: u32, link: Link, inbox: &Inbox) {
+pub fn attach(conn: u32, link: Link, inbox: &Inbox) {
     let key = link.peer();
     let is_relay = |k: Option<mixtape_room_link::PathState>| k.is_some_and(|p| p.kind == PathKind::Relay);
     let mut relay = is_relay(link.path());
     let (mut tx, mut rx) = link.split();
+    // A link that broke is closed at once: it is gone before anybody dials again (iroh #4600).
+    let broken = Arc::new(tokio::sync::Notify::new());
+    let dead = broken.clone();
     let (out, mut queue) = mpsc::channel::<Vec<u8>>(OUTBOX);
-    if !inbox.send(Ev::Connected { conn, key, relay, out: Outbox(out) }) {
+    if !inbox.send(Ev::Connected { conn, key, relay, out: Outbox(out, broken.clone()) }) {
         return;
     }
     let to_room = inbox.clone();
     tokio::spawn(async move {
         let mut look = tokio::time::interval(PATH_EVERY);
+        let mut last_words = LAST_WORDS;
         loop {
             tokio::select! {
+                // A dead link first: its queue may have ended with it.
+                biased;
+                () = dead.notified() => {
+                    last_words = Duration::ZERO;
+                    break;
+                }
                 body = queue.recv() => match body {
-                    Some(body) => {
-                        if tx.send(&body).await.is_err() {
+                    Some(body) => tokio::select! {
+                        biased;
+                        // A write to a dead link may wait for ever.
+                        () = dead.notified() => {
+                            last_words = Duration::ZERO;
                             break;
                         }
-                    }
+                        sent = tx.send(&body) => if sent.is_err() {
+                            break;
+                        },
+                    },
                     None => break,
                 },
                 _ = look.tick() => {
@@ -70,12 +92,16 @@ pub(super) fn attach(conn: u32, link: Link, inbox: &Inbox) {
                 }
             }
         }
-        tx.finish(LAST_WORDS).await;
+        tx.finish(last_words).await;
     });
     let to_room = inbox.clone();
     tokio::spawn(async move {
         let (mut second, mut read) = (tokio::time::Instant::now(), 0u32);
-        while let Ok(body) = rx.recv().await {
+        loop {
+            let Ok(body) = rx.recv().await else {
+                broken.notify_one();
+                break;
+            };
             if second.elapsed() >= Duration::from_secs(1) {
                 (second, read) = (tokio::time::Instant::now(), 0);
             }
@@ -98,7 +124,7 @@ pub(super) fn attach(conn: u32, link: Link, inbox: &Inbox) {
 }
 
 /// Lets connections in until `over`.
-pub(super) async fn serve(host: Host, inbox: Inbox, mut over: watch::Receiver<bool>) {
+pub async fn serve(host: Host, inbox: Inbox, mut over: watch::Receiver<bool>) {
     let next = Arc::new(AtomicU32::new(1));
     let doors = Arc::new(tokio::sync::Semaphore::new(DOORS));
     loop {
@@ -115,6 +141,7 @@ pub(super) async fn serve(host: Host, inbox: Inbox, mut over: watch::Receiver<bo
                     drop(door);
                 });
             }
+            () = inbox.network() => host.network_change().await,
             _ = over.changed() => break,
         }
     }
@@ -125,14 +152,14 @@ pub(super) async fn serve(host: Host, inbox: Inbox, mut over: watch::Receiver<bo
 
 /// Where the host is.
 #[derive(Clone)]
-pub(super) struct Address {
+pub struct Address {
     pub key: [u8; 32],
     pub relay: Option<String>,
     /// Tests on one machine.
     pub local: Option<std::net::SocketAddr>,
 }
 
-pub(super) async fn dial(guest: &Guest, to: &Address, hello: &[u8]) -> Result<Link, mixtape_room_link::LinkError> {
+pub async fn dial(guest: &Guest, to: &Address, hello: &[u8]) -> Result<Link, mixtape_room_link::LinkError> {
     match to.local {
         Some(at) => guest.connect_local(&to.key, at, hello, CONNECT).await,
         None => guest.connect(&to.key, to.relay.as_deref(), hello, CONNECT).await,
@@ -140,7 +167,7 @@ pub(super) async fn dial(guest: &Guest, to: &Address, hello: &[u8]) -> Result<Li
 }
 
 /// Keeps a guest connected: dials again each time `again` says so, until `over`.
-pub(super) async fn stay(
+pub async fn stay(
     guest: Guest,
     to: Address,
     hello: Vec<u8>,
@@ -152,11 +179,20 @@ pub(super) async fn stay(
     loop {
         tokio::select! {
             () = again.notified() => {}
+            () = inbox.network() => {
+                guest.network_change().await;
+                continue;
+            }
             _ = over.changed() => break,
         }
         loop {
             let link = tokio::select! {
                 link = dial(&guest, &to, &hello) => link,
+                // The dial under way is for the network that was left.
+                () = inbox.network() => {
+                    guest.network_change().await;
+                    continue;
+                }
                 _ = over.changed() => break,
             };
             match link {
@@ -169,6 +205,8 @@ pub(super) async fn stay(
             }
             tokio::select! {
                 () = tokio::time::sleep(AGAIN) => {}
+                // On another network the next try need not wait.
+                () = inbox.network() => guest.network_change().await,
                 _ = over.changed() => break,
             }
         }

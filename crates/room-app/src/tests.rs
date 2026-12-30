@@ -1,14 +1,24 @@
 //! Two players in one process, a real link between them on 127.0.0.1. No device, no internet:
 //! tracks are remote and their streams never open, so an item only ever reaches «loading».
 
+use super::check as room_check;
 use super::*;
+use actor::{Role, Stage};
+use deck::Deck;
+use mixtape_core::TrackId;
+use mixtape_room::guest::Guest;
+use mixtape_room::host::Host;
+use mixtape_room::invite::Invite;
+use mixtape_room::wire;
+use mixtape_room_link as link;
+use std::sync::Arc;
 use mixtape_library::Db;
 use mixtape_library::repo::{self, TrackMeta};
 use mixtape_player::{Opened, Player, QueueContext, Status, StreamProvider};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
-struct Never;
+pub(crate) struct Never;
 
 impl StreamProvider for Never {
     fn open(&self, _id: &TrackId, _done: Opened) {}
@@ -16,11 +26,17 @@ impl StreamProvider for Never {
 }
 
 #[derive(Default)]
-struct Watch {
-    views: Mutex<Vec<RoomView>>,
+pub(crate) struct Watch {
+    pub(crate) views: Mutex<Vec<RoomView>>,
     toasts: Mutex<Vec<String>>,
     unknown: Mutex<Vec<TrackId>>,
-    closed: AtomicBool,
+    pub(crate) closed: AtomicBool,
+    /// How far the clock jumped ahead.
+    pub(crate) jumped: AtomicU64,
+    /// Above 0, the clock stands at this time.
+    pub(crate) frozen: AtomicU64,
+    /// The room's thread stands still when it next looks at the clock.
+    stalled: AtomicBool,
 }
 
 impl Stage for Watch {
@@ -36,40 +52,51 @@ impl Stage for Watch {
     fn closed(&self) {
         self.closed.store(true, Ordering::SeqCst);
     }
+    fn now_ms(&self) -> u64 {
+        while self.stalled.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        match self.frozen.load(Ordering::SeqCst) {
+            0 => crate::monotonic_ms() + self.jumped.load(Ordering::SeqCst),
+            at => at,
+        }
+    }
 }
 
 impl Watch {
-    fn last(&self) -> RoomView {
+    pub(crate) fn last(&self) -> RoomView {
         self.views.lock().unwrap().last().cloned().unwrap_or_default()
     }
 }
 
-struct Side {
-    _dir: tempfile::TempDir,
-    db: Db,
-    player: Arc<Player>,
-    stage: Arc<Watch>,
-    inbox: Inbox,
+pub(crate) struct Side {
+    pub(crate) _dir: tempfile::TempDir,
+    pub(crate) db: Db,
+    pub(crate) player: Arc<Player>,
+    pub(crate) stage: Arc<Watch>,
+    pub(crate) inbox: Inbox,
 }
 
-fn id(n: usize) -> TrackId {
+pub(crate) fn id(n: usize) -> TrackId {
     TrackId::new(format!("track{n:06}"))
 }
 
-fn side(tracks: std::ops::Range<usize>) -> (Side, std::sync::mpsc::Receiver<Ev>, Deck) {
+pub(crate) fn meta(n: usize) -> TrackMeta {
+    TrackMeta {
+        id: id(n),
+        title: format!("Song {n}"),
+        artists: vec![],
+        album: None,
+        track_no: None,
+        duration_ms: 200_000,
+        cover_key: None,
+    }
+}
+
+pub(crate) fn side(tracks: std::ops::Range<usize>) -> (Side, std::sync::mpsc::Receiver<Ev>, Deck) {
     let dir = tempfile::tempdir().unwrap();
     let db = Db::open(&dir.path().join("t.db")).unwrap();
-    let rows: Vec<TrackMeta> = tracks
-        .map(|n| TrackMeta {
-            id: id(n),
-            title: format!("Song {n}"),
-            artists: vec![],
-            album: None,
-            track_no: None,
-            duration_ms: 200_000,
-            cover_key: None,
-        })
-        .collect();
+    let rows: Vec<TrackMeta> = tracks.map(meta).collect();
     db.write(move |t| rows.iter().try_for_each(|r| repo::upsert_track(t, r))).unwrap();
     let (inbox, rx) = Inbox::channel();
     let to_room = inbox.clone();
@@ -83,7 +110,7 @@ fn side(tracks: std::ops::Range<usize>) -> (Side, std::sync::mpsc::Receiver<Ev>,
     (Side { _dir: dir, db, player, stage: Arc::default(), inbox }, rx, deck)
 }
 
-async fn until(what: &str, f: impl Fn() -> bool) {
+pub(crate) async fn until(what: &str, f: impl Fn() -> bool) {
     let start = Instant::now();
     while !f() {
         assert!(start.elapsed() < Duration::from_secs(15), "never: {what}");
@@ -140,7 +167,7 @@ async fn let_in(p: Pair) -> Pair {
     until("a request", || !p.host.stage.last().requests.is_empty()).await;
     let who = p.host.stage.last().requests[0].clone();
     assert_eq!(who.name, "Anna");
-    assert_eq!(p.guest.stage.last().phase, RoomPhase::Waiting);
+    until("waiting", || p.guest.stage.last().phase == RoomPhase::Waiting).await;
     assert!(!p.guest.player.is_guided(), "his own queue until he is let in");
     p.host.inbox.send(Ev::Admit(who.id, true));
     until("following", || p.guest.stage.last().phase == RoomPhase::Following).await;
@@ -220,7 +247,7 @@ async fn a_guest_who_was_not_let_in_keeps_everything() {
 async fn giving_the_queue_back_elsewhere_ends_the_room() {
     let p = admitted().await;
     // A hand-off to the island.
-    crate::state::hand_out(&p.guest.player);
+    p.guest.player.guided_end();
     until("he left", || p.guest.stage.closed.load(Ordering::SeqCst)).await;
     until("the host sees it", || p.host.stage.last().members.len() == 1).await;
 }
@@ -259,9 +286,9 @@ fn an_opening_that_was_given_up_is_not_taken() {
 fn the_invitation_can_be_read_back_and_says_whose_it_is() {
     let invite = Invite { host_key: [5; 32], secret: [6; 16], relay: None, host_name: Some("Іван".into()) };
     let text = text::invitation(&invite.link().unwrap());
-    assert_eq!(room_check(text.clone()).unwrap().host_name.as_deref(), Some("Іван"));
+    assert_eq!(room_check(&text).unwrap().host_name.as_deref(), Some("Іван"));
     for bad in ["", "привет", &text[..text.len() / 2]] {
-        assert_eq!(room_check(bad.to_owned()).unwrap_err().kind, ErrorKind::Invalid);
+        assert_eq!(room_check(bad).unwrap_err().kind, ErrorKind::Invalid);
     }
 }
 
@@ -282,4 +309,123 @@ async fn a_flood_neither_stops_the_room_nor_keeps_the_host_in_it() {
     let host = p.host;
     tokio::task::spawn_blocking(move || leave_and_wait(&host)).await.unwrap();
     stop.store(true, Ordering::SeqCst);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_link_comes_back_without_a_new_admission() {
+    let p = admitted().await;
+    let shown = p.guest.stage.views.lock().unwrap().len();
+    for _ in 0..10 {
+        p.host.inbox.network_changed();
+        p.guest.inbox.network_changed();
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(p.guest.stage.last().phase, RoomPhase::Following, "many changes in a row do no harm");
+    // The host drops the connection, and the guest's side hears of it.
+    assert!(p.host.inbox.send(Ev::Gone { conn: 1 }));
+    p.guest.inbox.network_changed();
+    let since = |phase| p.guest.stage.views.lock().unwrap().iter().skip(shown).any(|v| v.phase == phase);
+    until("he notices", || since(RoomPhase::Reconnecting)).await;
+    until("back", || p.guest.stage.last().phase == RoomPhase::Following).await;
+    assert!(p.host.stage.last().requests.is_empty());
+    until("both here", || p.host.stage.last().members.len() == 2).await;
+    p.host.player.next();
+    until("followed", || p.guest.player.spot().current == p.host.player.spot().current).await;
+    leave_and_wait(&p.guest);
+    p.guest.inbox.network_changed();
+    leave_and_wait(&p.host);
+}
+
+/// As after flight mode: this side's clock runs far ahead and it hears nothing meanwhile. In
+/// steps, as the clock of an awake device goes.
+async fn silence_on(s: &Side, noticed: impl Fn() -> bool) {
+    for _ in 0..100 {
+        s.stage.jumped.fetch_add(4_000, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        if noticed() {
+            return;
+        }
+    }
+    panic!("the silence was never noticed");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_link_is_dropped_by_either_side_and_the_guest_comes_back() {
+    let p = admitted().await;
+    for guest_notices in [true, false] {
+        let shown = p.guest.stage.views.lock().unwrap().len();
+        let since = |phase| p.guest.stage.views.lock().unwrap().iter().skip(shown).any(|v| v.phase == phase);
+        if guest_notices {
+            // An app of the host that stands still: the link lives, and nothing is answered.
+            p.host.stage.stalled.store(true, Ordering::SeqCst);
+            silence_on(&p.guest, || since(RoomPhase::Reconnecting)).await;
+            p.host.stage.stalled.store(false, Ordering::SeqCst);
+        } else {
+            let shown = p.host.stage.views.lock().unwrap().len();
+            let offline = || {
+                let views = p.host.stage.views.lock().unwrap();
+                views.iter().skip(shown).any(|v| v.members.iter().any(|m| m.state == RoomMemberState::Offline))
+            };
+            silence_on(&p.host, offline).await;
+            until("the guest is told", || since(RoomPhase::Reconnecting)).await;
+        }
+        until("back", || p.guest.stage.last().phase == RoomPhase::Following).await;
+        until("both here", || p.host.stage.last().members.iter().all(|m| m.state != RoomMemberState::Offline)).await;
+        assert_eq!(p.host.stage.last().members.len(), 2);
+        assert!(p.host.stage.last().requests.is_empty(), "no new admission");
+        p.host.player.next();
+        until("followed", || p.guest.player.spot().current == p.host.player.spot().current).await;
+    }
+    leave_and_wait(&p.guest);
+    leave_and_wait(&p.host);
+}
+
+/// A room without its thread: what is asked of it waits in the inbox.
+fn stalled(guest: bool) -> (RoomState, std::sync::mpsc::Receiver<Ev>) {
+    let state = RoomState::default();
+    let (turn, _) = state.begin(RoomPhase::Opening).unwrap();
+    let (inbox, rx) = Inbox::channel();
+    assert!(state.take(turn, &inbox, guest));
+    if guest {
+        state.lock().view.phase = RoomPhase::Following;
+    }
+    (state, rx)
+}
+
+fn asked(rx: &std::sync::mpsc::Receiver<Ev>) -> actor::Ask {
+    match rx.try_recv().expect("queued") {
+        Ev::SystemPause { ask, .. } | Ev::SystemResume(ask) | Ev::Unhold(ask) => ask,
+        _ => panic!("not a question"),
+    }
+}
+
+#[test]
+fn what_a_busy_room_did_not_answer_is_not_done_after_the_shell_did_its_own() {
+    let (state, rx) = stalled(false);
+    assert!(!state.system_pause());
+    assert!(asked(&rx).take().is_none(), "the shell paused: the room must not hold too");
+    assert!(!state.unhold());
+    assert!(asked(&rx).take().is_none());
+}
+
+#[test]
+fn a_busy_room_still_takes_a_guests_pause_and_its_end() {
+    let (state, rx) = stalled(true);
+    assert!(state.system_pause(), "the shell's «pause» would stop everybody");
+    assert!(asked(&rx).take().is_some(), "carried out when its turn comes, once");
+    assert!(state.system_resume());
+    assert!(asked(&rx).take().is_some());
+}
+
+#[test]
+fn an_answer_the_room_is_already_giving_is_waited_for() {
+    let (state, rx) = stalled(false);
+    let room = std::thread::spawn(move || {
+        let Ok(Ev::SystemPause { ask, .. }) = rx.recv() else { panic!("not asked") };
+        let answer = ask.take().unwrap();
+        std::thread::sleep(Duration::from_millis(1_500));
+        answer.send(true).unwrap();
+    });
+    assert!(state.system_pause());
+    room.join().unwrap();
 }

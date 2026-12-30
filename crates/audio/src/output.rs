@@ -18,7 +18,7 @@ use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::eq::{ChainSpec, EqState};
 use crate::eq_stage::EqStage;
-use crate::gain::volume_curve;
+use crate::gain::{GAIN_RAMP_MS, volume_curve};
 use crate::pipeline::FADE_MS;
 use crate::{Error, Result};
 
@@ -53,6 +53,9 @@ pub(crate) struct Shared {
     pub fade_gen: AtomicU32,
     /// Whether the callback copies what it plays into the tap.
     pub tap: AtomicBool,
+    /// Play on without sound. Separate from `volume` and the fader; stored with Release after
+    /// `paused`, so an unmute that follows a pause is never seen without it.
+    pub muted: AtomicBool,
 }
 
 impl Shared {
@@ -94,6 +97,12 @@ pub(crate) struct Renderer {
     /// Frames left in the current fader ramp.
     fader_left: u32,
     fader_gen: u32,
+    /// Mute gain, 0 (muted) … 1.
+    gate: f32,
+    /// Per-frame step of the mute ramp.
+    gate_step: f32,
+    /// A frame of the ring was played: until then the gate needs no ramp.
+    started: bool,
     stage: EqStage,
     /// Mono copy of the popped frames, for the spectrum; full → dropped.
     tap: Producer<f32>,
@@ -120,6 +129,9 @@ impl Renderer {
             fader_step: 0.0,
             fader_left: 0,
             fader_gen: 0,
+            gate: 1.0,
+            gate_step: 1000.0 / (rate.max(1000) * GAIN_RAMP_MS) as f32,
+            started: false,
             // No equalizer and no tap until `with_eq`.
             stage: EqStage::new(RingBuffer::new(0).1, ChainSpec::FLAT, rate),
             tap: RingBuffer::new(0).0,
@@ -182,6 +194,8 @@ impl Renderer {
         // Silent (paused): new settings need no crossfade.
         self.stage.poll(self.level == 0.0);
         let tap = self.shared.tap.load(Ordering::Relaxed);
+        // Read before `paused` (see `Shared::muted`).
+        let open = if self.shared.muted.load(Ordering::Acquire) { 0.0 } else { 1.0 };
         let flush = self.shared.flush.load(Ordering::Acquire);
         if flush != self.flush_seen && self.flush_left == 0 {
             self.flush_seen = flush;
@@ -204,12 +218,14 @@ impl Renderer {
                         .flushed
                         .store(self.flush_seen, Ordering::Release);
                     frame.fill(0.0);
+                    self.gate = open;
                     continue;
                 }
             }
             let fading_out = paused || self.flush_left > 0;
             if fading_out && self.level == 0.0 {
                 frame.fill(0.0);
+                self.gate = open;
                 continue;
             }
             let (l, r) = match (self.ring.pop(), self.ring.pop()) {
@@ -227,10 +243,20 @@ impl Renderer {
                         self.level = 0.0;
                     }
                     frame.fill(0.0);
+                    self.gate = open;
                     continue;
                 }
             };
             consumed += 1;
+            if !std::mem::replace(&mut self.started, true) {
+                self.gate = open;
+            } else if open < self.gate {
+                let g = self.gate - self.gate_step;
+                self.gate = if g < self.gate_step * 0.5 { 0.0 } else { g };
+            } else if open > self.gate && !fading_out {
+                // Never opened while a pause fades out: an unmute right after it is not heard.
+                self.gate = (self.gate + self.gate_step).min(1.0);
+            }
             if tap {
                 let _ = self.tap.push(0.5 * (l + r));
             }
@@ -247,7 +273,7 @@ impl Renderer {
                 (self.level + self.step).min(1.0)
             };
             self.volume += volume_step;
-            let g = self.level * self.volume * ramp * self.fader_gain();
+            let g = self.level * self.volume * ramp * self.fader_gain() * self.gate;
             let (l, r) = self.stage.frame(l, r, g);
             write_frame(frame, l, r);
         }

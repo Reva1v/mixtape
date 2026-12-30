@@ -1,6 +1,7 @@
 //! The room's view of the real player.
 
-use mixtape_core::{ArtistRef, Track, TrackId};
+use crate::{refuse, text};
+use mixtape_core::{AppError, ArtistRef, Track, TrackId};
 use mixtape_library::Db;
 use mixtape_library::repo::{self, TrackMeta};
 use mixtape_player::{Player, QueueItem, Status};
@@ -10,12 +11,13 @@ use mixtape_sync::audio_source::AudioMap;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
+/// The player as a room sees it, with what it needs of the library.
 pub struct Deck {
-    pub player: Arc<Player>,
-    pub db: Db,
-    pub audio: AudioMap,
+    pub(crate) player: Arc<Player>,
+    db: Db,
+    audio: AudioMap,
     /// Rows made from what a member wrote, to be completed from YouTube.
-    pub fresh: Mutex<Vec<TrackId>>,
+    fresh: Mutex<Vec<TrackId>>,
 }
 
 fn state(s: Status, failed: bool) -> Playing {
@@ -30,7 +32,15 @@ fn state(s: Status, failed: bool) -> Playing {
 }
 
 impl Deck {
-    pub fn new(player: Arc<Player>, db: Db, audio: AudioMap) -> Self {
+    /// The player, unless a fragment of the discovery game holds it.
+    pub fn for_room(player: Arc<Player>, db: Db, audio: AudioMap) -> Result<Self, AppError> {
+        if player.is_previewing() {
+            return Err(refuse(&text::busy()));
+        }
+        Ok(Self::new(player, db, audio))
+    }
+
+    pub(crate) fn new(player: Arc<Player>, db: Db, audio: AudioMap) -> Self {
         Self { player, db, audio, fresh: Mutex::default() }
     }
 

@@ -178,12 +178,12 @@ F is merged before wave 1; A, B, U before wave 2. Files are disjoint inside a wa
 - [X] T051 Mutation check (skill `mutation-check`): `eq.rs`, `eq_stage.rs`, `spectrum.rs`, `edit.ts`, session sanitising; close survivors with
   tests
 - [X] T052 Code review of the diff by `opus-5.6-medium`, focus on the callback rules
-- [ ] T053 (2026-12-26: screenshots checked, nothing cut; the 60 fps check while dragging left, needs a quiet PC) Screenshots from the mock (skill `ui-screenshots`), 3 languages: simple, expert, picker, over the full-screen player, 940×600, the
+- [X] T053 (2026-12-26: screenshots checked, nothing cut; 2026-12-30: the 60 fps check while dragging closed by the owner's word, not measured) Screenshots from the mock (skill `ui-screenshots`), 3 languages: simple, expert, picker, over the full-screen player, 940×600, the
   island's narrow frame, reduced motion; 60 fps check while dragging. Then `show-whats-new` for the owner
 - [X] T054 (closed by the owner 2026-12-25) Owner listens (no agent plays sound), on a build started when he agrees: dragging and presets on bass-heavy music, compare, seek, crossfade
   and smart transition, live broadcast, K11 ↔ another output, Zero Red profiles and strength (SC-008); preset values corrected from
   his words, `eq_presets.rs`, small steps of about 1 dB
-- [ ] T055 RAM with the panel closed and open, installer size (SC-006); `clean-cache` dry run
+- [X] T055 (2026-12-30: installer 59.2 MB in 0.13.0, 59.9 MB in 0.14.0, +0.7 MB; RAM closed by the owner's word, not measured) RAM with the panel closed and open, installer size (SC-006); `clean-cache` dry run
 - [X] T056 Release (skill `mixtape-release`, minor version) and `specs/001-mixtape-mvp/STATUS.md`. Island: OPRA entry in its
   `THIRD-PARTY-NOTICES.md`, `mixtape-sync.ps1 -Accept`, check of the panel in its frame
   Island code (review 2026-12-23): the clean-up of `MixtapeFrame.svelte` must call `plugin:mixtape|eq_spectrum_stop` and
