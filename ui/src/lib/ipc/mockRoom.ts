@@ -123,7 +123,7 @@ export function createRoomMock(
   });
   const full = (): RoomView => ({
     ...hosting(),
-    members: [member(1, w.sasha, { host: true, me: true }), member(2, w.anya), member(3, w.max, { state: "loading", relay: true })],
+    members: [member(1, w.sasha, { host: true, me: true }), member(2, w.anya, { relay: true }), member(3, w.max, { state: "loading", relay: true })],
     addedBy: { "1": w.anya, "3": w.max },
   });
   const following = (): RoomView => ({

@@ -37,6 +37,10 @@ Streams and downloads from your YouTube Music account, plays offline, and keeps 
   <img src="docs/images/album-lyrics-en.png" width="860" alt="An album page next to the full-screen player with synced lyrics">
 </p>
 
+<p align="center">
+  <img src="docs/images/together-bar-en.png" width="860" alt="A listening room with its invitation next to the list where the player bar’s buttons are chosen and ordered">
+</p>
+
 <sub>Screenshots use the built-in demo data: invented artists and generated covers.</sub>
 
 ## Features
