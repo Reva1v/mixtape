@@ -45,6 +45,8 @@ struct Sim {
     net: Option<Net>,
     /// Times the sound stopped, whatever the reason.
     gaps: u32,
+    /// No audio device: nothing is ever heard.
+    mute: bool,
 }
 
 /// A stream as the real player has it: found first («loading»), said to play before there is any
@@ -232,7 +234,7 @@ impl Deck {
             state: s.state,
             pos_ms: s.pos,
             duration_ms: LONG,
-            heard: s.net.as_ref().map_or(s.silent == 0, |n| n.sounding || s.state == Playing::Paused),
+            heard: !s.mute && s.net.as_ref().map_or(s.silent == 0, |n| n.sounding || s.state == Playing::Paused),
             live: false,
         }
     }
@@ -1636,4 +1638,16 @@ fn an_album_plays_through_without_a_gap() {
     r.run(130_000);
     near(&r);
     assert_eq!((r.deck.gaps() - h, r.members[0].deck.gaps() - g), (0, 0));
+}
+
+#[test]
+fn a_host_without_an_audio_device_keeps_nobody_waiting() {
+    let mut r = Room::pair(4, 60);
+    r.deck.0.borrow_mut().mute = true;
+    r.deck.next();
+    r.host.queue_changed();
+    r.run(1_000);
+    assert_ne!(r.members[0].deck.see().state, Playing::Playing);
+    r.run(6_000);
+    r.assert_together(0);
 }

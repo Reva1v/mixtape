@@ -168,7 +168,8 @@ fn a_pause_while_a_guided_player_opens_a_track_keeps_it_silent() {
     let asked = || streams.opened_ids().iter().filter(|t| *t == "t2").count();
     let before = asked();
     player.guided_play();
-    assert_eq!(asked(), before + 1);
+    assert_eq!(asked(), before, "it was fetched and waited (bug room-stutter)");
+    assert_eq!(player.state().status, Status::Playing);
 }
 
 #[test]
