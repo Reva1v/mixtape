@@ -341,6 +341,9 @@ pub fn pipe_name(side: Side) -> std::io::Result<String> {
 }
 
 #[cfg(windows)]
+pub use win::create_single;
+
+#[cfg(windows)]
 mod win {
     use std::ffi::c_void;
     use tokio::net::windows::named_pipe::{NamedPipeServer, PipeMode, ServerOptions};
@@ -420,6 +423,16 @@ mod win {
     pub fn create(name: &str, dacl: &UserOnly, first: bool) -> std::io::Result<NamedPipeServer> {
         let mut opts = ServerOptions::new();
         opts.first_pipe_instance(first).reject_remote_clients(true).pipe_mode(PipeMode::Byte);
+        // SAFETY: `dacl` outlives the call; the system copies the descriptor.
+        unsafe { opts.create_with_security_attributes_raw(name, &dacl.sa as *const SECURITY_ATTRIBUTES as *mut c_void) }
+    }
+
+    /// The only instance of `name`, for the current user alone: one client, never remote.
+    /// Needs a Tokio runtime context.
+    pub fn create_single(name: &str) -> std::io::Result<NamedPipeServer> {
+        let dacl = UserOnly::new()?;
+        let mut opts = ServerOptions::new();
+        opts.first_pipe_instance(true).max_instances(1).reject_remote_clients(true);
         // SAFETY: `dacl` outlives the call; the system copies the descriptor.
         unsafe { opts.create_with_security_attributes_raw(name, &dacl.sa as *const SECURITY_ATTRIBUTES as *mut c_void) }
     }
