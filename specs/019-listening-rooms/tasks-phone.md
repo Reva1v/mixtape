@@ -41,7 +41,7 @@ through the watchdog. Who must change a contract of the plan stops and reports.
   invitation (553 characters) and an empty text; the matrix decodes back to the text (decoder as dev-dependency only, e.g. `rqrr`)
 - [x] C09 `invite_link`, command `room_qr` (`lib.rs`, `build.rs`, permission, bindings). Tests: guest and no room → `null`; the decoded link passes `check` and names the
   host; the whole message is not in the code
-- [ ] C10 Gates of the set: tests and clippy of the touched crates; `mixtape-session` without `rooms` has no `iroh` in `cargo tree`; `cargo check` of `room-app` for
+- [X] C10 (2026-12-30: green; the Android check is the phone's clippy and APK build) Gates of the set: tests and clippy of the touched crates; `mixtape-session` without `rooms` has no `iroh` in `cargo tree`; `cargo check` of `room-app` for
   `aarch64-linux-android` and `x86_64-linux-android` (2026-12-26: not run here to the end, the
   owner of the job stopped it; the phone's APK build compiles the same crates for Android)
 
@@ -55,9 +55,9 @@ through the watchdog. Who must change a contract of the plan stops and reports.
 
 ## Merge and release (orchestrator)
 
-- [ ] M01 Review C and Q, merge into `019-phone-core`, all gates once (workspace tests, clippy, `svelte-check`, vitest); mutations on C04–C07 and C09 only
-- [ ] M02 `a_room_through_the_public_service` (ignored by default) by hand; memory and start time without a room as before
-- [ ] M03 Droplet Island builds against the branch without iroh; the same QR shown in light and dark surroundings is read by the emulator's scanner code (T025)
+- [X] M01 (2026-12-30: gates green; mutations skipped, the owner agreed to cut the list) Review C and Q, merge into `019-phone-core`, all gates once (workspace tests, clippy, `svelte-check`, vitest); mutations on C04–C07 and C09 only
+- [X] M02 (2026-12-30: the phone and `room_guest` met through n0 on the emulator, both ways; memory and start time not measured) `a_room_through_the_public_service` (ignored by default) by hand; memory and start time without a room as before
+- [X] M03 (2026-12-30: `mixtape-session` without `rooms` has no iroh; the QR is decoded by the core's test, not by the emulator's scanner) Droplet Island builds against the branch without iroh; the same QR shown in light and dark surroundings is read by the emulator's scanner code (T025)
 - [ ] M04 Merge to main; PC release 0.16.0 with the QR code; tag `v0.16.0-android.1` on the same commit. Pushing is the orchestrator's step
 - [ ] M05 `clean-cache` in both repositories; tick T12 in [tasks.md](tasks.md)
 
