@@ -141,6 +141,20 @@ fn a_pause_while_a_muted_player_opens_a_track_keeps_it_silent() {
 }
 
 #[test]
+fn a_pause_is_kept_when_the_left_tracks_word_reads_paused_while_the_next_one_opens() {
+    let (_dir, player, _events, streams) = muting_player();
+    player.set_muted(true);
+    player.next();
+    player.on_engine(EngineEvent::StateChanged { playing: false });
+    assert!(player.is_opening() && player.state().status != Status::Loading);
+    player.pause();
+    assert!(!player.is_opening());
+    player.set_muted(false);
+    answer(&streams, "t1", fixture_file("t1"));
+    assert_eq!(player.state().status, Status::Paused, "nothing starts by itself");
+}
+
+#[test]
 fn a_pause_while_a_guided_player_opens_a_track_keeps_it_silent() {
     let (_dir, player, _events, streams) = muting_player();
     assert!(player.guided_start(Arc::new(|_| {})));

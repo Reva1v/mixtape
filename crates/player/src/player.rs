@@ -1477,7 +1477,9 @@ impl Player {
         inner.stops += 1;
         // In a room (guided, or muted for a call) a track that is still opening must not start by
         // itself once it is there: it is dropped and opened again by the next Play.
-        let opening = (inner.muted || inner.guide.is_some()) && inner.state.status == Status::Loading;
+        // The status may already read «paused», by the engine's word about the track left.
+        let asked = inner.opening != 0 && inner.opening == inner.load_seq;
+        let opening = (inner.muted || inner.guide.is_some()) && (inner.state.status == Status::Loading || asked);
         if opening {
             inner.autoplay.clear_waiting();
         }
