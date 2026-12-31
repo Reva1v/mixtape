@@ -6,6 +6,7 @@
 import { animate, hover, press, spring } from "motion";
 import type { Attachment } from "svelte/attachments";
 import type { TransitionConfig } from "svelte/transition";
+import { columnStops, nextStop, releaseStop } from "./columnStep";
 
 export type Spring = { stiffness: number; damping: number; mass?: number };
 
@@ -207,8 +208,9 @@ export function sheet(_node: Element, _opts?: unknown, ctx?: { direction: "in" |
  * Drag-to-scroll for horizontal shelves: hold the left mouse button and pull. The shelf
  * follows the pointer, keeps gliding with the release speed, then snapping resumes.
  * A drag never ends in a click on the card under the pointer.
+ * With `step` it moves column by column instead: a flick, or a sideways turn of the wheel, brings exactly one.
  */
-export function dragScroll(): Attachment<HTMLElement> {
+export function dragScroll({ step = false }: { step?: boolean } = {}): Attachment<HTMLElement> {
   return (el) => {
     const THRESHOLD = 5;
     let startX = 0;
@@ -221,13 +223,56 @@ export function dragScroll(): Attachment<HTMLElement> {
     let raf = 0;
     let snap = "";
 
+    let toColumn: { stop: () => void } | null = null;
+    let wheelAt = 0;
+    let wheelStep = 0;
+
     const stopGlide = () => {
+      toColumn?.stop();
+      toColumn = null;
       cancelAnimationFrame(raf);
       raf = 0;
     };
     const restoreSnap = () => {
       el.style.scrollSnapType = snap;
       el.style.cursor = "";
+    };
+
+    const stops = () => {
+      const left = el.getBoundingClientRect().left + (parseFloat(getComputedStyle(el).scrollPaddingLeft) || 0) - el.scrollLeft;
+      return columnStops(
+        Array.from(el.children, (c) => c.getBoundingClientRect().left - left),
+        el.scrollWidth - el.clientWidth,
+      );
+    };
+    /** Brings the column at `to`, starting with the hand's speed; CSS snapping is off on the way. */
+    const goTo = (to: number, speed = 0) => {
+      if (reduced() || Math.abs(to - el.scrollLeft) < 1) {
+        el.scrollLeft = to;
+        return restoreSnap();
+      }
+      toColumn = animate(el.scrollLeft, to, {
+        type: "spring",
+        ...springs.smooth,
+        velocity: speed * 1000,
+        onUpdate: (x) => (el.scrollLeft = x),
+        onComplete: () => ((toColumn = null), restoreSnap()),
+      });
+    };
+    /** Sideways only: the page keeps the ordinary wheel. A touchpad's long tail of events is one gesture. */
+    const wheel = (e: WheelEvent) => {
+      const d = e.shiftKey && !e.deltaX ? e.deltaY : e.deltaX;
+      if (!d || Math.abs(d) < Math.abs(e.shiftKey ? 0 : e.deltaY)) return;
+      e.preventDefault();
+      const tail = e.timeStamp - wheelAt < 120;
+      wheelAt = e.timeStamp;
+      const notch = Math.abs(d) >= 100 || e.deltaMode !== 0;
+      if (tail && !(notch && e.timeStamp - wheelStep > 200)) return;
+      wheelStep = e.timeStamp;
+      stopGlide();
+      snap = "";
+      el.style.scrollSnapType = "none";
+      goTo(nextStop(stops(), el.scrollLeft, d > 0 ? 1 : -1));
     };
 
     function down(e: PointerEvent) {
@@ -253,7 +298,8 @@ export function dragScroll(): Attachment<HTMLElement> {
       if (!dragging) {
         if (Math.abs(dx) < THRESHOLD) return;
         dragging = true;
-        snap = el.style.scrollSnapType;
+        // While a column is on its way the snapping is off by our own hand.
+        if (!step) snap = el.style.scrollSnapType;
         el.style.scrollSnapType = "none";
         el.style.cursor = "grabbing";
         el.setPointerCapture(e.pointerId);
@@ -270,7 +316,8 @@ export function dragScroll(): Attachment<HTMLElement> {
       window.removeEventListener("pointercancel", up, true);
       if (!pressed) return;
       pressed = false;
-      if (!dragging) return;
+      // A press that stopped a column half-way: it goes on to the nearest.
+      if (!dragging) return step ? goTo(releaseStop(stops(), el.scrollLeft, el.scrollLeft, 0)) : undefined;
       if (el.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId);
       // Swallow the click that follows the drag (only a real release is followed by one,
       // and only right away, so a stray listener never eats a later click).
@@ -280,6 +327,7 @@ export function dragScroll(): Attachment<HTMLElement> {
         setTimeout(() => el.removeEventListener("click", swallow, { capture: true }));
       }
       setTimeout(() => (dragging = false));
+      if (step) return goTo(releaseStop(stops(), startLeft, el.scrollLeft, velocity), velocity);
       // Glide with exponential decay, then hand back to CSS snapping.
       let prev = performance.now();
       const glide = (now: number) => {
@@ -306,6 +354,7 @@ export function dragScroll(): Attachment<HTMLElement> {
     el.addEventListener("pointerup", up);
     el.addEventListener("pointercancel", up);
     el.addEventListener("dragstart", noNativeDrag);
+    if (step) el.addEventListener("wheel", wheel, { passive: false });
     return () => {
       stopGlide();
       window.removeEventListener("pointerup", up, true);
@@ -315,6 +364,7 @@ export function dragScroll(): Attachment<HTMLElement> {
       el.removeEventListener("pointerup", up);
       el.removeEventListener("pointercancel", up);
       el.removeEventListener("dragstart", noNativeDrag);
+      el.removeEventListener("wheel", wheel);
     };
   };
 }

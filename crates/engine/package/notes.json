@@ -1,6 +1,6 @@
 {
-  "version": "0.17.3",
-  "en": "Last.fm and the Discord status work in the island again. The settings no longer show rows that do nothing there.",
-  "uk": "Last.fm і статус у Discord знову працюють в острові. У налаштуваннях більше немає рядків, які там нічого не роблять.",
-  "ru": "Last.fm и статус в Discord снова работают в острове. В настройках больше нет строк, которые там ничего не делают."
+  "version": "0.18.0",
+  "en": "The sign-in window remembers your Google account: next time you pick it from a list. Song shelves move one column at a time.",
+  "uk": "Вікно входу запам'ятовує ваш акаунт Google: наступного разу просто оберіть його зі списку. Полиці з піснями гортаються по одному стовпцю.",
+  "ru": "Окно входа запоминает ваш аккаунт Google: в следующий раз просто выберите его из списка. Полки с песнями листаются по одному столбцу."
 }

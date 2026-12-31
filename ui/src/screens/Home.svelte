@@ -268,7 +268,7 @@
 {#snippet shelfRows(s: HomeShelf)}
   <div
     class="no-scrollbar grid snap-x auto-cols-[minmax(260px,320px)] grid-flow-col grid-rows-4 gap-x-4 gap-y-1 overflow-x-auto scroll-px-8 px-8 pb-2"
-    {@attach dragScroll()}
+    {@attach dragScroll({ step: true })}
   >
     {#each s.items as i (itemKey(i))}
       {@const current = i.kind === "track" && player.currentId === i.track.id}
