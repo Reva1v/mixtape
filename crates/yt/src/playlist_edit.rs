@@ -12,6 +12,8 @@ use crate::api::TV_ROWS;
 use crate::tv;
 use mixtape_core::{PlaylistId, TrackId, tr};
 use serde_json::{Value, json};
+use reqwest::Method;
+use std::time::Duration;
 
 /// The bare playlist id the edit endpoints want (`VLPL…` → `PL…`).
 fn bare(id: &PlaylistId) -> &str {
@@ -142,6 +144,11 @@ impl InnerTube {
 
     /// Deletes one of the account's playlists.
     pub async fn playlist_delete(&self, playlist: &PlaylistId) -> Result<()> {
+        if self.is_google() {
+            // The TV client changes playlists but neither makes nor deletes them.
+            let path = format!("playlists?id={}", bare(playlist));
+            return self.call_data(Method::DELETE, &path, &Value::Null).await.map(drop);
+        }
         let resp = self.call_account("playlist/delete", delete_body(playlist)).await?;
         if succeeded(&resp) {
             Ok(())
@@ -155,6 +162,9 @@ impl InnerTube {
 
     /// Creates a private playlist in the account; returns its id.
     pub async fn playlist_create(&self, title: &str, videos: &[TrackId]) -> Result<PlaylistId> {
+        if self.is_google() {
+            return self.google_playlist_create(title, videos).await;
+        }
         let resp = self.call_account("playlist/create", create_body(title, videos)).await?;
         created_id(&resp).ok_or_else(|| {
             YtError::Parse(
@@ -162,6 +172,114 @@ impl InnerTube {
                     .into(),
             )
         })
+    }
+
+    async fn google_playlist_create(&self, title: &str, videos: &[TrackId]) -> Result<PlaylistId> {
+        let body = json!({ "snippet": { "title": title }, "status": { "privacyStatus": "private" } });
+        let resp = self.call_data(Method::POST, "playlists?part=snippet,status", &body).await?;
+        let id = resp
+            .get("id")
+            .and_then(Value::as_str)
+            .map(|id| PlaylistId::new(format!("VL{id}")))
+            .ok_or_else(|| YtError::Parse("data api: a playlist without an id".into()))?;
+        if videos.is_empty() {
+            return Ok(id);
+        }
+        let mut added = self.playlist_add(&id, videos).await;
+        if matches!(added, Err(YtError::Unavailable(_))) {
+            // YouTube may not know the new list everywhere yet.
+            tokio::time::sleep(NEW_LIST_WAIT).await;
+            added = self.playlist_add(&id, videos).await;
+        }
+        if let Err(e) = added {
+            // The caller tries the whole thing again: no empty twin stays behind.
+            if self.playlist_delete(&id).await.is_err() {
+                tracing::warn!("an empty playlist stayed after a failed creation");
+            }
+            return Err(e);
+        }
+        Ok(id)
+    }
+}
+
+/// Before the songs of a playlist just made are sent once more.
+const NEW_LIST_WAIT: Duration = Duration::from_secs(2);
+
+#[cfg(test)]
+mod google_tests {
+    use super::*;
+    use crate::google::GoogleSession;
+    use crate::test_server::{Seen, Server, serve};
+
+    async fn account(answer: impl Fn(&Seen) -> (u16, &'static str) + Send + Sync + 'static) -> (Server, InnerTube) {
+        let server = serve(move |r| {
+            let (status, body) = answer(r);
+            (status, body.to_owned())
+        })
+        .await;
+        let mut yt = InnerTube::new("en", "US").unwrap();
+        yt.set_hosts(&server.base);
+        yt.set_google(Some(GoogleSession { refresh: "r".into(), access: "a".into(), expires_at: u64::MAX }));
+        (server, yt)
+    }
+
+    fn paths(server: &Server) -> Vec<String> {
+        server.seen().iter().map(|r| r.path.split('?').next().unwrap().to_owned()).collect()
+    }
+
+    const DATA: &str = "/youtube/v3/playlists";
+    const EDIT: &str = "/youtubei/v1/browse/edit_playlist";
+
+    #[tokio::test]
+    async fn a_new_playlist_is_private_and_gets_its_songs() {
+        let (server, yt) = account(|_| (200, r#"{"id":"PLnew"}"#)).await;
+        let id = yt.playlist_create("Mine", &[TrackId::new("vid00000001")]).await.unwrap();
+        assert_eq!(id.as_str(), "VLPLnew");
+        let seen = server.seen();
+        assert_eq!(paths(&server), [DATA, EDIT]);
+        assert_eq!(seen[0].json(), json!({"snippet": {"title": "Mine"}, "status": {"privacyStatus": "private"}}));
+        assert_eq!(seen[0].header("authorization"), Some("Bearer a"));
+        assert_eq!(seen[1].json()["playlistId"], "PLnew");
+        assert_eq!(seen[1].json()["actions"][0]["addedVideoId"], "vid00000001");
+
+        let (server, yt) = account(|_| (200, r#"{"id":"PLnew"}"#)).await;
+        yt.playlist_create("Empty", &[]).await.unwrap();
+        assert_eq!(paths(&server), [DATA]);
+    }
+
+    #[tokio::test]
+    async fn a_playlist_whose_songs_do_not_arrive_is_taken_back() {
+        let (server, yt) = account(|r| match r.path.contains("edit_playlist") {
+            true => (404, "{}"),
+            false => (200, r#"{"id":"PLnew"}"#),
+        })
+        .await;
+        let got = yt.playlist_create("Mine", &[TrackId::new("vid00000001")]).await;
+        assert!(matches!(got, Err(YtError::Unavailable(_))), "{got:?}");
+        assert_eq!(paths(&server), [DATA, EDIT, EDIT, DATA]);
+        assert!(server.seen()[3].path.ends_with("?id=PLnew"));
+    }
+
+    #[tokio::test]
+    async fn deleting_reads_an_empty_answer() {
+        let (server, yt) = account(|_| (204, "")).await;
+        yt.playlist_delete(&PlaylistId::new("VLPLold")).await.unwrap();
+        assert_eq!(server.seen()[0].path, "/youtube/v3/playlists?id=PLold");
+    }
+
+    #[tokio::test]
+    async fn a_spent_quota_is_not_a_lost_sign_in() {
+        for (body, quota) in [
+            (r#"{"error":{"errors":[{"reason":"quotaExceeded"}]}}"#, true),
+            (r#"{"error":{"errors":[{"reason":"playlistForbidden"}]}}"#, false),
+        ] {
+            let (_server, yt) = account(move |_| (403, body)).await;
+            let got = yt.playlist_delete(&PlaylistId::new("PLold")).await;
+            match quota {
+                true => assert!(matches!(got, Err(YtError::RateLimited)), "{got:?}"),
+                false => assert!(matches!(got, Err(YtError::Unavailable(_))), "{got:?}"),
+            }
+        }
     }
 }
 

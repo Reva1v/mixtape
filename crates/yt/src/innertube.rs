@@ -19,6 +19,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const API_HOST: &str = "music.youtube.com";
 /// Where the TV client is served.
 const TV_ORIGIN: &str = "https://www.youtube.com";
+const DATA_ORIGIN: &str = "https://www.googleapis.com";
 /// An access token is renewed this long before its end.
 const REFRESH_AHEAD_SECS: u64 = 5 * 60;
 const ROTATE_HOST: &str = "accounts.youtube.com";
@@ -189,6 +190,7 @@ pub struct InnerTube {
     refreshing: tokio::sync::Mutex<()>,
     web_base: String,
     tv_base: String,
+    data_base: String,
     /// Language YouTube answers in (shelf titles, chips, subtitles); follows the app's.
     hl: RwLock<String>,
     gl: String,
@@ -215,6 +217,7 @@ impl InnerTube {
             refreshing: tokio::sync::Mutex::new(()),
             web_base: ORIGIN.to_owned(),
             tv_base: TV_ORIGIN.to_owned(),
+            data_base: DATA_ORIGIN.to_owned(),
             hl: RwLock::new(hl.to_owned()),
             gl: gl.to_owned(),
             on_reach: OnceLock::new(),
@@ -249,6 +252,7 @@ impl InnerTube {
     pub(crate) fn set_hosts(&mut self, base: &str) {
         self.web_base = base.to_owned();
         self.tv_base = base.to_owned();
+        self.data_base = base.to_owned();
     }
 
     /// Mixtape's key at Google, without which a Google session cannot be renewed; set once.
@@ -452,6 +456,48 @@ impl InnerTube {
             return Err(YtError::Unavailable(format!("{endpoint}: {status}")));
         }
         read_answer(endpoint, resp).await
+    }
+
+    /// A request to the YouTube Data API with the Google session: only for what the TV client
+    /// cannot do, since all of Mixtape's users share one daily quota there.
+    pub(crate) async fn call_data(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: &Value,
+    ) -> Result<Value> {
+        let generation = self.generation();
+        let mut token = self.access_token(generation, None).await?;
+        let url = format!("{}/youtube/v3/{path}", self.data_base);
+        let mut again = true;
+        let resp = loop {
+            let mut req = self.http.request(method.clone(), &url).bearer_auth(&token);
+            if !body.is_null() {
+                req = req.json(body);
+            }
+            let resp = self.send(req).await?;
+            if resp.status().as_u16() != 401 || !again {
+                break resp;
+            }
+            again = false;
+            token = self.access_token(generation, Some(&token)).await?;
+        };
+        match resp.status().as_u16() {
+            // Nothing to read.
+            204 => Ok(Value::Null),
+            // The quota, or a list that is not the account's: the sign-in itself is fine.
+            403 => {
+                let text = read_limited(resp, MAX_ERROR_BYTES).await.unwrap_or_default();
+                let text = String::from_utf8_lossy(&text).to_lowercase();
+                Err(if text.contains("quota") || text.contains("ratelimit") {
+                    YtError::RateLimited
+                } else {
+                    YtError::Unavailable("data api: 403".into())
+                })
+            }
+            status @ (400 | 404) => Err(YtError::Unavailable(format!("data api: {status}"))),
+            _ => read_answer("data api", resp).await,
+        }
     }
 
     async fn send_tv(

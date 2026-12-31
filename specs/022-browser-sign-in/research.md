@@ -34,3 +34,6 @@ client only: `TVHTML5` on `www.youtube.com` with `Authorization: Bearer`. `WEB_R
   endless mix (`RDRE…`) is 400 on the TV: told as missing.
 - Loudness of a track: the web client tells it to a signed-in person only, `TVHTML5` not at all; `ANDROID_VR` tells it to
   a guest (4 of 4 tracks), as `trackAbsoluteLoudnessLkfs` or, for some, only `perceptualLoudnessDb`, equal where both came.
+- Playlist changes, tried on a list made for it and deleted after (2026-12-31, the owner's yes): the TV adds, removes and
+  renames; `playlist/create` and `playlist/delete` there are 400 «Precondition check failed», the YouTube Data API does both
+  (50 units of the 10 000 a day each, shared by everybody).
