@@ -27,6 +27,7 @@ including `scripts/release.ps1`.
    sentences in en, uk and ru about what the user sees. It goes into the same commit.
 4. **Droplet Island verification** (owner, 2026-12-30: mandatory). Skill `island-fit`, section of that name, on the version
    commit. `scripts/release.ps1` refuses a version without it.
+   A version that changes only the look passes by the web check there, about a minute.
 5. **Notes.** Write them to the scratchpad (never into the repo), English, in the shape of
    earlier releases (`gh release view v0.2.1 --repo Reva1v/mixtape`): `### Highlights`
    for what the user sees, `### Under the hood`, `### Install` naming

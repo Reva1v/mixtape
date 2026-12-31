@@ -34,6 +34,11 @@ Done when both homes are shot, looked at and clean, in ru and in the longest of 
 Mixtape is the island's downloadable extension: what is released here reaches the owner's island by itself within a day (its daily check; at once by Settings, «Extensions»). So the very
 build is tried there first (owner, 2026-12-30). On the clean version commit, from the repo root, no Mixtape running:
 
+**Only the look changed?** Then the web check is enough, about a minute, and the owner's island stays open (owner,
+2026-12-31): on the clean version commit shoot the changed scenes with `fit.mjs --out <dir>` (step 2 of «Steps»), look at every
+picture, then `pwsh scripts/island-check.ps1 -Web <dir>`. It refuses when anything but the look differs from the last version
+that passed a trial (engine, dependencies, `ui/src/lib/ipc`), or when `fit.mjs` found something. Then the full trial:
+
 1. **Build the package**: `pwsh scripts/ext-package.ps1 -Out <scratchpad>/pkg` (about 7 minutes; the folder must not exist).
 2. **Try it**, about 3 minutes, silent, on copies of the data. The owner's island is away for that time: ask first when
    the owner is at the PC.

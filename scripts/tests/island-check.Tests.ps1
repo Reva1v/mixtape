@@ -51,4 +51,73 @@ Describe 'Assert-IslandChecked' {
         $null = Save 'crates/a.rs' 'two'
         { Assert-IslandChecked $repo '1.2.3' $marks } | Should -Throw '*changed after*'
     }
+
+    Context 'the web check' {
+        BeforeEach {
+            foreach ($d in 'ui/src/lib/ipc', 'src-tauri', 'crates/engine/package') { $null = New-Item -ItemType Directory -Force (Join-Path $repo $d) }
+            $null = Save 'Cargo.toml' "[workspace.package]`nversion = `"1.2.2`"`nserde = `"1`""
+            $null = Save 'src-tauri/tauri.conf.json' '{ "version": "1.2.3" }'
+            $script:tried = Save 'ui/src/App.svelte' 'one'
+            Set-Mark $tried @{ version = '1.2.2' }
+            $script:shots = "$repo-fit"
+            $null = New-Item -ItemType Directory $shots
+            function Set-Fit($More = @{}) {
+                $fit = @{ commit = "$(git -C $repo rev-parse HEAD)"; clean = $true; found = 0; shots = 4; views = @('island', 'window') }
+                foreach ($k in $More.Keys) { $fit[$k] = $More[$k] }
+                $fit | ConvertTo-Json | Set-Content (Join-Path $shots 'fit.json')
+            }
+        }
+
+        It 'is enough for a new look with a new version number' {
+            $null = Save 'ui/src/App.svelte' 'two'
+            $null = Save 'ui/src/lib/ipc/mock.ts' 'demo'
+            $null = Save 'crates/engine/package/notes.json' '{}'
+            $null = Save 'Cargo.toml' "[workspace.package]`nversion = `"1.2.3`"`nserde = `"1`""
+            Set-Fit
+            { Assert-IslandChecked $repo '1.2.3' $marks } | Should -Throw '*no trial*'
+            Save-WebCheck $repo $shots $marks | Should -BeLike 'ok: Mixtape 1.2.3*'
+            { Assert-IslandChecked $repo '1.2.3' $marks } | Should -Not -Throw
+            $null = Save 'ui/src/App.svelte' 'three'
+            { Assert-IslandChecked $repo '1.2.3' $marks } | Should -Throw '*changed after*'
+        }
+
+        It 'is refused once <file> changed' -ForEach @(
+            @{ file = 'crates/a.rs'; text = 'two' }
+            @{ file = 'Cargo.toml'; text = "[workspace.package]`nversion = `"1.2.3`"`nserde = `"2`"" }
+            @{ file = 'ui/src/lib/ipc/embed.ts'; text = 'x' }
+            @{ file = 'ui/package.json'; text = '{}' }
+            @{ file = 'pnpm-lock.yaml'; text = 'x' }
+        ) {
+            $null = Save $file $text
+            Set-Fit
+            { Save-WebCheck $repo $shots $marks } | Should -Throw "*not enough*$file*"
+            # Nor does a mark written by hand pass the gate.
+            Set-Mark "$(git -C $repo rev-parse HEAD)" @{ by = 'web' }
+            { Assert-IslandChecked $repo '1.2.3' $marks } | Should -Throw '*not enough*'
+        }
+
+        It 'does not lean on another web check, a failed trial or an unseen one' -ForEach @(
+            @{ more = @{ by = 'web' } }, @{ more = @{ ok = $false } }, @{ more = @{ looked = $false } }
+        ) {
+            Set-Mark $tried (@{ version = '1.2.2' } + $more)
+            $null = Save 'ui/src/App.svelte' 'two'
+            Set-Fit
+            { Save-WebCheck $repo $shots $marks } | Should -Throw '*not enough*'
+        }
+
+        It 'wants clean pictures of this very commit, the island among them' {
+            $null = Save 'ui/src/App.svelte' 'two'
+            { Save-WebCheck $repo $shots $marks } | Should -Throw '*no fit.json*'
+            foreach ($bad in @{ commit = $tried }, @{ clean = $false }) {
+                Set-Fit $bad
+                { Save-WebCheck $repo $shots $marks } | Should -Throw '*not of this commit*'
+            }
+            foreach ($bad in @{ found = 1 }, @{ shots = 0 }) {
+                Set-Fit $bad
+                { Save-WebCheck $repo $shots $marks } | Should -Throw '*found*'
+            }
+            Set-Fit @{ views = @('window') }
+            { Save-WebCheck $repo $shots $marks } | Should -Throw '*do not show the island*'
+        }
+    }
 }

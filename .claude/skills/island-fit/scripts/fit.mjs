@@ -7,7 +7,7 @@
 //   phone (384x830), phone-small (360x640), phone-text (360x640, text 130 %) shoot ../mixtape-android with its own scenes,
 //   --lang ru|uk|en (default ru; `lang=` in a scene wins), --reduced (prefers-reduced-motion).
 // Always checks that every command of the session has its permission in the island. Exit 1: something was found.
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -229,6 +229,10 @@ if (scenes.length) {
       rmSync(profiles, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
     } catch {}
   }
+  // What scripts/island-check.ps1 -Web reads: which commit these pictures show and whether anything was found.
+  const git = (...a) => execFileSync("git", ["-C", REPO, ...a], { encoding: "utf8" }).trim();
+  const result = { commit: git("rev-parse", "HEAD"), clean: !git("status", "--porcelain"), found: bad, shots: jobs.length, views };
+  writeFileSync(join(out, "fit.json"), JSON.stringify(result, null, 2));
 }
 console.log(bad ? `found: ${bad}` : "nothing found");
 process.exit(bad ? 1 : 0);
