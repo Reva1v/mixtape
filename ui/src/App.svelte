@@ -213,24 +213,24 @@
           <div class="absolute top-0 right-[150px] left-0 z-10 h-7" data-tauri-drag-region></div>
         {/if}
         <!-- Under the corner's buttons (the arrows, the window's own or the island's «close») once the page is
-             scrolled: they float over its text and covers. -->
+             scrolled: they float over its text and covers. In px, as the buttons are: here 1rem is 14px. -->
         <div
           data-corner-back
           class="pointer-events-none absolute z-10 rounded-xl bg-panel/80 backdrop-blur-md transition-[opacity,width] duration-(--spring-smooth-ms) ease-(--spring-smooth)
-            {embedded ? 'top-[18px] right-[18px] h-11' : 'top-0 right-0 h-12 rounded-t-none rounded-br-none'}
+            {embedded ? 'top-[18px] right-[18px] h-[44px]' : 'top-0 right-0 h-12 rounded-t-none rounded-br-none'}
             {scrolled ? 'opacity-100' : 'opacity-0'}"
-          style:width="{(embedded ? 44 : 136) + (router.canBack || router.canForward ? 66 : 0)}px"
+          style:width="{(embedded ? 44 : 136) + (router.canBack || router.canForward ? (embedded ? 66 : 76) : 0)}px"
         ></div>
         {#if embedded}
           <!-- Inside Droplet Island there is no window: back to the island's Home instead. -->
           <!-- Up in the top-right corner (user 2026-10-28), on the page header's middle line (22 px top + half the 36 px disc = 40, minus 16 = 24) and 24 px from the panel's right edge, where the island's phone view puts its own close button (user 2026-11-18). The history arrows sit just left of it (24 + 32). -->
-          <div class="absolute top-6 right-6 z-20 flex h-8 items-center">
+          <div data-corner="close" class="absolute top-[24px] right-[24px] z-20 flex h-[32px] items-center">
             <button
               type="button"
               aria-label={t.island.back}
               data-tip={t.island.back}
               data-tip-pos="bottom"
-              class="grid h-8 w-8 cursor-pointer place-items-center rounded-md text-ink-2 transition-[background-color,color] hover:bg-white/[0.08] hover:text-ink"
+              class="grid size-[32px] cursor-pointer place-items-center rounded-md text-ink-2 transition-[background-color,color] hover:bg-white/[0.08] hover:text-ink"
               {@attach pressable(0.88)}
               onclick={() => toIsland("close")}
             >
@@ -241,7 +241,7 @@
         {#if router.canBack || router.canForward}
           <!-- History arrows sit in the caption row, just left of the window buttons
                (~136 px wide), styled like them, so they never crowd page headers. -->
-          <div class="absolute {embedded ? 'top-6 right-14 h-8' : 'top-1 right-[140px] h-10'} z-20 flex items-center gap-0.5" transition:fadeSpring>
+          <div data-corner="history" class="absolute {embedded ? 'top-[24px] right-[56px] h-[32px]' : 'top-1 right-[140px] h-10'} z-20 flex items-center gap-[2px]" transition:fadeSpring>
             {#each [{ id: "back", label: t.nav.back, tip: t.app.backTip, ok: router.canBack, go: () => router.back(), Icon: IconBack }, { id: "forward", label: t.nav.forward, tip: t.app.forwardTip, ok: router.canForward, go: () => router.forward(), Icon: IconForward }] as b (b.id)}
               <button
                 type="button"
@@ -249,7 +249,7 @@
                 data-tip={b.tip}
                 data-tip-pos="bottom"
                 disabled={!b.ok}
-                class="grid h-8 w-8 place-items-center rounded-md text-ink-2 transition-[background-color,color,opacity] hover:bg-white/[0.08] hover:text-ink
+                class="grid size-[32px] place-items-center rounded-md text-ink-2 transition-[background-color,color,opacity] hover:bg-white/[0.08] hover:text-ink
                   disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-ink-2"
                 {@attach pressable(0.88)}
                 onclick={b.go}

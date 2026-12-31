@@ -15,12 +15,29 @@ const rule = (selector: string) => {
 
 describe("the embedded close button's place", () => {
   it("is 32 px, 24 px from the top and 24 px from the content panel's right edge, like the island's phone view", () => {
-    expect(app).toContain('class="absolute top-6 right-6 z-20 flex h-8 items-center"');
-    expect(app).toContain("grid h-8 w-8 cursor-pointer place-items-center");
+    expect(app).toContain('class="absolute top-[24px] right-[24px] z-20 flex h-[32px] items-center"');
+    expect(app).toContain("grid size-[32px] cursor-pointer place-items-center");
   });
 
   it("keeps the history arrows just left of it embedded, and the window layout unchanged", () => {
-    expect(app).toContain("embedded ? 'top-6 right-14 h-8' : 'top-1 right-[140px] h-10'");
+    expect(app).toContain("embedded ? 'top-[24px] right-[56px] h-[32px]' : 'top-1 right-[140px] h-10'");
+  });
+});
+
+describe("the backing under the corner's buttons", () => {
+  // In px on both sides: 1rem is 14px here, so `h-8` is 28 px and the buttons drifted off their backing (0.18.0).
+  it("stands out 6 px on every side of the buttons in the island", () => {
+    expect(rule("html, body")).toContain("font-size: 14px");
+    const pad = 24 - 18;
+    expect(app).toContain(`top-[18px] right-[18px] h-[${32 + 2 * pad}px]`);
+    expect(app).toContain("(embedded ? 44 : 136) + (router.canBack || router.canForward ? (embedded ? 66 : 76) : 0)");
+    expect(44).toBe(32 + 2 * pad); // close alone
+    expect(44 + 66).toBe(pad + 32 + 2 + 32 + 32 + pad); // back, gap, forward, close
+  });
+
+  it("covers both arrows in the window with 6 px to spare", () => {
+    expect(136 + 76).toBe(140 + 32 + 2 + 32 + 6);
+    expect(app).toContain("grid size-[32px] place-items-center");
   });
 });
 
