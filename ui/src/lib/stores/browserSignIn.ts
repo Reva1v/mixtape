@@ -6,7 +6,7 @@ import type { BrowserSignInFailure, BrowserSignInStart } from "$lib/ipc/sync";
 
 export type BrowserSignIn =
   | { step: "idle" }
-  /** Asked the core for a code. */
+  /** Asked the core to open the browser. */
   | { step: "starting" }
   | ({ step: "waiting" } & BrowserSignInStart)
   | ({ step: "failed" } & BrowserSignInFailure);
@@ -15,10 +15,9 @@ export type BrowserSignInDeps = {
   start: () => Promise<BrowserSignInStart>;
   cancel: () => Promise<unknown>;
   change: (state: BrowserSignIn) => void;
-  now?: () => number;
 };
 
-export function createBrowserSignIn({ start, cancel, change, now = Date.now }: BrowserSignInDeps) {
+export function createBrowserSignIn({ start, cancel, change }: BrowserSignInDeps) {
   let state: BrowserSignIn = { step: "idle" };
   /** Grows whenever the current attempt stops being the one on screen. */
   let run = 0;
@@ -73,19 +72,5 @@ export function createBrowserSignIn({ start, cancel, change, now = Date.now }: B
       run++;
       if (state.step !== "idle") set({ step: "idle" });
     },
-
-    /** The code's time, by the clock: the core is told too, so the next start gets a new code. */
-    tick() {
-      if (state.step !== "waiting" || now() < state.expiresAt) return;
-      run++;
-      drop();
-      set({ step: "failed", reason: "expired" });
-    },
   };
-}
-
-/** Time left as `m:ss`; a started second counts as whole, so `0:00` means over. */
-export function timeLeft(ms: number): string {
-  const s = Math.max(0, Math.ceil(ms / 1000));
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }

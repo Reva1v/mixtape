@@ -1,10 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { createBrowserSignIn, timeLeft, type BrowserSignIn } from "./browserSignIn";
+import { createBrowserSignIn, type BrowserSignIn } from "./browserSignIn";
 import type { BrowserSignInFailure, BrowserSignInStart } from "$lib/ipc/sync";
 
-const code = (over: Partial<BrowserSignInStart> = {}): BrowserSignInStart => ({
-  code: "GQVK-JBQR",
-  url: "https://www.google.com/device",
+const attempt = (over: Partial<BrowserSignInStart> = {}): BrowserSignInStart => ({
+  url: "https://accounts.google.com/o/oauth2/v2/auth?state=demo",
   expiresAt: 10_000,
   ...over,
 });
@@ -12,7 +11,6 @@ const code = (over: Partial<BrowserSignInStart> = {}): BrowserSignInStart => ({
 /** A core whose start is answered by hand. */
 function setup() {
   const answers: { resolve: (s: BrowserSignInStart) => void; reject: (e: unknown) => void }[] = [];
-  const clock = { now: 0 };
   const seen: BrowserSignIn[] = [];
   const start = vi.fn(
     () => new Promise<BrowserSignInStart>((resolve, reject) => answers.push({ resolve, reject })),
@@ -22,30 +20,29 @@ function setup() {
     start,
     cancel,
     change: (s) => seen.push(s),
-    now: () => clock.now,
   });
   const step = () => seen.at(-1)?.step ?? "idle";
   const waiting = async (over?: Partial<BrowserSignInStart>) => {
     const done = flow.start();
-    answers.at(-1)!.resolve(code(over));
+    answers.at(-1)!.resolve(attempt(over));
     await done;
   };
-  return { flow, start, cancel, answers, clock, seen, step, waiting };
+  return { flow, start, cancel, answers, seen, step, waiting };
 }
 
 describe("browser sign-in", () => {
-  it("shows the code once the core gives it", async () => {
+  it("waits once the core has opened the browser", async () => {
     const { seen, waiting } = setup();
     await waiting();
     expect(seen.map((s) => s.step)).toEqual(["starting", "waiting"]);
-    expect(seen.at(-1)).toMatchObject(code());
+    expect(seen.at(-1)).toMatchObject(attempt());
   });
 
-  it("asks once when pressed twice, before and after the code came", async () => {
+  it("asks once when pressed twice, before and after the browser opened", async () => {
     const { flow, start, answers, step } = setup();
     const first = flow.start();
     void flow.start();
-    answers[0].resolve(code());
+    answers[0].resolve(attempt());
     await first;
     await flow.start();
     expect(start).toHaveBeenCalledTimes(1);
@@ -68,11 +65,11 @@ describe("browser sign-in", () => {
     expect(seen).toEqual([]);
   });
 
-  it("drops a code that arrives after «Cancel», and cancels it", async () => {
+  it("drops an attempt that starts after «Cancel», and cancels it", async () => {
     const { flow, cancel, answers, step } = setup();
     const done = flow.start();
     flow.reset();
-    answers[0].resolve(code());
+    answers[0].resolve(attempt());
     await done;
     expect(step()).toBe("idle");
     expect(cancel).toHaveBeenCalledTimes(2);
@@ -83,12 +80,12 @@ describe("browser sign-in", () => {
     const old = flow.start();
     flow.reset();
     const next = flow.start();
-    answers[0].resolve(code({ code: "OLD" }));
+    answers[0].resolve(attempt({ url: "old" }));
     await old;
     expect(step()).toBe("starting");
-    answers[1].resolve(code({ code: "NEW" }));
+    answers[1].resolve(attempt({ url: "new" }));
     await next;
-    expect(seen.at(-1)).toMatchObject({ step: "waiting", code: "NEW" });
+    expect(seen.at(-1)).toMatchObject({ step: "waiting", url: "new" });
     expect(cancel).toHaveBeenCalledTimes(1);
   });
 
@@ -152,27 +149,5 @@ describe("browser sign-in", () => {
     flow.succeed();
     expect(seen.map((s) => s.step)).toEqual(["starting", "waiting", "idle"]);
     expect(cancel).not.toHaveBeenCalled();
-  });
-
-  it("expires by the clock, at the very millisecond, and only once", async () => {
-    const { flow, cancel, waiting, clock, seen, step } = setup();
-    await waiting({ expiresAt: 5000 });
-    clock.now = 4999;
-    flow.tick();
-    expect(step()).toBe("waiting");
-    clock.now = 5000;
-    flow.tick();
-    flow.tick();
-    flow.fail({ reason: "failed" });
-    expect(seen.at(-1)).toEqual({ step: "failed", reason: "expired" });
-    expect(cancel).toHaveBeenCalledTimes(1);
-  });
-
-  it("writes the time left as minutes and seconds", () => {
-    expect(timeLeft(1_800_000)).toBe("30:00");
-    expect(timeLeft(61_000)).toBe("1:01");
-    expect(timeLeft(1)).toBe("0:01");
-    expect(timeLeft(0)).toBe("0:00");
-    expect(timeLeft(-5000)).toBe("0:00");
   });
 });

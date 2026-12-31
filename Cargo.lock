@@ -4243,7 +4243,9 @@ dependencies = [
 name = "mixtape-yt"
 version = "0.17.2"
 dependencies = [
+ "base64 0.22.1",
  "fastrand",
+ "getrandom 0.3.4",
  "mixtape-core",
  "pgp",
  "reqwest",

@@ -146,7 +146,7 @@ The sign-in through the browser, scrobbling and the Discord status need keys tha
 
 | Feature | Environment variables | Or file |
 |---|---|---|
-| Google | `MIXTAPE_GOOGLE_ID`, `MIXTAPE_GOOGLE_SECRET` (an OAuth client of the type «TVs and Limited Input devices» with the YouTube Data API on) | `.secrets/google-oauth.json`: the client file from Google Cloud |
+| Google | `MIXTAPE_GOOGLE_ID`, `MIXTAPE_GOOGLE_SECRET` (an OAuth client of the type «Desktop app» with the YouTube Data API on) | `.secrets/google-desktop.json`: the client file from Google Cloud |
 | Last.fm | `MIXTAPE_LASTFM_KEY`, `MIXTAPE_LASTFM_SECRET` ([create an API account](https://www.last.fm/api/account/create)) | `.secrets/lastfm.json`: `{"key": "…", "secret": "…"}` |
 | Discord | `MIXTAPE_DISCORD_APP_ID` | `.secrets/discord.json`: `{"appId": "…"}` |
 

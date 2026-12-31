@@ -1,23 +1,26 @@
-//! Google's sign-in for a device without a keyboard (RFC 8628): the person allows access in
-//! their normal browser while Mixtape asks for the answer, so it never sees a password. Gives
+//! Google's sign-in for installed apps (OAuth 2.0 with PKCE, RFC 7636 and 8252): the person
+//! chooses the account and allows access in their normal browser, which then opens an address of
+//! Mixtape with a one-time code, so Mixtape never sees a password. The code is exchanged for
 //! an access token for an hour and a refresh token that lasts until the access is withdrawn.
 //! Nothing secret here is printed: not by `Debug`, not in errors.
 
 use crate::innertube::{Reach, read_limited, unix_now};
 use crate::{Result, YtError};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use mixtape_core::tr;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 const BASE: &str = "https://oauth2.googleapis.com";
 const SCOPE: &str = "https://www.googleapis.com/auth/youtube";
-const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
+const AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 /// The first line of a saved session, so that it is never taken for a cookie jar.
 const MAGIC: &str = "mixtape-google-1";
-/// What `slow_down` adds to the time between two polls (RFC 8628, 3.5).
-const SLOW_DOWN_SECS: u64 = 5;
 const MAX_ANSWER_BYTES: usize = 64 * 1024;
 
-/// Mixtape's key at Google (an OAuth client of the «TVs and Limited Input devices» type).
+/// Mixtape's key at Google: an OAuth client of the «Desktop app» type, or of the «Android» type,
+/// which has no secret (empty here).
 #[derive(Clone)]
 pub struct GoogleApp {
     pub id: String,
@@ -47,29 +50,97 @@ impl std::fmt::Debug for GoogleApp {
     }
 }
 
-/// One attempt to sign in: what the person is shown and what Mixtape asks with.
+/// One attempt to sign in.
 #[derive(Clone)]
-pub struct DeviceCode {
-    /// The short code to compare or type in the browser.
-    pub user_code: String,
-    /// Google's page for the code.
+pub struct SignIn {
+    /// Google's page to open in the browser.
     pub url: String,
-    /// The page with the code already in it; [`Self::url`] when Google gives no such address.
-    pub url_complete: String,
-    /// Seconds to wait between two polls; grows when Google asks to slow down.
-    pub interval: u64,
-    /// Unix seconds after which the code is no good.
-    pub expires_at: u64,
-    device_code: String,
+    redirect: String,
+    /// Proves that the code is exchanged by the app that asked for it.
+    verifier: String,
+    /// Comes back with the answer: an answer to nobody's question is not taken.
+    state: String,
 }
 
-impl std::fmt::Debug for DeviceCode {
+impl std::fmt::Debug for SignIn {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DeviceCode")
-            .field("interval", &self.interval)
-            .field("expires_at", &self.expires_at)
-            .finish_non_exhaustive()
+        f.debug_struct("SignIn").finish_non_exhaustive()
     }
+}
+
+/// What the browser brought back.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Answer {
+    /// Allowed: the code for [`exchange`].
+    Code(String),
+    /// The person refused access.
+    Refused,
+    /// Google ended the attempt for another reason.
+    Failed,
+}
+
+impl std::fmt::Debug for Answer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Code(_) => "Code(..)",
+            Self::Refused => "Refused",
+            Self::Failed => "Failed",
+        })
+    }
+}
+
+impl SignIn {
+    /// An attempt that comes back to `redirect`; the page is in the language `hl`.
+    pub fn new(app: &GoogleApp, redirect: &str, hl: &str) -> Result<Self> {
+        let verifier = random_hex()?;
+        let state = random_hex()?;
+        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+        let query = encode(&[
+            ("client_id", app.id.as_str()),
+            ("redirect_uri", redirect),
+            ("response_type", "code"),
+            ("scope", SCOPE),
+            ("code_challenge", challenge.as_str()),
+            ("code_challenge_method", "S256"),
+            ("state", state.as_str()),
+            // The choice of the account, also when the browser has one only.
+            ("prompt", "select_account"),
+            ("access_type", "offline"),
+            ("hl", hl),
+        ]);
+        Ok(Self {
+            url: format!("{AUTH_URL}?{query}"),
+            redirect: redirect.to_owned(),
+            verifier,
+            state,
+        })
+    }
+
+    /// Reads the query of the address the browser opened; `None` when it is not an answer to
+    /// this attempt.
+    pub fn answer(&self, query: &str) -> Option<Answer> {
+        let mut url = reqwest::Url::parse("http://answer.invalid/").expect("a constant address");
+        url.set_query(Some(query));
+        let field = |name: &str| {
+            let found = url.query_pairs().find(|(k, _)| k == name);
+            found.map(|(_, v)| v.into_owned()).filter(|v| !v.is_empty())
+        };
+        if field("state")? != self.state {
+            return None;
+        }
+        Some(match (field("code"), field("error").as_deref()) {
+            (Some(code), None) => Answer::Code(code),
+            (_, Some("access_denied")) => Answer::Refused,
+            _ => Answer::Failed,
+        })
+    }
+}
+
+/// 256 random bits as 64 characters, all allowed in a verifier.
+fn random_hex() -> Result<String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|e| YtError::Tool(format!("random: {e}")))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// A signed-in account: the refresh token and the access token in hand.
@@ -113,81 +184,26 @@ impl GoogleSession {
     }
 }
 
-/// What Google said about a code being waited for.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Poll {
-    /// The person has not answered yet.
-    Pending,
-    /// Asked too often; [`DeviceCode::interval`] is already longer.
-    SlowDown,
-    /// The person refused access.
-    Refused,
-    /// The code's time ran out.
-    Expired,
-    Done(GoogleSession),
-}
-
-/// Asks for a new code.
-pub async fn start(http: &reqwest::Client, app: &GoogleApp) -> Result<DeviceCode> {
-    let form = [("client_id", app.id.as_str()), ("scope", SCOPE)];
-    let (status, body) = post(http, app, "device/code", &form, &|_| {}).await?;
-    if !ok(status) {
-        return Err(failure(status, &body));
-    }
-    let field = |k: &str| {
-        body.get(k)
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-    };
-    let incomplete = || YtError::Parse("google: answer without a code".into());
-    let url = field("verification_url")
-        .or_else(|| field("verification_uri"))
-        .ok_or_else(incomplete)?;
-    let user_code = field("user_code").ok_or_else(incomplete)?;
-    Ok(DeviceCode {
-        url_complete: field("verification_url_complete")
-            .or_else(|| field("verification_uri_complete"))
-            // Google's page takes the code from the address, though its answer has no such link.
-            .unwrap_or_else(|| format!("{url}?user_code={user_code}")),
-        url,
-        user_code,
-        interval: body.get("interval").and_then(Value::as_u64).unwrap_or(5),
-        expires_at: unix_now()
-            + body
-                .get("expires_in")
-                .and_then(Value::as_u64)
-                .unwrap_or(1800),
-        device_code: field("device_code").ok_or_else(incomplete)?,
-    })
-}
-
-/// Asks once whether the person has answered. A code past its time is [`Poll::Expired`]
-/// without asking, so a caller that waits out a lost network still ends.
-pub async fn poll(http: &reqwest::Client, app: &GoogleApp, code: &mut DeviceCode) -> Result<Poll> {
-    if unix_now() >= code.expires_at {
-        return Ok(Poll::Expired);
-    }
+/// The session for the `code` of [`Answer::Code`].
+pub async fn exchange(
+    http: &reqwest::Client,
+    app: &GoogleApp,
+    attempt: &SignIn,
+    code: &str,
+) -> Result<GoogleSession> {
     let form = [
         ("client_id", app.id.as_str()),
         ("client_secret", app.secret.as_str()),
-        ("device_code", code.device_code.as_str()),
-        ("grant_type", DEVICE_GRANT),
+        ("code", code),
+        ("code_verifier", attempt.verifier.as_str()),
+        ("grant_type", "authorization_code"),
+        ("redirect_uri", attempt.redirect.as_str()),
     ];
     let (status, body) = post(http, app, "token", &form, &|_| {}).await?;
     if ok(status) {
-        return session(&body, None).map(Poll::Done);
+        return session(&body, None);
     }
-    Ok(match error_code(&body) {
-        Some("authorization_pending") => Poll::Pending,
-        Some("slow_down") => {
-            code.interval += SLOW_DOWN_SECS;
-            Poll::SlowDown
-        }
-        Some("access_denied") => Poll::Refused,
-        Some("expired_token" | "invalid_grant") => Poll::Expired,
-        _ => return Err(failure(status, &body)),
-    })
+    Err(failure(status, &body))
 }
 
 /// A new access token. `Auth` when Google has ended the sign-in (`invalid_grant`); no network
@@ -259,9 +275,10 @@ async fn post(
     Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null)))
 }
 
+/// Empty fields are left out: a key of the «Android» type has no secret to send.
 fn encode(form: &[(&str, &str)]) -> String {
     let mut url = reqwest::Url::parse("http://form.invalid/").expect("a constant address");
-    url.query_pairs_mut().extend_pairs(form);
+    url.query_pairs_mut().extend_pairs(form.iter().filter(|(_, v)| !v.is_empty()));
     url.query().unwrap_or_default().to_owned()
 }
 
@@ -340,22 +357,20 @@ mod tests {
         }
     }
 
-    fn code() -> DeviceCode {
-        DeviceCode {
-            user_code: "USER-CODE".into(),
-            url: "https://example.com/device".into(),
-            url_complete: "https://example.com/device?user_code=USER-CODE".into(),
-            interval: 5,
-            expires_at: unix_now() + 600,
-            device_code: "DEVICE-CODE".into(),
+    fn attempt() -> SignIn {
+        SignIn {
+            url: "https://example.com/?state=STATE".into(),
+            redirect: "http://127.0.0.1:1".into(),
+            verifier: "VERIFIER".into(),
+            state: "STATE".into(),
         }
     }
 
     const SECRETS: [&str; 5] = [
         "REFRESH-TOKEN",
         "ACCESS-TOKEN",
-        "USER-CODE",
-        "DEVICE-CODE",
+        "VERIFIER",
+        "STATE",
         "SECRET",
     ];
 
@@ -365,113 +380,72 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn start_reads_the_code_and_sends_the_scope() {
-        let server = serve(|_| {
-            (
-                200,
-                r#"{"device_code":"DEVICE-CODE","user_code":"ABCD-EFGH","expires_in":900,"interval":7,
-                    "verification_url":"https://example.com/device"}"#
-                    .into(),
-            )
-        })
-        .await;
-        let before = unix_now();
-        let c = start(&client(), &app(&server)).await.unwrap();
-        assert_eq!(c.user_code, "ABCD-EFGH");
-        assert_eq!(c.url, "https://example.com/device");
-        assert_eq!(
-            c.url_complete, "https://example.com/device?user_code=ABCD-EFGH",
-            "none given: the page with the code filled in"
-        );
-        assert_eq!(c.interval, 7);
-        assert!(c.expires_at >= before + 900);
-        let seen = server.seen();
-        assert_eq!(seen[0].path, "/device/code");
-        assert_eq!(seen[0].form("client_id").as_deref(), Some("made-up id"));
-        assert_eq!(seen[0].form("scope").as_deref(), Some(SCOPE));
-        assert_eq!(seen[0].form("client_secret"), None);
+    #[test]
+    fn the_page_is_asked_for_with_a_proof_and_the_account_choice() {
+        let one = SignIn::new(&GoogleApp::new("made-up id", "SECRET"), "http://127.0.0.1:5", "uk").unwrap();
+        let url = reqwest::Url::parse(&one.url).unwrap();
+        assert!(one.url.starts_with("https://accounts.google.com/o/oauth2/v2/auth?"));
+        let field = |k: &str| url.query_pairs().find(|(n, _)| n == k).map(|(_, v)| v.into_owned()).unwrap();
+        assert_eq!(field("client_id"), "made-up id");
+        assert_eq!(field("redirect_uri"), "http://127.0.0.1:5");
+        assert_eq!(field("scope"), SCOPE);
+        assert_eq!((field("prompt"), field("hl")), ("select_account".into(), "uk".into()));
+        assert_eq!(field("state"), one.state);
+        let proof = URL_SAFE_NO_PAD.encode(Sha256::digest(one.verifier.as_bytes()));
+        assert_eq!(field("code_challenge"), proof);
+        assert_eq!(field("code_challenge").len(), 43);
+        assert_eq!(one.verifier.len(), 64);
+        for hidden in [one.verifier.as_str(), "SECRET"] {
+            assert!(!one.url.contains(hidden), "{hidden} in the address");
+        }
+        let two = SignIn::new(&GoogleApp::new("i", "s"), "http://127.0.0.1:5", "uk").unwrap();
+        assert!(one.state != two.state && one.verifier != two.verifier && one.state != one.verifier);
     }
 
-    #[tokio::test]
-    async fn start_takes_the_complete_address_and_refuses_an_empty_answer() {
-        let server = serve(|r| {
-            if r.form("client_id").as_deref() == Some("made-up id") {
-                (200, r#"{"device_code":"d","user_code":"u","verification_uri":"a","verification_uri_complete":"b"}"#.into())
-            } else {
-                (200, "{}".into())
-            }
-        })
-        .await;
-        let c = start(&client(), &app(&server)).await.unwrap();
-        assert_eq!((c.url.as_str(), c.url_complete.as_str()), ("a", "b"));
-        assert_eq!(c.interval, 5);
-        let other = GoogleApp::new("other", "s").with_base(&server.base);
-        assert!(matches!(
-            start(&client(), &other).await,
-            Err(YtError::Parse(_))
-        ));
-    }
-
-    #[tokio::test]
-    async fn poll_maps_every_answer() {
-        for (status, error, expected) in [
-            (428, "authorization_pending", Poll::Pending),
-            (403, "access_denied", Poll::Refused),
-            (400, "expired_token", Poll::Expired),
-            (400, "invalid_grant", Poll::Expired),
-        ] {
-            let body = format!(r#"{{"error":"{error}"}}"#);
-            let server = serve(move |_| (status, body.clone())).await;
-            let got = poll(&client(), &app(&server), &mut code()).await.unwrap();
-            assert_eq!(got, expected, "{error}");
+    #[test]
+    fn only_an_answer_to_this_attempt_is_read() {
+        let a = attempt();
+        assert_eq!(a.answer("state=STATE&code=4%2Fabc&scope=x"), Some(Answer::Code("4/abc".into())));
+        assert_eq!(a.answer("error=access_denied&state=STATE"), Some(Answer::Refused));
+        assert_eq!(a.answer("error=server_error&state=STATE"), Some(Answer::Failed));
+        assert_eq!(a.answer("error=x&code=y&state=STATE"), Some(Answer::Failed));
+        assert_eq!(a.answer("state=STATE&code="), Some(Answer::Failed));
+        for foreign in ["", "code=4", "state=&code=4", "state=OTHER&code=4", "state=STATE2&error=access_denied"] {
+            assert_eq!(a.answer(foreign), None, "{foreign}");
         }
     }
 
     #[tokio::test]
-    async fn slow_down_adds_five_seconds_each_time() {
-        let server = serve(|_| (403, r#"{"error":"slow_down"}"#.into())).await;
-        let mut c = code();
-        for interval in [10, 15] {
-            let got = poll(&client(), &app(&server), &mut c).await.unwrap();
-            assert_eq!(got, Poll::SlowDown);
-            assert_eq!(c.interval, interval);
-        }
-    }
-
-    #[tokio::test]
-    async fn poll_that_was_allowed_gives_the_session() {
-        let server = serve(|_| {
-            (
-                200,
-                r#"{"access_token":"a1","refresh_token":"r1","expires_in":3599}"#.into(),
-            )
-        })
-        .await;
-        let before = unix_now();
-        let got = poll(&client(), &app(&server), &mut code()).await.unwrap();
-        let Poll::Done(s) = got else {
-            panic!("{got:?}")
-        };
-        assert_eq!((s.access.as_str(), s.refresh.as_str()), ("a1", "r1"));
-        assert!(s.expires_at >= before + 3599);
+    async fn the_code_is_exchanged_with_the_proof() {
+        let server = serve(|_| (200, r#"{"access_token":"A","refresh_token":"R","expires_in":100}"#.into())).await;
+        let got = exchange(&client(), &app(&server), &attempt(), "CODE").await.unwrap();
+        assert_eq!((got.access.as_str(), got.refresh.as_str()), ("A", "R"));
+        assert!(got.expires_at > unix_now() + 90);
         let seen = server.seen();
         assert_eq!(seen[0].path, "/token");
-        assert_eq!(seen[0].form("device_code").as_deref(), Some("DEVICE-CODE"));
-        assert_eq!(seen[0].form("client_secret").as_deref(), Some("SECRET&=1"));
-        assert_eq!(seen[0].form("grant_type").as_deref(), Some(DEVICE_GRANT));
+        for (k, v) in [
+            ("grant_type", "authorization_code"),
+            ("code", "CODE"),
+            ("code_verifier", "VERIFIER"),
+            ("redirect_uri", "http://127.0.0.1:1"),
+            ("client_secret", "SECRET&=1"),
+        ] {
+            assert_eq!(seen[0].form(k).as_deref(), Some(v), "{k}");
+        }
+
+        let bare = GoogleApp::new("id", "").with_base(&server.base);
+        exchange(&client(), &bare, &attempt(), "CODE").await.unwrap();
+        assert_eq!(server.seen()[1].form("client_secret"), None, "an Android key has none");
     }
 
     #[tokio::test]
-    async fn a_code_past_its_time_is_expired_without_asking() {
-        let server = serve(|_| (500, String::new())).await;
-        let mut c = code();
-        c.expires_at = unix_now();
-        assert_eq!(
-            poll(&client(), &app(&server), &mut c).await.unwrap(),
-            Poll::Expired
-        );
-        assert!(server.seen().is_empty());
+    async fn a_refused_exchange_gives_no_session() {
+        let server = serve(|_| (400, r#"{"error":"invalid_grant"}"#.into())).await;
+        let got = exchange(&client(), &app(&server), &attempt(), "CODE").await;
+        assert!(matches!(got, Err(YtError::Unavailable(_))), "{got:?}");
+        let server = serve(|_| (200, r#"{"access_token":"A"}"#.into())).await;
+        let got = exchange(&client(), &app(&server), &attempt(), "CODE").await;
+        assert!(matches!(got, Err(YtError::Parse(_))), "nothing to renew with: {got:?}");
     }
 
     #[tokio::test]
@@ -527,8 +501,7 @@ mod tests {
         let app = GoogleApp::new("made-up id", "SECRET");
         clean(&format!("{app:?} {app:#?}"));
         clean(&format!("{:?} {:#?}", old(), old()));
-        clean(&format!("{:?}", code()));
-        clean(&format!("{:?}", Poll::Done(old())));
+        clean(&format!("{:?} {:?}", attempt(), Answer::Code("SECRET".into())));
     }
 
     #[tokio::test]
@@ -544,8 +517,7 @@ mod tests {
         let app = app(&server);
         let errors = [
             refresh(&client(), &app, &old()).await.unwrap_err(),
-            poll(&client(), &app, &mut code()).await.unwrap_err(),
-            start(&client(), &app).await.unwrap_err(),
+            exchange(&client(), &app, &attempt(), "SECRET").await.unwrap_err(),
         ];
         for e in errors {
             clean(&format!("{e} {e:?}"));

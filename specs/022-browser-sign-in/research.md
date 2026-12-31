@@ -1,5 +1,12 @@
 # Research: what the browser sign-in gives (measured 2026-12-30/31 on the owner's account, reading only)
 
+**Changed 2026-12-31**: the first build used the sign-in for TVs, which makes the person confirm a code. The owner asked why.
+The ordinary one (a «Desktop app» key, PKCE, the browser comes back to `127.0.0.1`) gives a token the TV client takes just
+as well (`VLLM`, `FEmusic_liked_playlists`, `FEtopics_music`: 200), 11 s from the click to the token and no code. The
+measurements below were made with the first key and hold for the token of either.
+
+Google's warning «приложение не проверено» stays until Google verifies the app; the sign-in's way does not matter for it.
+
 The device sign-in (`https://oauth2.googleapis.com/device/code`, client type «TVs and Limited Input devices», scope
 `https://www.googleapis.com/auth/youtube`) gives an access token (1 h) and a refresh token. InnerTube takes it from one
 client only: `TVHTML5` on `www.youtube.com` with `Authorization: Bearer`. `WEB_REMIX`, `ANDROID_MUSIC`, `IOS_MUSIC`: 400.

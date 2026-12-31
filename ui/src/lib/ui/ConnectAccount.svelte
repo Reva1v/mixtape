@@ -1,11 +1,10 @@
 <script lang="ts">
   // Connect a YouTube Music account (T064–T065, spec 022). Where the host can, the main way is the
-  // person's own browser: Mixtape shows a code and waits. The Google sign-in window is the second
+  // person's own browser: Mixtape waits while the account is chosen there. The Google sign-in window is the second
   // way (and the only one without the `browser_sign_in` cap); pasting browser cookies (Netscape
   // cookies.txt or EditThisCookie JSON) stays for when Google refuses the embedded window.
   import { tick, untrack } from "svelte";
   import { downloads } from "$lib/stores/downloads.svelte";
-  import { timeLeft } from "$lib/stores/browserSignIn";
   import { toasts } from "$lib/stores/overlay.svelte";
   import { followHeight } from "$lib/motion";
   import { t } from "$lib/i18n";
@@ -13,6 +12,7 @@
   import IconFile from "~icons/solar/file-text-linear";
   import IconWindow from "~icons/solar/window-frame-linear";
   import IconGoogle from "~icons/ph/google-logo-bold";
+  import IconLoader from "~icons/lucide/loader-circle";
 
   let text = $state("");
   let error = $state("");
@@ -20,17 +20,14 @@
   let fileInput = $state<HTMLInputElement>();
   let manual = $state(false);
   let body = $state<HTMLElement>();
-  let copied = $state<"code" | "link" | null>(null);
-  let now = $state(Date.now());
+  let copied = $state(false);
   /** Grows with every opening: a sign-in window of an earlier one may not write here. */
   let attempt = 0;
 
-  // What the waiting and failed states last said, kept while they fade out.
-  let waiting = $state.raw({ code: "", url: "", expiresAt: 0 });
+  // What the failed state last said, kept while it fades out.
   let failMessage = $state("");
   $effect.pre(() => {
     const b = downloads.browser;
-    if (b.step === "waiting") waiting = b;
     if (b.step === "failed") failMessage = b.message ?? "";
   });
 
@@ -50,7 +47,7 @@
       failMessage = "";
       busy = false;
       manual = false;
-      copied = null;
+      copied = false;
       downloads.browserFlow.reset();
     });
   });
@@ -67,21 +64,9 @@
     });
   });
 
-  // The clock of the code runs only while it is on screen.
-  $effect(() => {
-    if (!downloads.connectOpen || step !== "waiting") return;
-    const beat = () => {
-      now = Date.now();
-      downloads.browserFlow.tick();
-    };
-    untrack(beat);
-    const id = setInterval(beat, 1000);
-    return () => clearInterval(id);
-  });
-
   $effect(() => {
     if (!copied) return;
-    const id = setTimeout(() => (copied = null), 1600);
+    const id = setTimeout(() => (copied = false), 1600);
     return () => clearTimeout(id);
   });
 
@@ -118,10 +103,12 @@
     void downloads.browserFlow.start();
   }
 
-  async function copy(what: "code" | "link") {
+  async function copyLink() {
+    const b = downloads.browser;
+    if (b.step !== "waiting") return;
     try {
-      await navigator.clipboard.writeText(what === "code" ? waiting.code : waiting.url);
-      copied = what;
+      await navigator.clipboard.writeText(b.url);
+      copied = true;
     } catch {
       toasts.push(t.connect.copyFailed, "error");
     }
@@ -281,7 +268,7 @@
             >
               <p class={face(!reason)}>{t.connect.browserIntro}</p>
               <p class={face(reason === "refused")}>{t.connect.refused}</p>
-              <p class={face(reason === "expired")}>{t.connect.codeExpired}</p>
+              <p class={face(reason === "expired")}>{t.connect.unanswered}</p>
               <div class={face(reason === "failed")}>
                 <p>{t.connect.browserFailed}</p>
                 {#if failMessage}
@@ -356,45 +343,33 @@
           </div>
 
           <div class="flex flex-col {face(view === 'wait')}" data-state="wait">
-            <p class="text-[13px] leading-snug text-ink-2" aria-live="polite">
-              {t.connect.codeHint}
-            </p>
-            <div class="mt-4 rounded-lg bg-fill-2 py-3.5 text-center">
-              <output
-                class="font-mono text-[32px] leading-none font-semibold tracking-[0.12em] text-ink select-all"
-                aria-label={t.connect.codeLabel}>{waiting.code || "\u00a0"}</output
-              >
+            <div
+              class="flex flex-1 flex-col items-center justify-center text-center"
+              aria-live="polite"
+            >
+              <IconLoader class="size-7 animate-spin text-ink-2" aria-hidden="true" />
+              <p class="mt-3 text-[14px] leading-snug font-medium text-balance text-ink">
+                {t.connect.waitHint}
+              </p>
+              <p class="mt-2 text-[12.5px] leading-snug text-balance text-ink-3">
+                {t.connect.waitWarning}
+              </p>
             </div>
-            <p class="mt-2 text-center text-[12px] leading-snug break-all text-ink-3 select-all">
-              {waiting.url || " "}
-            </p>
-            <div class="mt-3 grid grid-cols-2 gap-2">
+            <div class="mt-4 flex flex-wrap items-center justify-center gap-x-3 gap-y-2">
+              <span class="text-[12.5px] text-ink-2">{t.connect.noBrowser}</span>
               <button
                 type="button"
                 data-focus="wait"
-                class="h-9 rounded-full bg-ink px-3 text-[13px] font-semibold text-black transition-[background-color] hover:bg-[#dcdcdc]"
-                onclick={() => copy("code")}
+                class="h-8 rounded-full bg-fill-2 px-3.5 text-[12.5px] font-medium text-ink transition-colors hover:bg-fill-3"
+                onclick={copyLink}
               >
                 <span class="grid justify-items-center">
-                  <span class={face(copied !== "code")}>{t.connect.copyCode}</span>
-                  <span class={face(copied === "code")}>{t.connect.copied}</span>
-                </span>
-              </button>
-              <button
-                type="button"
-                class="h-9 rounded-full bg-fill-2 px-3 text-[13px] font-medium text-ink transition-colors hover:bg-fill-3"
-                onclick={() => copy("link")}
-              >
-                <span class="grid justify-items-center">
-                  <span class={face(copied !== "link")}>{t.connect.copyLink}</span>
-                  <span class={face(copied === "link")}>{t.connect.copied}</span>
+                  <span class={face(!copied)}>{t.connect.copyLink}</span>
+                  <span class={face(copied)}>{t.connect.copied}</span>
                 </span>
               </button>
             </div>
-            <div class="mt-auto flex items-center justify-between gap-3 pt-3">
-              <span class="text-[12px] text-ink-3 tabular-nums">
-                {waiting.expiresAt ? t.connect.timeLeft(timeLeft(waiting.expiresAt - now)) : ""}
-              </span>
+            <div class="mt-3 flex justify-end">
               <button
                 type="button"
                 data-cancel-wait

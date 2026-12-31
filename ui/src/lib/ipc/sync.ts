@@ -51,8 +51,9 @@ export const accountConnectCookies = (cookiesTxt: string) => invoke<AccountStatu
 /** Opens Google sign-in in a Mixtape window; resolves once the account is connected. */
 export const accountConnectWebview = () => invoke<AccountStatus>("account_connect_webview");
 export const accountDisconnect = () => invoke<void>("account_disconnect");
-/** Opens the browser and returns the code; while waiting, the same code again. Success is the event
- * `account:changed`, failure `account:browser`. Only with the host cap `browser_sign_in`. */
+/** Opens Google's page in the browser and waits for its answer; while waiting, the same attempt again.
+ * Success is the event `account:changed`, failure `account:browser`. Only with the host cap
+ * `browser_sign_in`. */
 export const accountBrowserStart = () => invoke<BrowserSignInStart>("account_connect_browser");
 export const accountBrowserCancel = () => invoke<void>("account_connect_cancel");
 

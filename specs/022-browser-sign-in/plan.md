@@ -7,8 +7,8 @@ two `account.rs`; everything else calls the same functions. V: no server, no new
 
 ## `crates/yt`
 
-- `google.rs`: `GoogleApp { id, secret }`; `DeviceCode { user_code, url, url_complete, interval, expires_at, .. }`;
-  `Poll::{Pending, SlowDown, Refused, Expired, Done(GoogleSession)}`; `start`, `poll`, `refresh`.
+- `google.rs`: `GoogleApp { id, secret }`; `SignIn::new(app, redirect, hl)` (the page's address, PKCE proof, `state`),
+  `SignIn::answer(query)` → `Answer::{Code, Refused, Failed}`; `exchange`, `refresh`.
   `GoogleSession { refresh, access, expires_at }`, `Debug` without the values, `to_sealed`/`from_sealed` (text with the
   first line `mixtape-google-1`, so a cookie jar is never taken for it).
 - `innertube.rs`: `Credentials::{Cookies, Google}` in place of `cookies`; `set_google`, `google`, `is_google`;
@@ -23,19 +23,20 @@ two `account.rs`; everything else calls the same functions. V: no server, no new
 
 ## `crates/session` (PC) and `src-tauri/src/account.rs` (phone)
 
-- `account_connect_browser` (the island lets commands named `account_connect…` bring a window forward) → `{ code, url, expiresAt }` and opens the browser; one attempt at a time, a second call
-  returns the same code. The core waits by itself and emits `account:browser` (`refused`, `expired`, `failed`) or the
+- `account_connect_browser` (the island lets commands named `account_connect…` bring a window forward) → `{ url, expiresAt }` and opens the browser; one attempt at a time, a second call
+  returns the same one. The answer comes to `http://127.0.0.1:<free port>`, open only while an attempt waits (10 min). The core waits by itself and emits `account:browser` (`refused`, `expired`, `failed`) or the
   present `account:changed`. `account_connect_cancel`.
 - `connect_google` shares name, picture, saving and `apply` with `connect`; the present sign-in is replaced only after
   the new one answered. `restore` and `reload_from_disk` read both kinds.
 - `AccountStatus.kind`: `browser` | `window`. A build without the key has no `browser_sign_in` cap and shows the
   present way alone.
 - yt-dlp and the resolver get no cookies with a Google session.
-- Phone: opens the browser by the plugin's existing link opener; polling goes on after a return to the front.
+- Phone: opens the browser by the plugin's existing link opener; the answer comes back to the app as the link
+  `app.mixtape:/oauth2redirect`, with a key of the «Android» type, which has no secret.
 
 ## `ui` (both apps)
 
-Sign-in dialog: main button, then the state «код + ждём», with copy of the address and of the code, «Отмена», time left;
+Sign-in dialog: main button, then the waiting state with a copy of the address and «Отмена»;
 the second way as a quiet row with its difference. Expired: one button that starts the way last used.
 New commands go into the island's list (skill `island-fit`).
 

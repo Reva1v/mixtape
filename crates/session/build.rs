@@ -150,7 +150,7 @@ fn main() {
 /// compile time (`MIXTAPE_LASTFM_KEY`, `MIXTAPE_LASTFM_SECRET`, `MIXTAPE_DISCORD_APP_ID`)
 /// or, when those are unset, from the gitignored `.secrets/lastfm.json`
 /// (`{"key": "...", "secret": "..."}`) and `.secrets/discord.json` (`{"appId": "..."}`).
-/// Google's (`MIXTAPE_GOOGLE_ID`, `MIXTAPE_GOOGLE_SECRET`) are read from `.secrets/google-oauth.json`,
+/// Google's (`MIXTAPE_GOOGLE_ID`, `MIXTAPE_GOOGLE_SECRET`) are read from `.secrets/google-desktop.json`,
 /// the client file Google Cloud offers. Without them the features are hidden.
 fn secrets() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.secrets");
@@ -167,7 +167,7 @@ fn secrets() {
     );
     // As Google Cloud gives it, for the sign-in through the browser.
     from_file(
-        &dir.join("google-oauth.json"),
+        &dir.join("google-desktop.json"),
         &[
             ("/installed/client_id", "MIXTAPE_GOOGLE_ID"),
             ("/installed/client_secret", "MIXTAPE_GOOGLE_SECRET"),
@@ -179,7 +179,7 @@ fn secrets() {
     let watch = [
         dir.join("lastfm.json"),
         dir.join("discord.json"),
-        dir.join("google-oauth.json"),
+        dir.join("google-desktop.json"),
         dir.clone(),
     ];
     let existing: Vec<_> = watch.iter().filter(|p| p.exists()).collect();

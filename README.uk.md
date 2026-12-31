@@ -146,7 +146,7 @@ pnpm tauri build                   # інсталятор у target/release/bund
 
 | Функція | Змінні середовища | Або файл |
 |---|---|---|
-| Google | `MIXTAPE_GOOGLE_ID`, `MIXTAPE_GOOGLE_SECRET` (OAuth-клієнт типу «TVs and Limited Input devices» з увімкненим YouTube Data API) | `.secrets/google-oauth.json`: файл клієнта з Google Cloud |
+| Google | `MIXTAPE_GOOGLE_ID`, `MIXTAPE_GOOGLE_SECRET` (OAuth-клієнт типу «Desktop app» з увімкненим YouTube Data API) | `.secrets/google-desktop.json`: файл клієнта з Google Cloud |
 | Last.fm | `MIXTAPE_LASTFM_KEY`, `MIXTAPE_LASTFM_SECRET` ([створити API-акаунт](https://www.last.fm/api/account/create)) | `.secrets/lastfm.json`: `{"key": "…", "secret": "…"}` |
 | Discord | `MIXTAPE_DISCORD_APP_ID` | `.secrets/discord.json`: `{"appId": "…"}` |
 

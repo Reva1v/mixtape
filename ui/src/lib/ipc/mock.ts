@@ -12,7 +12,7 @@
 // `eq=simple|expert|picker|profiles|empty|import|off|loading|nooutput|failed` (what the panel shows; `empty` is a search
 // that finds nothing; a K11 with a linked correction is the output, except with `nooutput`).
 // `signin=idle|waiting|refused|expired|failed|nocap|lost` (the account dialog, with no account: at its start, waiting for
-// the browser with a code, the three ways that can end, a host without the browser sign-in; `lost` is a signed-in
+// the browser, the three ways that can end, a host without the browser sign-in; `lost` is a signed-in
 // account whose session ends, for the notice and its button).
 // `peer=paired|firewall` (Settings → «Phone» paired, or not paired with the firewall rule missing).
 // `room=idle|join|notice|opening|hosting|requests|badge|connecting|waiting|following|guest|reconnecting|unavailable|ended|long|off|missing`
@@ -768,8 +768,8 @@ mockIPC(
         return (account = named());
       case "account_connect_browser":
         if (signin === "refused" || signin === "expired" || signin === "failed")
-          setTimeout(() => void emit("account:browser", { reason: signin, message: signin === "failed" ? "error sending request for url (https://oauth2.googleapis.com/device/code): operation timed out" : undefined }), 200);
-        return { code: "GQVK-JBQR", url: "https://www.google.com/device", expiresAt: Date.now() + 29 * 60_000 + 32_000 };
+          setTimeout(() => void emit("account:browser", { reason: signin, message: signin === "failed" ? "error sending request for url (https://oauth2.googleapis.com/token): operation timed out" : undefined }), 200);
+        return { url: "https://accounts.google.com/o/oauth2/v2/auth?client_id=demo&state=demo", expiresAt: Date.now() + 10 * 60_000 };
       case "account_connect_cancel":
         return null;
       case "account_disconnect":

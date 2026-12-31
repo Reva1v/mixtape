@@ -11,12 +11,12 @@ present sign-in window staying as the second way.
 ### US1 - Sign in with the account already in the browser (P1)
 
 1. **Given** no account, **when** «Войти через браузер» is pressed, **then** the person's normal browser opens Google's
-   page, Mixtape shows the short code to compare or enter there, and the account is chosen, not typed.
+   page; the account is chosen there, not typed, and there is no code to compare or enter (owner, 2026-12-31).
 2. **Given** access was allowed in the browser, **when** the person looks at Mixtape, **then** it is signed in by itself
    and shows the account's name and picture; nothing is copied back by hand.
 3. **Given** the sign-in was refused, cancelled or its time ran out, **then** Mixtape says which one it was and offers
    to start again.
-4. **Given** the browser did not open, **then** the address and the code can be copied from Mixtape.
+4. **Given** the browser did not open, **then** the address can be copied from Mixtape.
 5. The second way, the present sign-in window, is one press away, with a line on what it gives in addition.
 
 ### US2 - The person's music is there (P1)
@@ -49,8 +49,8 @@ present sign-in window staying as the second way.
 
 ### Edge cases
 
-- No network, or it goes away while waiting for the browser: waiting goes on until the code's time runs out.
-- «Войти» is pressed twice, or the window is closed and opened again: one code is valid, the one shown.
+- No network, or it goes away while waiting for the browser: waiting goes on for 10 minutes.
+- «Войти» is pressed twice, or the window is closed and opened again: one attempt is valid, the one shown.
 - The account chosen is not on the test list, or the limit of people is reached: Google refuses, Mixtape says that the
   second way works.
 - Another account is chosen than before: handled as a change of account is today.
@@ -71,7 +71,7 @@ present sign-in window staying as the second way.
 
 ## Success criteria
 
-- **SC-001** With one account in the browser, signing in takes at most four presses and under a minute.
+- **SC-001** With one account in the browser, signing in takes at most five presses, Google's warning included, and under a minute.
 - **SC-002** On the owner's account the number of liked songs, playlists, albums and artists equals that of the present
   sign-in.
 - **SC-003** After a day with the app closed the first request succeeds with no sign-in.

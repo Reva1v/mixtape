@@ -1,16 +1,26 @@
-//! Sign-in through the person's own browser (spec 022): Google gives a short code, its page
-//! opens in the browser with the code filled in, the account is chosen there, and the session
-//! asks Google until the answer comes. Mixtape never sees a password.
+//! Sign-in through the person's own browser (spec 022): Google's page opens in the browser, the
+//! account is chosen there, and the browser comes back to an address on this computer that only
+//! this attempt listens on. Mixtape never sees a password.
 
 use crate::state::Session;
-use mixtape_core::{AppError, ErrorKind};
-use mixtape_yt::YtError;
-use mixtape_yt::google::{self, DeviceCode, GoogleApp, GoogleSession, Poll};
+use mixtape_core::{AppError, ErrorKind, tr};
+use mixtape_yt::google::{self, Answer, GoogleApp, SignIn};
 use serde::Serialize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
 use ts_rs::TS;
+
+/// How long Mixtape waits for the browser.
+const WAIT: Duration = Duration::from_secs(10 * 60);
+/// A cancelled attempt stops listening within this.
+const LOOK: Duration = Duration::from_millis(500);
+/// A connection that says nothing (browsers open some in advance) is dropped after this.
+const READ: Duration = Duration::from_secs(10);
+const MAX_HEAD: usize = 16 * 1024;
 
 /// Mixtape's key at Google; without it the build has no browser sign-in.
 pub fn google_app() -> Option<GoogleApp> {
@@ -19,13 +29,12 @@ pub fn google_app() -> Option<GoogleApp> {
     Some(GoogleApp::new(id, secret))
 }
 
-/// The code to compare on Google's page.
+/// An attempt under way.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct BrowserSignInStart {
-    pub code: String,
-    /// The page with the code filled in.
+    /// Google's page, for the case that the browser did not open.
     pub url: String,
     /// Unix ms.
     #[ts(type = "number")]
@@ -56,7 +65,7 @@ pub enum BrowserSignInReason {
 pub struct BrowserLogin {
     waiting: Mutex<Option<(u64, BrowserSignInStart)>>,
     runs: AtomicU64,
-    /// Held while a code is asked for: two presses share one.
+    /// Held while an attempt starts: two presses share one.
     starting: tokio::sync::Mutex<()>,
 }
 
@@ -65,7 +74,7 @@ impl BrowserLogin {
         self.waiting.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The code already on screen, while it is good.
+    /// The attempt already on screen, while it is waited for.
     fn current(&self, now_ms: u64) -> Option<BrowserSignInStart> {
         self.waiting().as_ref().filter(|(_, s)| s.expires_at > now_ms).map(|(_, s)| s.clone())
     }
@@ -95,78 +104,182 @@ impl BrowserLogin {
     }
 }
 
-/// Asks Google for a code, opens its page and starts waiting. While an attempt waits, returns
-/// its code again without another browser tab.
+/// Opens Google's page in the browser and starts waiting for its answer. While an attempt
+/// waits, returns that one without another browser tab.
 pub async fn start(st: &Arc<Session>) -> Result<BrowserSignInStart, AppError> {
     let app = google_app().ok_or_else(|| AppError::new(ErrorKind::Internal, "no Google key"))?;
     let _one = st.browser_login.starting.lock().await;
     if let Some(now) = st.browser_login.current(now_ms()) {
         return Ok(now);
     }
-    let code = google::start(st.yt.http(), &app).await?;
+    // Any free port: Google allows them all for an address on this computer.
+    let listener = TcpListener::bind("127.0.0.1:0").await.map_err(no_port)?;
+    let port = listener.local_addr().map_err(no_port)?.port();
+    let hl = mixtape_core::l10n::lang().code();
+    let attempt = SignIn::new(&app, &format!("http://127.0.0.1:{port}"), hl)?;
     let shown = BrowserSignInStart {
-        code: code.user_code.clone(),
-        url: code.url_complete.clone(),
-        expires_at: code.expires_at.saturating_mul(1000),
+        url: attempt.url.clone(),
+        expires_at: now_ms() + WAIT.as_millis() as u64,
     };
     let run = st.browser_login.begin(shown.clone());
     if !mixtape_win::open_url(&shown.url) {
         // The dialog has the address to copy.
         tracing::warn!("browser did not open for the Google sign-in");
     }
-    tauri::async_runtime::spawn(wait(st.clone(), app, code, run));
+    tauri::async_runtime::spawn(wait(st.clone(), app, attempt, listener, run));
     Ok(shown)
 }
 
-async fn wait(st: Arc<Session>, app: GoogleApp, mut code: DeviceCode, run: u64) {
-    let end = loop {
-        tokio::time::sleep(Duration::from_secs(code.interval)).await;
-        if !st.browser_login.is_current(run) {
-            return;
+fn no_port(e: std::io::Error) -> AppError {
+    AppError::new(ErrorKind::Internal, e.to_string())
+}
+
+async fn wait(st: Arc<Session>, app: GoogleApp, attempt: SignIn, listener: TcpListener, run: u64) {
+    let attempt = Arc::new(attempt);
+    let wanted = || st.browser_login.is_current(run);
+    let answer = match listen(listener, attempt.clone(), WAIT, wanted).await {
+        Some(Answer::Code(code)) => {
+            Some(Ok(google::exchange(st.yt.http(), &app, &attempt, &code).await))
         }
-        if let Some(end) = step(google::poll(st.yt.http(), &app, &mut code).await) {
-            break end;
-        }
+        Some(other) => Some(Err(other)),
+        None => None,
     };
+    // Cancelled in the dialog, also while the code was being exchanged: nobody is signed in.
     if !st.browser_login.finish(run) {
         return;
     }
-    let failure = match end {
-        End::Allowed(session) => match crate::account::connect_google(&st, session).await {
-            Ok(_) => {
-                tracing::info!("signed in to YouTube through the browser");
-                crate::host::emit(&st.app, "account:changed", ());
-                return;
+    let answered = answer.is_some();
+    let failure = match answer {
+        Some(Ok(exchanged)) => {
+            let done = match exchanged {
+                Ok(session) => crate::account::connect_google(&st, session).await,
+                Err(e) => Err(e.into()),
+            };
+            match done {
+                Ok(_) => {
+                    tracing::info!("signed in to YouTube through the browser");
+                    crate::host::emit(&st.app, "account:changed", ());
+                    None
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e.message, "browser sign-in: the account was not connected");
+                    Some((BrowserSignInReason::Failed, Some(e.message)))
+                }
             }
-            Err(e) => {
-                tracing::warn!(error = %e.message, "browser sign-in: the account was not connected");
-                BrowserSignInFailure { reason: BrowserSignInReason::Failed, message: Some(e.message) }
-            }
-        },
-        End::Failed(reason) => BrowserSignInFailure { reason, message: None },
-    };
-    crate::host::emit(&st.app, "account:browser", failure);
-}
-
-enum End {
-    Allowed(GoogleSession),
-    Failed(BrowserSignInReason),
-}
-
-/// What an answer of Google means for the waiting; `None`: ask again.
-fn step(answer: mixtape_yt::Result<Poll>) -> Option<End> {
-    Some(match answer {
-        Ok(Poll::Pending | Poll::SlowDown) => return None,
-        // The network may come back while the code is good; its time ends the waiting anyway.
-        Err(YtError::Network(_) | YtError::RateLimited) => return None,
-        Ok(Poll::Done(session)) => End::Allowed(session),
-        Ok(Poll::Refused) => End::Failed(BrowserSignInReason::Refused),
-        Ok(Poll::Expired) => End::Failed(BrowserSignInReason::Expired),
-        Err(e) => {
-            tracing::warn!(error = %e, "browser sign-in failed");
-            End::Failed(BrowserSignInReason::Failed)
         }
-    })
+        Some(Err(Answer::Refused)) => Some((BrowserSignInReason::Refused, None)),
+        Some(Err(_)) => Some((BrowserSignInReason::Failed, None)),
+        None => Some((BrowserSignInReason::Expired, None)),
+    };
+    if let Some((reason, message)) = failure {
+        crate::host::emit(&st.app, "account:browser", BrowserSignInFailure { reason, message });
+    }
+    // The person is in the browser: bring them back to where they began.
+    if answered {
+        st.host.show_ui(&st.app, None);
+    }
+}
+
+/// Waits on `listener` for the browser's answer to `attempt`. `None` once `time` is over or the
+/// attempt is no longer `wanted`.
+async fn listen(
+    listener: TcpListener,
+    attempt: Arc<SignIn>,
+    time: Duration,
+    wanted: impl Fn() -> bool,
+) -> Option<Answer> {
+    let (tell, mut told) = mpsc::channel(1);
+    let end = tokio::time::Instant::now() + time;
+    let mut look = tokio::time::interval(LOOK);
+    loop {
+        tokio::select! {
+            answer = told.recv() => return answer,
+            _ = tokio::time::sleep_until(end) => return None,
+            _ = look.tick() => {
+                if !wanted() {
+                    return None;
+                }
+            }
+            // Each connection on its own: a silent one must not hold the answer up.
+            Ok((stream, _)) = listener.accept() => {
+                tauri::async_runtime::spawn(serve(stream, attempt.clone(), tell.clone()));
+            }
+        }
+    }
+}
+
+/// One request of the browser. Only the answer to this attempt counts; anything else on this
+/// computer that finds the port gets «not found».
+async fn serve(mut stream: TcpStream, attempt: Arc<SignIn>, tell: mpsc::Sender<Answer>) {
+    let Ok(Some(target)) = tokio::time::timeout(READ, target_of(&mut stream)).await else {
+        return;
+    };
+    let answer = target.strip_prefix("/?").and_then(|query| attempt.answer(query));
+    let page = match &answer {
+        None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned(),
+        Some(answer) => {
+            let body = page(matches!(answer, Answer::Code(_)));
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\
+                 Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\n\
+                 Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'\r\n\
+                 Connection: close\r\n\r\n{body}",
+                body.len()
+            )
+        }
+    };
+    let _ = stream.write_all(page.as_bytes()).await;
+    let _ = stream.shutdown().await;
+    if let Some(answer) = answer {
+        // The first one counts; the channel is gone after it.
+        let _ = tell.try_send(answer);
+    }
+}
+
+/// The address in the first line of a GET request.
+async fn target_of(stream: &mut TcpStream) -> Option<String> {
+    let mut head = Vec::new();
+    let mut chunk = [0u8; 2048];
+    while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+        let n = stream.read(&mut chunk).await.ok()?;
+        if n == 0 || head.len() + n > MAX_HEAD {
+            return None;
+        }
+        head.extend_from_slice(&chunk[..n]);
+    }
+    let head = String::from_utf8(head).ok()?;
+    let mut line = head.lines().next()?.split(' ');
+    (line.next()? == "GET").then_some(())?;
+    line.next().map(str::to_owned)
+}
+
+/// What the browser shows in the end.
+fn page(allowed: bool) -> String {
+    let (title, text) = if allowed {
+        (
+            tr("Almost done", "Майже готово", "Почти готово"),
+            tr(
+                "Go back to Mixtape: it is connecting your account. This tab can be closed.",
+                "Поверніться в Mixtape: він підключає ваш акаунт. Цю вкладку можна закрити.",
+                "Вернитесь в Mixtape: он подключает ваш аккаунт. Эту вкладку можно закрыть.",
+            ),
+        )
+    } else {
+        (
+            tr("Not signed in", "Вхід не виконано", "Вход не выполнен"),
+            tr(
+                "Google gave Mixtape no access. Go back to Mixtape to try again.",
+                "Google не дав Mixtape доступу. Поверніться в Mixtape, щоб спробувати ще раз.",
+                "Google не дал Mixtape доступа. Вернитесь в Mixtape, чтобы попробовать снова.",
+            ),
+        )
+    };
+    format!(
+        "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'><title>Mixtape</title>\
+         <style>body{{margin:0;height:100vh;display:grid;place-content:center;text-align:center;background:#0b0b0c;\
+         color:#f2f2f2;font:16px/1.5 system-ui}}h1{{font-size:28px;margin:0 0 8px}}p{{margin:0 24px;color:#a5a5a8}}</style>\
+         <h1>{title}</h1><p>{text}</p>"
+    )
 }
 
 fn now_ms() -> u64 {
@@ -179,8 +292,8 @@ fn now_ms() -> u64 {
 mod tests {
     use super::*;
 
-    fn shown(code: &str, expires_at: u64) -> BrowserSignInStart {
-        BrowserSignInStart { code: code.into(), url: "https://example.test/".into(), expires_at }
+    fn shown(url: &str, expires_at: u64) -> BrowserSignInStart {
+        BrowserSignInStart { url: url.into(), expires_at }
     }
 
     #[test]
@@ -195,11 +308,11 @@ mod tests {
     }
 
     #[test]
-    fn a_waiting_code_is_shown_again_until_its_time() {
+    fn a_waiting_attempt_is_shown_again_until_its_time() {
         let login = BrowserLogin::default();
         assert_eq!(login.current(0), None);
         login.begin(shown("AAAA", 100));
-        assert_eq!(login.current(99).unwrap().code, "AAAA");
+        assert_eq!(login.current(99).unwrap().url, "AAAA");
         assert_eq!(login.current(100), None);
     }
 
@@ -221,23 +334,67 @@ mod tests {
         let run = login.begin(shown("AAAA", 100));
         login.cancel();
         assert!(!login.is_current(run) && !login.finish(run));
-        assert_eq!(login.current(0), None, "the next start asks for a new code");
+        assert_eq!(login.current(0), None, "the next start is a new attempt");
+    }
+
+    /// A listening attempt, its port and the `state` it expects.
+    async fn listening() -> (TcpListener, Arc<SignIn>, u16, String) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let attempt = SignIn::new(&GoogleApp::new("id", "s"), &format!("http://127.0.0.1:{port}"), "en").unwrap();
+        let state = attempt.url.split("state=").nth(1).unwrap().split('&').next().unwrap().to_owned();
+        (listener, Arc::new(attempt), port, state)
+    }
+
+    async fn ask(port: u16, request: &str) -> String {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        s.write_all(request.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        let _ = s.read_to_string(&mut answer).await;
+        answer
+    }
+
+    fn block_on<T>(f: impl Future<Output = T>) -> T {
+        tauri::async_runtime::block_on(f)
     }
 
     #[test]
-    fn waiting_goes_on_without_a_network_and_ends_on_an_answer() {
-        assert!(step(Ok(Poll::Pending)).is_none());
-        assert!(step(Ok(Poll::SlowDown)).is_none());
-        assert!(step(Err(YtError::Network("down".into()))).is_none());
-        assert!(step(Err(YtError::RateLimited)).is_none());
-        let reason = |a| match step(a) {
-            Some(End::Failed(r)) => r,
-            _ => panic!("not a failure"),
-        };
-        assert_eq!(reason(Ok(Poll::Refused)), BrowserSignInReason::Refused);
-        assert_eq!(reason(Ok(Poll::Expired)), BrowserSignInReason::Expired);
-        assert_eq!(reason(Err(YtError::Parse("x".into()))), BrowserSignInReason::Failed);
-        let session = GoogleSession { refresh: "r".into(), access: "a".into(), expires_at: 1 };
-        assert!(matches!(step(Ok(Poll::Done(session))), Some(End::Allowed(_))));
+    fn the_answer_is_taken_past_strangers_and_silent_connections() {
+        block_on(async {
+            let (listener, attempt, port, state) = listening().await;
+            let waiting = tauri::async_runtime::spawn(listen(listener, attempt, WAIT, || true));
+            let _silent = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            for stranger in ["/favicon.ico", "/", "/?code=4&state=other", "/x?code=4"] {
+                let got = ask(port, &format!("GET {stranger} HTTP/1.1\r\n\r\n")).await;
+                assert!(got.starts_with("HTTP/1.1 404"), "{stranger}: {got}");
+            }
+            let post = ask(port, &format!("POST /?code=4&state={state} HTTP/1.1\r\n\r\n")).await;
+            assert_eq!(post, "", "only a page load is an answer");
+            let got = ask(port, &format!("GET /?state={state}&code=4%2Fa HTTP/1.1\r\nHost: x\r\n\r\n")).await;
+            assert!(got.starts_with("HTTP/1.1 200"), "{got}");
+            assert!(!got.contains("4/a") && !got.contains(&state), "the page repeats nothing");
+            assert_eq!(waiting.await.unwrap(), Some(Answer::Code("4/a".into())));
+        });
+    }
+
+    #[test]
+    fn a_refusal_ends_the_waiting() {
+        block_on(async {
+            let (listener, attempt, port, state) = listening().await;
+            let waiting = tauri::async_runtime::spawn(listen(listener, attempt, WAIT, || true));
+            ask(port, &format!("GET /?error=access_denied&state={state} HTTP/1.1\r\n\r\n")).await;
+            assert_eq!(waiting.await.unwrap(), Some(Answer::Refused));
+        });
+    }
+
+    #[test]
+    fn the_port_is_closed_when_the_time_is_over_or_the_attempt_cancelled() {
+        block_on(async {
+            for (time, wanted) in [(Duration::from_millis(50), true), (WAIT, false)] {
+                let (listener, attempt, port, _) = listening().await;
+                assert_eq!(listen(listener, attempt, time, || wanted).await, None);
+                assert!(TcpStream::connect(("127.0.0.1", port)).await.is_err());
+            }
+        });
     }
 }

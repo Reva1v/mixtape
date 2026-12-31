@@ -25,7 +25,7 @@ vi.mock("$lib/ipc", async (original) => ({
     core.calls.push(cmd);
     if (cmd === "account_status") return Promise.resolve(core.account);
     if (cmd === "account_connect_browser")
-      return Promise.resolve({ code: "AB", url: "u", expiresAt: Date.now() + 60_000 });
+      return Promise.resolve({ url: "u", expiresAt: Date.now() + 60_000 });
     if (cmd === "downloads_failed") return Promise.resolve([]);
     return Promise.resolve(null);
   }),
