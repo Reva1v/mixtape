@@ -1,6 +1,6 @@
 {
-  "version": "0.18.0",
-  "en": "The sign-in window remembers your Google account: next time you pick it from a list. Song shelves move one column at a time.",
-  "uk": "Вікно входу запам'ятовує ваш акаунт Google: наступного разу просто оберіть його зі списку. Полиці з піснями гортаються по одному стовпцю.",
-  "ru": "Окно входа запоминает ваш аккаунт Google: в следующий раз просто выберите его из списка. Полки с песнями листаются по одному столбцу."
+  "version": "0.18.1",
+  "en": "The buttons in the top corner sit neatly on their backing.",
+  "uk": "Кнопки у верхньому кутку тепер рівно стоять на своєму тлі.",
+  "ru": "Кнопки в верхнем углу теперь ровно стоят на своём фоне."
 }
