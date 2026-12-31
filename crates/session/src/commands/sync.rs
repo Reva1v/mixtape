@@ -83,7 +83,12 @@ pub async fn account_connect_webview(state: State<'_, Arc<Session>>) -> CmdResul
 #[tauri::command]
 pub async fn account_disconnect(state: State<'_, Arc<Session>>) -> CmdResult<()> {
     let st = state.inner().clone();
-    blocking(move || account::disconnect(&st)).await
+    blocking(move || {
+        account::disconnect(&st)?;
+        crate::login_window::forget_accounts(&st);
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]

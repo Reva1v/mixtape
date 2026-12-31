@@ -22,7 +22,7 @@
   style:grid-template-rows="repeat({Math.min(4, rows.length)}, 56px)"
   style:grid-auto-columns={rows.length > 4 ? "min(320px, calc(100% - 40px))" : "min(420px, 100%)"}
   data-rows
-  {@attach dragScroll()}
+  {@attach dragScroll({ step: true })}
 >
   {#each rows as r, i (`${i}:${r.id}`)}
     {@const current = player.currentId === r.id}

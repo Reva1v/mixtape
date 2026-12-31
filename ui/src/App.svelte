@@ -108,6 +108,9 @@
     };
   });
 
+  /** Whether the page is scrolled: its content is under the buttons of the corner. */
+  let scrolled = $state(false);
+
   // New pages open at the top; back/forward return to where the page was scrolled.
   // The search screen keeps its scroll while typing.
   router.scrollSource = () => layout.scrollEl?.scrollTop ?? 0;
@@ -209,6 +212,15 @@
         {#if !embedded}
           <div class="absolute top-0 right-[150px] left-0 z-10 h-7" data-tauri-drag-region></div>
         {/if}
+        <!-- Under the corner's buttons (the arrows, the window's own or the island's «close») once the page is
+             scrolled: they float over its text and covers. -->
+        <div
+          data-corner-back
+          class="pointer-events-none absolute z-10 rounded-xl bg-panel/80 backdrop-blur-md transition-[opacity,width] duration-(--spring-smooth-ms) ease-(--spring-smooth)
+            {embedded ? 'top-[18px] right-[18px] h-11' : 'top-0 right-0 h-12 rounded-t-none rounded-br-none'}
+            {scrolled ? 'opacity-100' : 'opacity-0'}"
+          style:width="{(embedded ? 44 : 136) + (router.canBack || router.canForward ? 66 : 0)}px"
+        ></div>
         {#if embedded}
           <!-- Inside Droplet Island there is no window: back to the island's Home instead. -->
           <!-- Up in the top-right corner (user 2026-10-28), on the page header's middle line (22 px top + half the 36 px disc = 40, minus 16 = 24) and 24 px from the panel's right edge, where the island's phone view puts its own close button (user 2026-11-18). The history arrows sit just left of it (24 + 32). -->
@@ -252,6 +264,7 @@
           bind:this={layout.scrollEl}
           bind:clientWidth={layout.mainWidth}
           class="relative h-full overflow-x-hidden overflow-y-auto {embedded ? 'in-island-main' : ''}"
+          onscroll={(e) => (scrolled = e.currentTarget.scrollTop > 8)}
           data-narrow={layout.narrow ? "" : undefined}
           data-history={embedded && (router.canBack || router.canForward) ? "" : undefined}
         >
