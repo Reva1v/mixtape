@@ -1,7 +1,8 @@
 //! Sign-in in a Mixtape window (T064): Google's own login page in a private WebView2
 //! window; once music.youtube.com is open with a session, its cookies are taken from
-//! the webview and connected like an imported cookies file. The window is incognito,
-//! so the session is used only by Mixtape, which from then on refreshes it itself
+//! the webview and connected like an imported cookies file. The window remembers the Google
+//! accounts (spec 023), so the next sign-in is a choice from a list; the YouTube cookies leave
+//! it at once, so the session is used only by Mixtape, which from then on refreshes it itself
 //! (`account::keep_alive`).
 
 use crate::account::{self, AccountStatus};
@@ -13,10 +14,13 @@ use tauri::webview::cookie::Cookie;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 const LABEL: &str = "login";
-/// Google's sign-in page, in the app language.
+/// Where the window keeps the remembered accounts.
+const PROFILE: &str = "webview-accounts";
+
+/// Google's list of the remembered accounts, in the app language; without any, its sign-in page.
 fn start_url() -> String {
     format!(
-        "https://accounts.google.com/ServiceLogin?service=youtube&passive=true&hl={}\
+        "https://accounts.google.com/AccountChooser?service=youtube&hl={}\
          &continue=https%3A%2F%2Fmusic.youtube.com%2F",
         mixtape_core::l10n::lang().code()
     )
@@ -48,11 +52,10 @@ pub async fn sign_in(st: &Session) -> Result<AccountStatus, AppError> {
                 .inner_size(480.0, 720.0)
                 .center()
                 .focused(true)
-                .incognito(true)
                 // A session Chromium binds to this device stops working once its cookies are
                 // taken out of the browser: see BROWSER_ARGS. Other arguments need another folder.
                 .additional_browser_args(BROWSER_ARGS)
-                .data_directory(st.paths.root.join("webview-login"))
+                .data_directory(st.paths.root.join(PROFILE))
                 // Only Google's sign-in and YouTube; links elsewhere and pop-ups go nowhere.
                 .on_navigation(|url| {
                     let ok = allowed_navigation(url);
@@ -117,6 +120,7 @@ pub async fn sign_in(st: &Session) -> Result<AccountStatus, AppError> {
         }
         // The page rotates the session while it stays open: closed first, so the jar just read
         // stays the current one.
+        forget_youtube(&window);
         let _ = window.close();
         let result = account::connect(st, &netscape(&cookies)).await;
         if result.is_ok() {
@@ -128,6 +132,42 @@ pub async fn sign_in(st: &Session) -> Result<AccountStatus, AppError> {
 }
 
 type Url = tauri::Url;
+
+/// Takes the YouTube session out of the window's profile: it is Mixtape's from now on, and two
+/// users of one session would end it for each other. Google's own cookies stay.
+fn forget_youtube(window: &tauri::WebviewWindow) {
+    let Ok(all) = window.cookies() else {
+        tracing::warn!("sign-in window: its cookies could not be read");
+        return;
+    };
+    for c in all.into_iter().filter(|c| c.domain().is_some_and(is_youtube)) {
+        if window.delete_cookie(c).is_err() {
+            tracing::warn!("sign-in window: a YouTube cookie stayed");
+        }
+    }
+}
+
+fn is_youtube(domain: &str) -> bool {
+    let domain = domain.trim_start_matches('.').to_ascii_lowercase();
+    domain == "youtube.com" || domain.ends_with(".youtube.com")
+}
+
+/// Forgets the remembered accounts: the person signed out.
+pub fn forget_accounts(st: &Session) {
+    if let Some(w) = st.app.get_webview_window(LABEL) {
+        let _ = w.close();
+    }
+    let dir = st.paths.root.join(PROFILE);
+    // WebView2 lets go of its files a moment after the window is closed.
+    for _ in 0..20 {
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) => return,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(_) => std::thread::sleep(Duration::from_millis(250)),
+        }
+    }
+    tracing::warn!("the remembered accounts could not be removed");
+}
 
 /// Pages the sign-in window may open: https on Google's sign-in hosts (`accounts.google.com`
 /// and the rest of `google.com`, plus the country domains Google hops through to set its
@@ -196,6 +236,16 @@ fn netscape(cookies: &[Cookie<'static>]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_youtubes_cookies_leave_the_window() {
+        for d in [".youtube.com", "youtube.com", "music.youtube.com", ".YouTube.com"] {
+            assert!(is_youtube(d), "{d}");
+        }
+        for d in [".google.com", "accounts.google.com", "notyoutube.com", "youtube.com.evil.io", ""] {
+            assert!(!is_youtube(d), "{d}");
+        }
+    }
 
     #[test]
     fn sign_in_window_stays_on_google_and_youtube() {
