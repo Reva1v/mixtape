@@ -120,7 +120,8 @@ pub async fn sign_in(st: &Session) -> Result<AccountStatus, AppError> {
         }
         // The page rotates the session while it stays open: closed first, so the jar just read
         // stays the current one.
-        forget_youtube(&window);
+        let _ = window.hide();
+        forget_youtube(&window).await;
         let _ = window.close();
         let result = account::connect(st, &netscape(&cookies)).await;
         if result.is_ok() {
@@ -135,17 +136,24 @@ type Url = tauri::Url;
 
 /// Takes the YouTube session out of the window's profile: it is Mixtape's from now on, and two
 /// users of one session would end it for each other. Google's own cookies stay.
-fn forget_youtube(window: &tauri::WebviewWindow) {
-    let Ok(all) = window.cookies() else {
-        tracing::warn!("sign-in window: its cookies could not be read");
-        return;
-    };
-    for c in all.into_iter().filter(|c| c.domain().is_some_and(is_youtube)) {
-        let whole = whole_domain(c.clone());
-        if window.delete_cookie(whole).is_err() || window.delete_cookie(c).is_err() {
-            tracing::warn!("sign-in window: a YouTube cookie stayed");
+async fn forget_youtube(window: &tauri::WebviewWindow) {
+    // The page would set them again.
+    let _ = window.navigate("about:blank".parse().expect("static url"));
+    // WebView2 deletes a moment after it is asked (seen 2026-12-31: closed at once, the window
+    // kept them all), so this looks until they are gone.
+    for _ in 0..15 {
+        let Ok(all) = window.cookies() else { break };
+        let left: Vec<_> = all.into_iter().filter(|c| c.domain().is_some_and(is_youtube)).collect();
+        if left.is_empty() {
+            return;
         }
+        for c in left {
+            let _ = window.delete_cookie(whole_domain(c.clone()));
+            let _ = window.delete_cookie(c);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    tracing::warn!("sign-in window: YouTube cookies stayed in it");
 }
 
 /// `Cookie::domain` leaves out one leading dot, and WebView2 deletes only by the exact domain:
