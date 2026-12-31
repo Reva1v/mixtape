@@ -77,7 +77,7 @@
 {#snippet rail(items: { coverKey?: string; title: string; subtitle: string; route: Route }[], round = false)}
   <div
     class="no-scrollbar -mt-2 flex snap-x overflow-x-auto pt-2 pb-1 gap-4 {pad.cards}"
-    {@attach dragScroll()}
+    {@attach dragScroll({ step: true })}
   >
     {#each items as item, i (i)}
       <div class="shrink-0 snap-start {card}">

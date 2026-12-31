@@ -141,10 +141,19 @@ fn forget_youtube(window: &tauri::WebviewWindow) {
         return;
     };
     for c in all.into_iter().filter(|c| c.domain().is_some_and(is_youtube)) {
-        if window.delete_cookie(c).is_err() {
+        let whole = whole_domain(c.clone());
+        if window.delete_cookie(whole).is_err() || window.delete_cookie(c).is_err() {
             tracing::warn!("sign-in window: a YouTube cookie stayed");
         }
     }
+}
+
+/// `Cookie::domain` leaves out one leading dot, and WebView2 deletes only by the exact domain:
+/// named without the dot, a cookie of the whole of `.youtube.com` silently stays.
+fn whole_domain(mut cookie: Cookie<'static>) -> Cookie<'static> {
+    let bare = cookie.domain().unwrap_or_default().trim_start_matches('.').to_owned();
+    cookie.set_domain(format!("..{bare}"));
+    cookie
 }
 
 fn is_youtube(domain: &str) -> bool {
@@ -236,6 +245,14 @@ fn netscape(cookies: &[Cookie<'static>]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cookie_is_deleted_by_its_domain_with_the_dot() {
+        for d in [".youtube.com", "youtube.com"] {
+            let c = Cookie::build(("SAPISID", "x")).domain(d).build();
+            assert_eq!(whole_domain(c).domain(), Some(".youtube.com"), "{d}");
+        }
+    }
 
     #[test]
     fn only_youtubes_cookies_leave_the_window() {
