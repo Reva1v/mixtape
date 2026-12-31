@@ -6,6 +6,7 @@ pub mod cache_lru;
 pub mod conn;
 pub mod covers;
 pub mod db;
+pub mod rollback;
 pub mod discover;
 pub mod discover_store;
 pub mod integrity;

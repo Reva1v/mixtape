@@ -96,7 +96,8 @@ pub fn open_writer(path: &Path) -> Result<Connection> {
 
 /// Before migrations that raise the compatibility floor (builds that open the database now
 /// could not afterwards), keeps a copy beside it: `<name>.schema-<version>.bak`, never over
-/// an earlier one. No copy, no migration. Nothing puts it back by itself.
+/// an earlier one. No copy, no migration. After a rollback
+/// [`crate::rollback::restore`] puts it back.
 fn copy_before_raising_floor(conn: &Connection, path: &Path) -> Result<()> {
     let found: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     // 0: a database being made; the known version: nothing left to run.
@@ -129,7 +130,7 @@ fn copy_before_raising_floor(conn: &Connection, path: &Path) -> Result<()> {
 /// Whether the database's schema is newer than this build's but compatible with it. A newer
 /// schema this build cannot work with (its floor is above what it knows, or no floor is
 /// stored) is `Error::TooNew`.
-fn is_newer(conn: &Connection) -> Result<bool> {
+pub(crate) fn is_newer(conn: &Connection) -> Result<bool> {
     let found: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     let known = MIGRATIONS_SLICE.len() as u32;
     if found <= known {
