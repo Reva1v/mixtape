@@ -38,8 +38,11 @@ build is tried there first (owner, 2026-12-30). On the clean version commit, fro
 2. **Try it**, about 3 minutes, silent, on copies of the data. The owner's island is away for that time: ask first when
    the owner is at the PC.
    ```powershell
-   pwsh D:\Projects\Droplet-projects\droplet-island\tools\mixtape-try\try.ps1 -Package <scratchpad>/pkg [-Previous <the last version's package>]
+   pwsh D:\Projects\Droplet-projects\droplet-island\tools\mixtape-try\try.ps1 -Package <scratchpad>/pkg [-Previous <the last version's package>] -Island "$env:LOCALAPPDATA\droplet-measure\mixtape-try\island\droplet-island.exe"
    ```
+   `-Island` is a ready debug island kept for these trials (owner, 2026-12-31: a release does not wait for an island build or
+   for another session's checks). Renew it only when the trial fails because it is too old: copy `droplet-island.exe` and the
+   `*.dll` beside it from the island's `target\debug`.
    It checks the install, the buttons' speed, memory, CPU, size, that nothing is left running, and with `-Previous` the
    update while a track plays. Keep each version's package for the next `-Previous`. A `FAIL` line is fixed here and the
    trial repeated on the new commit.
