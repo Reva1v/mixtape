@@ -362,7 +362,7 @@
             <div class="mt-4 rounded-lg bg-fill-2 py-3.5 text-center">
               <output
                 class="font-mono text-[32px] leading-none font-semibold tracking-[0.12em] text-ink select-all"
-                aria-label={t.connect.codeLabel}>{waiting.code || " "}</output
+                aria-label={t.connect.codeLabel}>{waiting.code || "\u00a0"}</output
               >
             </div>
             <p class="mt-2 text-center text-[12px] leading-snug break-all text-ink-3 select-all">

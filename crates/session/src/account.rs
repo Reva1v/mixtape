@@ -8,7 +8,7 @@ use mixtape_library::settings;
 use mixtape_yt::api::YtMusic;
 use mixtape_yt::auth::Cookies;
 use mixtape_yt::google::GoogleSession;
-use mixtape_yt::innertube::Credentials;
+use mixtape_yt::innertube::{Credentials, InnerTube};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -384,7 +384,9 @@ pub fn status(st: &Session) -> AccountStatus {
 /// Checks the cookies against YouTube, then stores them sealed.
 pub async fn connect(st: &Session, text: &str) -> Result<AccountStatus, AppError> {
     let cookies = Cookies::parse(text)?;
-    let account = check(st, Credentials::Cookies(Arc::new(cookies))).await.map_err(|e| match e {
+    // The person took the other way: the browser's answer is not waited for any more.
+    st.browser_login.cancel();
+    let (account, generation) = check(&st.yt, Credentials::Cookies(Arc::new(cookies))).await.map_err(|e| match e {
         mixtape_yt::YtError::Auth => AppError::new(
             ErrorKind::Auth,
             tr(
@@ -395,7 +397,9 @@ pub async fn connect(st: &Session, text: &str) -> Result<AccountStatus, AppError
         ),
         e => e.into(),
     })?;
-    keep(st)?;
+    if !keep(st, generation)? {
+        return Ok(status(st));
+    }
     // A fresh jar starts its 10-minute cycle at once.
     if let Err(e) = st.yt.rotate().await {
         tracing::debug!(error = %e, "new YouTube session not refreshed");
@@ -406,7 +410,7 @@ pub async fn connect(st: &Session, text: &str) -> Result<AccountStatus, AppError
 
 /// The same for a session the person allowed in their browser.
 pub async fn connect_google(st: &Session, session: GoogleSession) -> Result<AccountStatus, AppError> {
-    let account = check(st, Credentials::Google(Arc::new(session))).await.map_err(|e| match e {
+    let (account, generation) = check(&st.yt, Credentials::Google(Arc::new(session))).await.map_err(|e| match e {
         mixtape_yt::YtError::Auth | mixtape_yt::YtError::Unavailable(_) => AppError::new(
             ErrorKind::Auth,
             tr(
@@ -417,30 +421,45 @@ pub async fn connect_google(st: &Session, session: GoogleSession) -> Result<Acco
         ),
         e => e.into(),
     })?;
-    keep(st)?;
+    if !keep(st, generation)? {
+        return Ok(status(st));
+    }
     show(st, account).await
 }
 
-/// Asks YouTube for the account of `new`; the sign-in there was comes back if it refuses.
-async fn check(st: &Session, new: Credentials) -> mixtape_yt::Result<mixtape_yt::api::Account> {
-    let previous = st.yt.credentials();
-    st.yt.set_credentials(Some(new));
-    let account = st.yt.account().await;
-    if account.is_err() {
-        st.yt.set_credentials(previous);
+/// Asks YouTube for the account of `new`, which stays on the client; if it refuses, the sign-in
+/// there was comes back, unless the person signed out or in again meanwhile. With the account
+/// comes the client's generation `new` belongs to.
+async fn check(
+    yt: &InnerTube,
+    new: Credentials,
+) -> mixtape_yt::Result<(mixtape_yt::api::Account, u64)> {
+    let previous = yt.credentials();
+    yt.set_credentials(Some(new));
+    let generation = yt.generation();
+    match yt.account().await {
+        Ok(account) => Ok((account, generation)),
+        Err(e) => {
+            if yt.generation() == generation {
+                yt.set_credentials(previous);
+            }
+            Err(e)
+        }
     }
-    account
 }
 
-/// Stores the checked sign-in and starts using it.
-fn keep(st: &Session) -> Result<(), AppError> {
+/// Stores the checked sign-in and starts using it; false if the person signed out meanwhile.
+fn keep(st: &Session, generation: u64) -> Result<bool, AppError> {
+    if st.yt.generation() != generation {
+        return Ok(false);
+    }
     // As the client holds it: the check may already have refreshed it.
     let saved = st.yt.credentials();
     if let Some(saved) = &saved {
         save(st, saved)?;
     }
     apply(st, saved);
-    Ok(())
+    Ok(true)
 }
 
 /// The name and picture for the interface.
@@ -467,6 +486,8 @@ async fn show(st: &Session, account: mixtape_yt::api::Account) -> Result<Account
 }
 
 pub fn disconnect(st: &Session) -> Result<(), AppError> {
+    // An attempt still waiting for the browser must not sign back in.
+    st.browser_login.cancel();
     st.downloads.pause();
     apply(st, None);
     let _ = std::fs::remove_file(sealed_path(st));
