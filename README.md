@@ -100,7 +100,7 @@ The app talks to these services, and only for the feature named:
 | Service | When | What is sent |
 |---|---|---|
 | YouTube Music (`music.youtube.com`, `googlevideo.com`, Google image hosts) | browsing, playback, downloads, likes | your YouTube cookies, what you open, search and play |
-| Google sign-in (`accounts.google.com`) | **Connect** in Settings | your login, in a private window of the app |
+| Google sign-in (`accounts.google.com`) | **Connect** in Settings | your login, in a window of the app; it remembers the Google account (`webview-accounts`) until you press **Disconnect** |
 | LRCLIB (`lrclib.net`) | opening lyrics | title, artist, album and duration of the track |
 | Last.fm (`ws.audioscrobbler.com`) | only once you connect Last.fm | the tracks you play (scrobbles, «now playing») |
 | Discord (local Rich Presence, no network from the app) | only with the Discord status turned on and Discord running | title, artist, cover link and time, to your Discord client |
