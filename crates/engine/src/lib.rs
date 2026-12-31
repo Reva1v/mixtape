@@ -63,6 +63,18 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String
     })
 }
 
+/// The version before this start failed and may have migrated the library past what this one opens.
+/// A failure is only logged: the session then says why the library does not open.
+fn restore_library() {
+    use mixtape_library::{DataPaths, rollback};
+    let restored = DataPaths::default_root().map(|root| rollback::restore(&root.join("mixtape.db")));
+    match restored {
+        Ok(Ok(outcome)) => tracing::info!(?outcome, "engine: after a rollback"),
+        Ok(Err(e)) => tracing::warn!(error = %e, "engine: the library's copy was not put back"),
+        Err(e) => tracing::warn!(error = %e, "engine: no data folder"),
+    }
+}
+
 /// Makes the pipe, opens the session and serves the island until it leaves; never returns.
 pub fn run(context: tauri::Context, args: Args) {
     // The pipe first: the island may connect while the session opens, and a taken name
@@ -78,6 +90,9 @@ pub fn run(context: tauri::Context, args: Args) {
         }
     };
     log::start();
+    if args.after_rollback {
+        restore_library();
+    }
     if let Err(e) = window::identify() {
         tracing::warn!(error = %e, "engine: no application id");
     }

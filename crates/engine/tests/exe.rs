@@ -87,9 +87,14 @@ struct Island {
 impl Island {
     /// An engine, connected; nothing sent yet.
     async fn connect(data: &Path, envs: &[(&str, String)]) -> Self {
+        Self::connect_with(data, envs, &[]).await
+    }
+
+    async fn connect_with(data: &Path, envs: &[(&str, String)], more: &[&str]) -> Self {
         let name = pipe_name();
         let parent = std::process::id().to_string();
-        let engine = Engine::start(data, &["--pipe", &name, "--parent", &parent], envs);
+        let args = [&["--pipe", &name, "--parent", &parent], more].concat();
+        let engine = Engine::start(data, &args, envs);
         let end = Instant::now() + Duration::from_secs(30);
         let pipe = loop {
             match ClientOptions::new().open(&name) {
@@ -519,4 +524,27 @@ async fn a_newer_library_fails_the_session_and_stays_as_it_is() {
     island.wait(|m| *m == json!({"t": "pong", "n": 1})).await;
     island.quit().await;
     assert_eq!(std::fs::read(&db_path).unwrap(), before);
+}
+
+/// The version before this one raised the library past it and failed: the island starts this one with
+/// `--after-rollback`, and it takes back the copy made before that migration.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_rollback_the_library_comes_back_from_its_copy() {
+    let data = tempfile::tempdir().unwrap();
+    let db_path = mixtape_library::paths::DataPaths::at(data.path())
+        .unwrap()
+        .db;
+    drop(mixtape_library::db::open_writer(&db_path).unwrap());
+    std::fs::copy(&db_path, data.path().join("mixtape.db.schema-16.bak")).unwrap();
+    {
+        let db = mixtape_library::db::open_writer(&db_path).unwrap();
+        db.execute_batch("PRAGMA user_version = 9999; UPDATE schema_compat SET min_known = 9999;")
+            .unwrap();
+    }
+    let mut island = Island::connect_with(data.path(), &[], &["--after-rollback"]).await;
+    island.hello(false).await;
+    assert_eq!(island.next().await["t"], "hello");
+    assert_eq!(island.next().await, json!({"t": "ready"}));
+    island.quit().await;
+    assert!(data.path().join("mixtape.db.newer.bak").is_file());
 }
