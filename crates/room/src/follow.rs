@@ -1,4 +1,6 @@
-//! A guest's correction rules (design.md, section 7): no speed changes, only jumps.
+//! A guest's correction rules (specs/024): up to [`NUDGE_UP_TO_MS`] away he is brought back by a
+//! slight change of speed ([`Follow::speed`]), which nobody hears; only further away by a jump,
+//! which is a break in the sound.
 //!
 //! The caller owns the player and the plans:
 //! - it keeps the newest plan ([`plan::accept`](crate::plan::accept));
@@ -7,7 +9,8 @@
 //! - otherwise it calls [`Follow::step`] a few times a second with the position heard of the
 //!   plan's item, or `None` while that item is not audible (loading, stalled, not there yet);
 //! - when the player moves on to the next item by itself (gapless), `step` sees the plan's item
-//!   change and fixes what is left of the difference there.
+//!   change and goes on from there;
+//! - after each of them it plays at [`Follow::speed`].
 //!
 //! All times are the guest's monotonic milliseconds; `offset_ms` turns them into common time
 //! ([`Estimate::offset_ms`](crate::clock::Estimate::offset_ms)). A difference is positive when
@@ -18,19 +21,26 @@ use std::collections::VecDeque;
 
 /// Playback before the first check after a start or a jump.
 pub const SETTLE_MS: u64 = 1_000;
-/// The first check jumps above this. Also: a command moving the plan by more than this is
-/// followed at once, and a guest within it is in sync.
+/// The furthest a guest is brought back without a jump. A command that moves the plan by less is
+/// not followed by a jump either: it is a hiccup of the host, not somebody's seek.
+pub const NUDGE_UP_TO_MS: u64 = 1_500;
+/// The speed changes above this difference, and is back to normal below [`NUDGE_OFF_MS`].
+pub const NUDGE_ON_MS: u64 = 80;
+pub const NUDGE_OFF_MS: u64 = 30;
+/// The largest change of speed: a sixth of a semitone.
+pub const MAX_NUDGE: f32 = 0.01;
+/// A difference is taken back over this long, when the largest change allows it.
+const NUDGE_OVER_MS: f32 = 15_000.0;
+/// Samples the speed is judged by.
+const NUDGE_SAMPLES: usize = 3;
+/// A guest within this is in sync; on a pause and on going on from one he is placed above it.
 pub const SETTLE_JUMP_ABOVE_MS: u64 = 250;
 pub const SAMPLE_EVERY_MS: u64 = 1_000;
 pub const MEDIAN_OF: usize = 5;
-/// Later, the median of the last samples jumps above this.
-pub const STEADY_JUMP_ABOVE_MS: u64 = 400;
 /// Between two corrections inside a track; twice as long after each, up to
 /// [`MAX_JUMP_SPACING_MS`]: one who cannot keep up is not chased from silence to silence.
 pub const JUMP_SPACING_MS: u64 = 10_000;
 pub const MAX_JUMP_SPACING_MS: u64 = 160_000;
-/// Smaller differences above this are fixed at the next track border.
-pub const BORDER_FIX_ABOVE_MS: u64 = 80;
 /// Corrections that did not help before the guest is left alone.
 pub const MAX_FAILED: u8 = 3;
 /// The longest start delay believed.
@@ -52,7 +62,7 @@ pub enum Correction {
 enum Launch {
     /// The caller loads an item.
     Load,
-    /// Somebody's seek, or the fix at a track border.
+    /// Somebody's seek, or a track border too far away.
     Command,
     Correction,
 }
@@ -85,6 +95,7 @@ pub struct Follow {
     unsynced: bool,
     load_delay: Option<u64>,
     seek_delay: Option<u64>,
+    speed: f32,
 }
 
 impl Default for Follow {
@@ -103,6 +114,7 @@ impl Default for Follow {
             unsynced: false,
             load_delay: None,
             seek_delay: None,
+            speed: 1.0,
         }
     }
 }
@@ -171,21 +183,20 @@ impl Follow {
         match self.plan.replace(plan.clone()) {
             None => self.phase = fresh,
             Some(old) if old.item != plan.item => {
-                // The track border: the last chance to remove what is left without being heard.
                 let left = measured.or(self.difference);
                 self.corrections = 0;
                 self.forget();
                 self.phase = fresh;
                 if plan.playing
                     && !self.unsynced
-                    && left.is_some_and(|d| d.unsigned_abs() > BORDER_FIX_ABOVE_MS)
+                    && left.is_some_and(|d| d.unsigned_abs() > NUDGE_UP_TO_MS)
                 {
                     return self.jump(now_ms, expected, Launch::Command);
                 }
             }
             Some(old)
                 if old.playing != plan.playing
-                    || old.position(common).abs_diff(expected) > SETTLE_JUMP_ABOVE_MS =>
+                    || old.position(common).abs_diff(expected) > NUDGE_UP_TO_MS =>
             {
                 // Somebody paused, resumed or moved.
                 self.forget();
@@ -198,7 +209,12 @@ impl Follow {
                     return self.jump(now_ms, expected, Launch::Command);
                 }
             }
-            Some(_) => {}
+            Some(old) => {
+                // What was measured against the old place says nothing of the new one.
+                if old.position(common).abs_diff(expected) > NUDGE_ON_MS {
+                    self.window.clear();
+                }
+            }
         }
 
         if !plan.playing {
@@ -214,6 +230,7 @@ impl Follow {
         let Some(d) = measured else {
             // Silent: measure anew once it is back.
             self.window.clear();
+            self.speed = 1.0;
             self.phase = match self.phase {
                 Phase::Settling { launch, .. } => Phase::Settling {
                     launch,
@@ -282,6 +299,24 @@ impl Follow {
         self.unsynced
     }
 
+    /// How fast to play now: 1, or up to [`MAX_NUDGE`] away from it.
+    #[must_use]
+    pub fn speed(&self) -> f32 {
+        self.speed
+    }
+
+    /// Chooses the speed for a difference; positive is ahead, so slower.
+    fn nudge(&mut self, d: i64) {
+        let away = d.unsigned_abs();
+        let limit = if self.speed == 1.0 { NUDGE_ON_MS } else { NUDGE_OFF_MS };
+        if away <= limit {
+            self.speed = 1.0;
+            return;
+        }
+        let by = (away as f32 / NUDGE_OVER_MS).min(MAX_NUDGE);
+        self.speed = if d > 0 { 1.0 - by } else { 1.0 + by };
+    }
+
     /// The latest difference (median), for the guest's status.
     #[must_use]
     pub fn difference_ms(&self) -> Option<i64> {
@@ -303,6 +338,7 @@ impl Follow {
     fn forget(&mut self) {
         self.window.clear();
         self.difference = None;
+        self.speed = 1.0;
     }
 
     fn first_check(
@@ -319,7 +355,8 @@ impl Follow {
         self.window.clear();
         self.window.push_back(d);
         self.difference = Some(d);
-        if d.unsigned_abs() <= SETTLE_JUMP_ABOVE_MS {
+        self.nudge(d);
+        if d.unsigned_abs() <= NUDGE_UP_TO_MS {
             self.failed = 0;
             self.unsynced = false;
             return Correction::Nothing;
@@ -350,16 +387,16 @@ impl Follow {
             return Correction::Nothing;
         };
         self.difference = Some(median);
+        if self.window.len() >= NUDGE_SAMPLES {
+            self.nudge(median);
+        }
         if self.window.len() < MEDIAN_OF {
             return Correction::Nothing;
         }
-        if median.unsigned_abs() <= SETTLE_JUMP_ABOVE_MS {
+        if median.unsigned_abs() <= NUDGE_UP_TO_MS {
             self.failed = 0;
             self.unsynced = false;
-        } else if median.unsigned_abs() > STEADY_JUMP_ABOVE_MS
-            && !self.unsynced
-            && self.may_jump(now_ms)
-        {
+        } else if !self.unsynced && self.may_jump(now_ms) {
             return self.jump(now_ms, expected, Launch::Correction);
         }
         Correction::Nothing

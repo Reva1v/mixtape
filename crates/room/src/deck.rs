@@ -61,6 +61,8 @@ pub trait GuestDeck {
     fn play(&self);
     fn pause(&self);
     fn seek(&self, ms: u64);
+    /// Plays slightly faster or slower, 1 being as it is.
+    fn set_speed(&self, speed: f32);
     fn describe(&self, tracks: &[TrackId]) -> Vec<TrackInfo>;
 }
 

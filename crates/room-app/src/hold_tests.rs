@@ -133,7 +133,8 @@ async fn a_held_guest_stops_alone() {
     let (host, guest) = listening().await;
     assert!(call(&guest, RoomState::system_pause).await);
     assert!(guest.state.is_held() && status(&*guest).held);
-    assert_eq!(guest.status(), Status::Paused);
+    // A word of the engine said before the pause may still be on its way.
+    until("paused", || guest.status() == Status::Paused).await;
     a_while().await;
     assert_eq!((host.status(), guest.status()), (Status::Playing, Status::Paused));
     assert!(status(&*guest).can_control, "his rights changed nothing");

@@ -92,6 +92,8 @@ fn fake(tracks: std::ops::Range<usize>) -> Arc<Fake> {
     let (side, _rx, _deck) = side(tracks.clone());
     side.player.play_tracks(tracks.map(super::tests::id).collect(), 0, QueueContext::Library);
     assert_eq!(side.player.current_track().unwrap().id, super::tests::id(first));
+    // Most tests look at the door; those of the open one turn this off.
+    identity::set_asks_first(&side.db, true);
     Arc::new(Fake {
         state: RoomState::default(),
         side,
@@ -160,7 +162,9 @@ async fn a_second_room_is_refused_while_one_is_open() {
     let link = invite_link(&*s).unwrap();
     assert!(invite.contains(&link) && link.starts_with("https://"));
     assert_eq!(open(s.clone(), "Ivan".into()).await.unwrap_err().kind, ErrorKind::Invalid);
-    assert_eq!(join(s.clone(), invite, "Anna".into()).await.unwrap_err().kind, ErrorKind::Invalid);
+    let other = Invite { host_key: [5; 32], secret: [6; 16], relay: None, host_name: None, hidden: true }.link().unwrap();
+    assert!(!check_here(&*s, &other).unwrap().current);
+    assert_eq!(join(s.clone(), other, "Anna".into()).await.unwrap_err().kind, ErrorKind::Invalid);
     assert_eq!(status(&*s).phase, RoomPhase::Hosting, "the open one stays");
     quit(&s).await;
     assert_eq!(invite_link(&*s), None);
@@ -279,4 +283,122 @@ async fn the_code_is_the_hosts_invitation_link_alone() {
     quit(&guest).await;
     quit(&host).await;
     assert_eq!(invite_qr(&*host).unwrap(), None, "gone with the room");
+}
+
+// ---------- specs/024 ----------
+
+/// A room whose invitation is enough, with a guest in it.
+async fn inside() -> (Arc<Fake>, Arc<Fake>, String) {
+    let (host, guest) = two();
+    identity::set_asks_first(&host.side.db, false);
+    let invite = open_findable(&host, &guest).await.invite.unwrap();
+    join(guest.clone(), invite.clone(), "Anna".into()).await.unwrap();
+    until("following", || status(&*guest).phase == RoomPhase::Following).await;
+    (host, guest, invite)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_invitation_lets_in_and_the_door_is_remembered() {
+    let (host, guest, _) = inside().await;
+    assert!(!status(&*host).ask_first);
+    host.state.ask_first(true);
+    until("the door", || status(&*host).ask_first).await;
+    assert_eq!(status(&*guest).phase, RoomPhase::Following, "who is in stays in");
+    quit(&guest).await;
+    quit(&host).await;
+    assert!(open_findable(&host, &guest).await.ask_first, "also in the next room");
+    quit(&host).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_invitation_again_changes_nothing() {
+    let (host, guest, invite) = inside().await;
+    assert!(check_here(&*guest, &invite).unwrap().current);
+    assert!(check_here(&*host, &invite).unwrap().current, "his own room");
+    let shown = guest.views().len();
+    let view = join(guest.clone(), invite.clone(), "Anna".into()).await.unwrap();
+    assert_eq!(view.phase, RoomPhase::Following);
+    assert_eq!(join(host.clone(), invite.clone(), "Ivan".into()).await.unwrap().phase, RoomPhase::Hosting);
+    assert!(guest.views()[shown..].iter().all(|v| v.phase == RoomPhase::Following), "not shown anew");
+    assert_eq!(status(&*host).members.len(), 2);
+    quit(&guest).await;
+    assert!(!check_here(&*guest, &invite).unwrap().current, "left");
+    quit(&host).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_that_comes_again_takes_its_old_place() {
+    let (host, guest, invite) = inside().await;
+    let id = status(&*host).members[1].id;
+    // Another app on the same library: the first one was killed and said no goodbye.
+    let twin = Arc::new(Fake {
+        state: RoomState::default(),
+        side: side(200..203).0,
+        runtime: Handle::current(),
+        off: AtomicBool::new(false),
+        views: Mutex::default(),
+        completed: Mutex::default(),
+        give_up_at: Mutex::default(),
+        network: Mutex::new(guest.network.lock().unwrap().clone()),
+        direct: AtomicBool::new(false),
+    });
+    let seed: [u8; 32] = mixtape_library::settings::get(&guest.side.db, "room_seed").unwrap().unwrap();
+    mixtape_library::settings::set(&twin.side.db, "room_seed", &seed).unwrap();
+    join(twin.clone(), invite, "Anna again".into()).await.unwrap();
+    until("in again", || status(&*twin).phase == RoomPhase::Following).await;
+    until("the new name", || status(&*host).members.get(1).is_some_and(|m| m.name == "Anna again")).await;
+    let members = status(&*host).members;
+    assert_eq!((members.len(), members[1].id), (2, id));
+    assert!(status(&*host).requests.is_empty());
+    for s in [&twin, &guest, &host] {
+        quit(s).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_that_answers_late_is_still_reached() {
+    let (host, guest) = two();
+    identity::set_asks_first(&host.side.db, false);
+    let text = open_findable(&host, &guest).await.invite.unwrap();
+    // Nobody is there at first: the address leads nowhere.
+    let there = guest.network.lock().unwrap().host_at.take().unwrap();
+    let nowhere = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    guest.network.lock().unwrap().host_at = Some(nowhere.local_addr().unwrap());
+    let to = there;
+    nowhere.set_nonblocking(true).unwrap();
+    // A door that lets packets through after three seconds.
+    let pipe = tokio::net::UdpSocket::from_std(nowhere).unwrap();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let (mut buf, mut from) = ([0; 2048], None);
+        while let Ok((n, who)) = pipe.recv_from(&mut buf).await {
+            if who == to {
+                if let Some(g) = from {
+                    let _ = pipe.send_to(&buf[..n], g).await;
+                }
+            } else {
+                from = Some(who);
+                let _ = pipe.send_to(&buf[..n], to).await;
+            }
+        }
+    });
+    join(guest.clone(), text, "Anna".into()).await.unwrap();
+    until("in", || status(&*guest).phase == RoomPhase::Following).await;
+    quit(&guest).await;
+    quit(&host).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_join_given_up_between_two_tries_connects_to_nothing() {
+    let (host, guest) = two();
+    let text = open_findable(&host, &guest).await.invite.unwrap();
+    let nowhere = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    guest.network.lock().unwrap().host_at = Some(nowhere.local_addr().unwrap());
+    let joining = tokio::spawn(join(guest.clone(), text, "Anna".into()));
+    until("connecting", || status(&*guest).phase == RoomPhase::Connecting).await;
+    quit(&guest).await;
+    let view = tokio::time::timeout(Duration::from_secs(15), joining).await.unwrap().unwrap().unwrap();
+    assert_eq!(view, RoomView::default());
+    assert!(!guest.state.is_open());
+    quit(&host).await;
 }

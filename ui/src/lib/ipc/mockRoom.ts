@@ -108,6 +108,7 @@ export function createRoomMock(
     members: [],
     requests: [],
     hostOnly: false,
+    askFirst: false,
     canControl: true,
     unsynced: false,
     unavailable: false,
@@ -137,8 +138,8 @@ export function createRoomMock(
   const starts: Partial<Record<RoomScene, () => RoomView>> = {
     opening: () => ({ ...none, phase: "opening" }),
     hosting: full,
-    requests: () => ({ ...full(), requests: [{ id: 7, name: w.max }] }),
-    badge: () => ({ ...full(), requests: [{ id: 7, name: w.max }] }),
+    requests: () => ({ ...full(), askFirst: true, requests: [{ id: 7, name: w.max }] }),
+    badge: () => ({ ...full(), askFirst: true, requests: [{ id: 7, name: w.max }] }),
     connecting: () => ({ ...none, phase: "connecting", hostName: w.sasha }),
     waiting: () => ({ ...none, phase: "waiting", hostName: w.sasha }),
     following,
@@ -149,6 +150,7 @@ export function createRoomMock(
     long: () => ({
       ...full(),
       members: [member(1, w.sasha, { host: true, me: true }), member(2, w.long, { state: "unavailable", relay: true }), member(3, w.anya, { state: "offline" })],
+      askFirst: true,
       requests: [{ id: 7, name: w.long }],
       addedBy: { "1": w.long, "3": w.anya },
     }),
@@ -180,7 +182,7 @@ export function createRoomMock(
       case "room_open":
         stop();
         later(900, () => set({ ...hosting(), members: [member(1, String(args.name), { host: true, me: true })] }));
-        later(4000, () => set({ ...view, requests: [{ id: 7, name: w.max }] }));
+        later(4000, () => set(view.askFirst ? { ...view, requests: [{ id: 7, name: w.max }] } : { ...view, members: [...view.members, member(7, w.max)] }));
         view = { ...none, phase: "opening" };
         send(view);
         return answer(view);
@@ -190,7 +192,7 @@ export function createRoomMock(
       case "room_check": {
         const text = String(args.text);
         if (!/mixtape\/?#room=[\w-]{8,}/i.test(text)) throw { kind: "invalid", message: w.damaged };
-        return answer({ hostName: w.sasha, hidden: true });
+        return answer({ hostName: w.sasha, hidden: true, current: view.phase !== "none" });
       }
       case "room_join": {
         stop();
@@ -220,6 +222,12 @@ export function createRoomMock(
       case "room_rights":
         set({ ...view, hostOnly: !!args.hostOnly });
         return answer();
+      case "room_ask": {
+        const on = !!args.on;
+        const waiting = on ? [] : view.requests.map((r) => member(r.id, r.name, { state: "loading" }));
+        set({ ...view, askFirst: on, requests: on ? view.requests : [], members: [...view.members, ...waiting] });
+        return answer();
+      }
     }
     return undefined;
   };

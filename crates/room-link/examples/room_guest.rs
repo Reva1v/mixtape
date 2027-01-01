@@ -29,6 +29,7 @@ impl GuestDeck for Deaf {
     fn play(&self) {}
     fn pause(&self) {}
     fn seek(&self, _ms: u64) {}
+    fn set_speed(&self, _speed: f32) {}
     fn describe(&self, _tracks: &[TrackId]) -> Vec<TrackInfo> {
         Vec::new()
     }

@@ -254,7 +254,7 @@ fn run(seed: u64, network: Network, host_fast: bool) -> Report {
             guest.loading_until = None;
         }
         if guest.loading_until.is_none() && guest.playing && guest.item != usize::MAX {
-            guest.pos += dt * (1.0 - drift);
+            guest.pos += dt * (1.0 - drift) * f64::from(follow.speed());
             // Gapless: the next track is prepared.
             if guest.pos >= tracks.length[guest.item] as f64 {
                 guest.pos -= tracks.length[guest.item] as f64;

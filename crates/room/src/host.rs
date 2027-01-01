@@ -5,7 +5,7 @@
 //! opened, which is the common time.
 
 use crate::deck::{HostDeck, Note, Playing};
-use crate::follow::SETTLE_JUMP_ABOVE_MS;
+use crate::follow::{NUDGE_UP_TO_MS, SETTLE_JUMP_ABOVE_MS};
 use crate::limits::{TokenBucket, Verdict};
 use crate::plan::Plan;
 use crate::wire::{
@@ -20,6 +20,11 @@ pub type Conn = u32;
 pub const HELLO_MS: u64 = 10_000;
 /// Waiting to be let in.
 pub const ADMIT_MS: u64 = 5 * 60_000;
+/// Somebody who was not let in may ask again after this.
+pub const DECLINED_MS: u64 = 30_000;
+/// The host's player catches up with the room after a stall at most this often; otherwise the
+/// room waits for him.
+const CATCH_UP_EVERY_MS: u64 = 60_000;
 /// A member who lost the connection keeps his place.
 pub const AWAY_MS: u64 = 2 * 60_000;
 pub const PLAN_EVERY_MS: u64 = 10_000;
@@ -101,6 +106,13 @@ pub struct Host {
     strangers: HashMap<Conn, Stranger>,
     guests: Vec<Guest>,
     removed: HashSet<[u8; 32]>,
+    /// Not let in, and when.
+    declined: HashMap<[u8; 32], u64>,
+    /// New people wait for the host; otherwise the invitation is enough.
+    ask_first: bool,
+    /// Where the sound ran dry, while it is.
+    stalled: Option<u64>,
+    caught_up: Option<u64>,
     next_id: u32,
     ticked: u64,
     /// Closed for silence: not waited for.
@@ -130,6 +142,10 @@ impl Host {
             strangers: HashMap::new(),
             guests: Vec::new(),
             removed: HashSet::new(),
+            declined: HashMap::new(),
+            ask_first: false,
+            stalled: None,
+            caught_up: None,
             next_id: HOST_ID,
         }
     }
@@ -175,6 +191,11 @@ impl Host {
     #[must_use]
     pub fn rights(&self) -> Rights {
         self.rights
+    }
+
+    #[must_use]
+    pub fn asks_first(&self) -> bool {
+        self.ask_first
     }
 
     #[must_use]
@@ -300,6 +321,7 @@ impl Host {
             g.away_since = None;
             g.heard = now;
             g.beats = beats;
+            g.name = tidy(&name);
             g.state = Listening::Loading;
             g.bucket = TokenBucket::new(now);
             self.strangers.remove(&conn);
@@ -309,8 +331,19 @@ impl Host {
             out.push(Out::Changed);
             return out;
         }
+        if self.declined.get(&key).is_some_and(|at| now.saturating_sub(*at) < DECLINED_MS) {
+            return self.refuse(conn, Refusal::Removed);
+        }
         if self.guests.len() + 1 >= MAX_MEMBERS {
             return self.refuse(conn, Refusal::Full);
+        }
+        // The same device knocked before: one request, over the newer connection.
+        let before: Vec<Conn> =
+            self.strangers.iter().filter(|(c, s)| **c != conn && s.key == key && s.name.is_some()).map(|(c, _)| *c).collect();
+        let mut out: Vec<Out> = Vec::new();
+        for old in &before {
+            self.strangers.remove(old);
+            out.push(Out::Close(*old));
         }
         let name = tidy(&name);
         if let Some(s) = self.strangers.get_mut(&conn) {
@@ -318,11 +351,16 @@ impl Host {
             s.since = now;
             s.beats = beats;
         }
-        vec![
-            Out::Send(conn, Message::Wait { rev: REVISION }),
-            Out::Note(Note::Knock(name)),
-            Out::Changed,
-        ]
+        if !self.ask_first {
+            out.extend(self.admit(now, conn, true));
+            return out;
+        }
+        out.push(Out::Send(conn, Message::Wait { rev: REVISION }));
+        if before.is_empty() {
+            out.push(Out::Note(Note::Knock(name)));
+        }
+        out.push(Out::Changed);
+        out
     }
 
     fn refuse(&mut self, conn: Conn, reason: Refusal) -> Vec<Out> {
@@ -345,7 +383,7 @@ impl Host {
         }
         if !allow {
             if let Some(s) = self.strangers.get(&id) {
-                self.removed.insert(s.key);
+                self.declined.insert(s.key, now);
             }
             return self.refuse(id, Refusal::Removed);
         }
@@ -401,6 +439,21 @@ impl Host {
         self.rights = rights;
         let mut out = self.broadcast_state();
         out.push(Out::Changed);
+        out
+    }
+
+    /// Whether new people wait to be let in. Turned off, those who wait come in.
+    pub fn set_ask_first(&mut self, now: u64, on: bool) -> Vec<Out> {
+        if on == self.ask_first {
+            return Vec::new();
+        }
+        self.ask_first = on;
+        let mut out = vec![Out::Changed];
+        if !on {
+            for k in self.knocks() {
+                out.extend(self.admit(now, k.id, true));
+            }
+        }
         out
     }
 
@@ -545,7 +598,8 @@ impl Host {
                 whole = true;
             }
         }
-        let planned = self.plan_from(now, &spot);
+        let caught_up = self.catch_up(now, &spot, deck);
+        let planned = if caught_up { self.plan.clone() } else { self.plan_from(now, &spot) };
         let kept = match (&self.plan, &planned) {
             (None, None) => true,
             (Some(old), Some(new)) => same_course(old, new, now),
@@ -569,6 +623,7 @@ impl Host {
             out.extend(self.broadcast_state());
         } else if !kept || now.saturating_sub(self.plan_sent) >= PLAN_EVERY_MS {
             if kept
+                && !caught_up
                 && let Some(p) = self.plan_from(now, &spot)
             {
                 // The same course, measured again.
@@ -581,6 +636,43 @@ impl Host {
             }
         }
         out
+    }
+
+    /// After a stall of his own the host goes on where the others are by now, instead of moving
+    /// them back. `true` when his player was told to.
+    fn catch_up(&mut self, now: u64, spot: &crate::deck::Spot, deck: &dyn HostDeck) -> bool {
+        let Some(plan) = self.plan.as_ref().filter(|p| p.playing && Some(p.item) == spot.item && !spot.live) else {
+            self.stalled = None;
+            return false;
+        };
+        let common = plan.position(now);
+        match spot.state {
+            Playing::Stalled | Playing::Loading => {
+                self.stalled.get_or_insert(spot.pos_ms);
+                return false;
+            }
+            Playing::Playing if !spot.heard => return false,
+            Playing::Playing => {}
+            _ => {
+                self.stalled = None;
+                return false;
+            }
+        }
+        let Some(from) = self.stalled.take() else { return false };
+        let lag = common.saturating_sub(spot.pos_ms);
+        // Somewhere else than where it ran dry: somebody moved it meanwhile.
+        let same_place = spot.pos_ms.abs_diff(from) <= NUDGE_UP_TO_MS;
+        let room_left = spot.duration_ms == 0 || common.saturating_add(crate::BORDER_MS) < spot.duration_ms;
+        let lately = self.caught_up.is_some_and(|at| now.saturating_sub(at) < CATCH_UP_EVERY_MS);
+        // Alone, he loses nothing of his track.
+        let heard_by_others = self.guests.iter().any(|g| g.conn.is_some());
+        tracing::info!(lag_ms = lag, "the room's host ran dry and is back");
+        if lag <= NUDGE_UP_TO_MS || !same_place || !room_left || lately || !heard_by_others {
+            return false;
+        }
+        self.caught_up = Some(now);
+        deck.seek(common);
+        true
     }
 
     fn plan_from(&self, now: u64, spot: &crate::deck::Spot) -> Option<Plan> {

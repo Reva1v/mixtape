@@ -12,6 +12,7 @@ import {
   roomOpen,
   roomRemove,
   roomRights,
+  roomAsk,
   roomStatus,
   type RoomView,
 } from "$lib/ipc/room";
@@ -31,6 +32,7 @@ export const NO_ROOM: RoomView = {
   members: [],
   requests: [],
   hostOnly: false,
+  askFirst: false,
   canControl: true,
   unsynced: false,
   unavailable: false,
@@ -58,6 +60,7 @@ export interface RoomDeps {
   admit: (id: number, allow: boolean) => Promise<void>;
   remove: (id: number) => Promise<void>;
   rights: (hostOnly: boolean) => Promise<void>;
+  ask: (on: boolean) => Promise<void>;
   /** The «Rooms» preference; on until turned off. */
   enabled: () => boolean;
   /** The preference «Direct connection»: members may see each other's IP address. */
@@ -78,6 +81,7 @@ function defaults(): RoomDeps {
     admit: roomAdmit,
     remove: roomRemove,
     rights: roomRights,
+    ask: roomAsk,
     enabled: () => prefs.value.rooms !== false,
     direct: () => prefs.value.roomsDirect === true,
     saveEnabled: (rooms) => prefs.update({ rooms }),
@@ -260,6 +264,11 @@ export class RoomStore {
   }
   remove(id: number) {
     return this.#host(() => this.#deps.remove(id));
+  }
+  /** Whether new people wait for the host, or the invitation is enough. */
+  setAskFirst(on: boolean) {
+    if (on === this.view.askFirst) return Promise.resolve();
+    return this.#host(() => this.#deps.ask(on));
   }
   setHostOnly(hostOnly: boolean) {
     if (hostOnly === this.view.hostOnly) return Promise.resolve();

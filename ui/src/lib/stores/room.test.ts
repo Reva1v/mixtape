@@ -22,6 +22,7 @@ function setup(more: Partial<Omit<RoomDeps, "notify">> = {}) {
     admit: vi.fn(async () => {}),
     remove: vi.fn(async () => {}),
     rights: vi.fn(async () => {}),
+    ask: vi.fn(async () => {}),
     enabled: () => state.on,
     direct: () => false,
     saveEnabled: vi.fn(async (on: boolean) => void (state.on = on)),
@@ -325,5 +326,19 @@ describe("the name and the notice", () => {
     expect(shortName("Sasha")).toBe("Sasha");
     expect([...shortName("😀".repeat(40))]).toHaveLength(NAME_MAX);
     expect(shortName("a".repeat(40)).endsWith("…")).toBe(true);
+  });
+});
+
+describe("the door", () => {
+  it("is asked of the core only when it changes", async () => {
+    const { store, deps, fire } = await ready();
+    fire(view({ phase: "hosting" }));
+    await store.setAskFirst(false);
+    expect(deps.ask).not.toHaveBeenCalled();
+    await store.setAskFirst(true);
+    expect(deps.ask).toHaveBeenCalledWith(true);
+    fire(view({ phase: "hosting", askFirst: true }));
+    await store.setAskFirst(false);
+    expect(deps.ask).toHaveBeenLastCalledWith(false);
   });
 });

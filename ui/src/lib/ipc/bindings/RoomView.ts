@@ -10,7 +10,11 @@ export type RoomView = { phase: RoomPhase, hostName?: string,
 /**
  * The invitation's link, what is copied and shared (host).
  */
-invite?: string, members: Array<RoomMember>, requests: Array<RoomRequest>, hostOnly: boolean, canControl: boolean, unsynced: boolean, 
+invite?: string, members: Array<RoomMember>, requests: Array<RoomRequest>, hostOnly: boolean, 
+/**
+ * New people wait for the host to let them in (host).
+ */
+askFirst: boolean, canControl: boolean, unsynced: boolean, 
 /**
  * The current track cannot be played here.
  */

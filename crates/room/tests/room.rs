@@ -45,6 +45,9 @@ struct Sim {
     net: Option<Net>,
     /// Times the sound stopped, whatever the reason.
     gaps: u32,
+    /// What it plays per second, in thousandths above or below; fractions of a step are kept.
+    speed: i64,
+    owed: i64,
     /// No audio device: nothing is ever heard.
     mute: bool,
 }
@@ -68,6 +71,14 @@ struct Net {
 }
 
 impl Sim {
+    /// How much of the track goes by in `ms`.
+    fn played(owed: &mut i64, speed: i64, ms: u64) -> u64 {
+        *owed += ms as i64 * speed;
+        let more = *owed / 1_000;
+        *owed -= more * 1_000;
+        ms.saturating_add_signed(more)
+    }
+
     fn run_net(&mut self, ms: u64) {
         let was = self.net.as_ref().is_some_and(|n| n.sounding);
         let Some(n) = self.net.as_mut() else { return };
@@ -105,7 +116,7 @@ impl Sim {
             self.state = Playing::Stalled;
         } else {
             self.state = Playing::Playing;
-            self.pos += ms;
+            self.pos += Self::played(&mut self.owed, self.speed, ms);
         }
         if self.pos >= LONG {
             let at = self.at.unwrap_or(0);
@@ -192,7 +203,9 @@ impl Deck {
             return;
         }
         s.state = Playing::Playing;
-        s.pos += ms;
+        let speed = s.speed;
+        let played = Sim::played(&mut s.owed, speed, ms);
+        s.pos += played;
         let Some(at) = s.at else { return };
         if s.pos >= LONG {
             if at + 1 < s.queue.len() {
@@ -242,6 +255,10 @@ impl Deck {
     fn go(&self, ms: u64) {
         let mut s = self.0.borrow_mut();
         s.pos = ms;
+        // Not there yet: it will only begin elsewhere.
+        if s.state == Playing::Loading {
+            return;
+        }
         s.seeks += 1;
         s.silent = s.seek_ms;
         s.hush();
@@ -353,6 +370,9 @@ impl GuestDeck for Deck {
     fn seek(&self, ms: u64) {
         self.go(ms);
     }
+    fn set_speed(&self, speed: f32) {
+        self.0.borrow_mut().speed = ((speed - 1.0) * 100_000.0).round() as i64 / 100;
+    }
     fn describe(&self, tracks: &[TrackId]) -> Vec<TrackInfo> {
         tracks.iter().map(|t| track(t.as_str())).collect()
     }
@@ -379,6 +399,13 @@ struct Member {
     longest: u64,
 }
 
+/// A host who lets people in by hand.
+fn asking(name: &str) -> Host {
+    let mut h = Host::new(name.into(), SECRET);
+    h.set_ask_first(0, true);
+    h
+}
+
 struct Room {
     now: u64,
     host: Host,
@@ -395,7 +422,7 @@ impl Room {
     fn new(tracks: u64) -> Self {
         Self {
             now: 0,
-            host: Host::new("Host".into(), SECRET),
+            host: asking("Host"),
             deck: Deck::host(tracks),
             members: Vec::new(),
             air: Vec::new(),
@@ -580,7 +607,8 @@ impl Room {
 
     fn assert_together(&self, i: usize) {
         assert_eq!(self.members[i].deck.see().state, self.deck.see().state);
-        assert!(self.apart(i) <= 300, "{} ms apart", self.apart(i));
+        // The rest goes without a jump: `what_is_left_goes_without_a_break`.
+        assert!(self.apart(i) <= 1_000, "{} ms apart", self.apart(i));
     }
 }
 
@@ -617,7 +645,7 @@ fn a_wrong_secret_a_refusal_and_a_full_room_tell_nothing() {
     r.host_out(out);
     r.run(1_000);
     assert_eq!(r.members[no].over, Some(End::Refused(Refusal::Removed)));
-    // The same device cannot ask again.
+    // The same device cannot ask again at once.
     r.members[no].over = None;
     r.connect(no);
     r.run(1_000);
@@ -876,21 +904,57 @@ fn a_new_connection_of_a_member_replaces_the_one_that_looks_alive() {
 }
 
 #[test]
-fn a_track_that_fails_for_the_guest_is_waited_out() {
+fn a_track_that_fails_for_the_guest_is_tried_again_and_then_waited_out() {
     let mut r = Room::pair(4, 80);
+    r.deck.0.borrow_mut().queue.iter_mut().for_each(|(_, t)| t.duration_ms = Some(LONG));
     r.members[0].deck.0.borrow_mut().broken.insert(yt(2));
+    let loads = r.members[0].deck.0.borrow().loads;
     r.deck.next();
-    r.run(5_000);
+    r.run(1_500);
+    assert!(!r.members[0].guest.is_unavailable(), "not said after the first try");
+    assert_eq!(r.host.members()[1].state, Listening::Loading);
+    r.run(10_000);
     assert_eq!(r.members[0].deck.see().state, Playing::Failed);
     assert!(r.members[0].guest.is_unavailable());
     assert_eq!(r.host.members()[1].state, Listening::Unavailable);
     assert_eq!(r.deck.see().state, Playing::Playing);
-    let loads = r.members[0].deck.0.borrow().loads;
-    r.run(5_000);
-    assert_eq!(r.members[0].deck.0.borrow().loads, loads, "not tried again and again");
+    // Held there for five minutes: the tries end.
+    r.deck.set(Playing::Paused);
+    r.run(300_000);
+    assert_eq!(r.members[0].deck.0.borrow().loads - loads, 1 + guest::RETRY_MS.len() as u32);
+    r.deck.set(Playing::Playing);
     r.deck.next();
     r.run(5_000);
     r.assert_together(0);
+    assert!(!r.members[0].guest.is_unavailable());
+}
+
+#[test]
+fn a_track_that_loads_at_the_second_try_plays_at_the_common_place() {
+    let mut r = Room::pair(4, 80);
+    r.members[0].deck.0.borrow_mut().broken.insert(yt(2));
+    r.deck.next();
+    r.run(1_500);
+    assert_eq!(r.members[0].deck.see().state, Playing::Failed);
+    r.members[0].deck.0.borrow_mut().broken.clear();
+    r.run(3_000);
+    r.assert_together(0);
+    assert_eq!(r.host.members()[1].state, Listening::Listening);
+}
+
+#[test]
+fn a_new_connection_gives_a_failed_track_its_tries_back() {
+    let mut r = Room::pair(4, 80);
+    r.members[0].deck.0.borrow_mut().broken.insert(yt(2));
+    r.deck.next();
+    r.run(2_000);
+    r.deck.set(Playing::Paused);
+    r.run(200_000);
+    let loads = r.members[0].deck.0.borrow().loads;
+    r.cut(0);
+    r.connect(0);
+    r.run(4_000);
+    assert_eq!(r.members[0].deck.0.borrow().loads, loads + 1);
 }
 
 #[test]
@@ -1426,7 +1490,7 @@ fn the_host_closes_a_silent_link_and_keeps_the_place_as_after_a_cut() {
 
 /// A host with one guest let in at 0, by hand: `beats` as his greeting says.
 fn let_in_by_hand(beats: bool) -> (Host, Deck, Message) {
-    let (mut h, deck) = (Host::new("Ivan".into(), SECRET), Deck::host(3));
+    let (mut h, deck) = (asking("Ivan"), Deck::host(3));
     h.tick(0, &deck);
     h.connected(0, 1, [1; 32], false);
     let hello = Message::Hello { rev: 1, app: "0".into(), name: "a".into(), secret: Secret::new(SECRET), beats };
@@ -1553,10 +1617,10 @@ fn nobody_is_judged_while_he_waits_to_be_let_in() {
 
 // ---------- over a network (bug room-stutter) ----------
 
-/// Within what the correction rules leave inside a track.
+/// Within what is taken back without a break.
 fn near(r: &Room) {
     assert_eq!(r.members[0].deck.see().state, r.deck.see().state);
-    assert!(r.apart(0) <= 400, "{} ms apart", r.apart(0));
+    assert!(r.apart(0) <= 1_500, "{} ms apart", r.apart(0));
 }
 
 /// Host and guest who both have to fetch what they play.
@@ -1596,13 +1660,13 @@ fn a_picked_track_starts_once_for_everybody() {
 }
 
 #[test]
-fn a_hiccup_of_the_host_costs_the_guest_one_jump() {
+fn a_hiccup_of_the_host_is_not_heard_by_the_guest() {
     let mut r = online(3, 90, (900, 2_500), (900, 2_500));
     let g = r.members[0].deck.gaps();
     r.deck.dead(3_000);
     r.run(20_000);
     near(&r);
-    assert!(r.members[0].deck.gaps() - g <= 2, "{} gaps", r.members[0].deck.gaps() - g);
+    assert_eq!(r.members[0].deck.gaps() - g, 0);
 }
 
 #[test]
@@ -1649,5 +1713,194 @@ fn a_host_without_an_audio_device_keeps_nobody_waiting() {
     r.run(1_000);
     assert_ne!(r.members[0].deck.see().state, Playing::Playing);
     r.run(6_000);
+    r.assert_together(0);
+}
+
+// ---------- specs/024 ----------
+
+#[test]
+fn what_is_left_goes_without_a_break() {
+    for off in [1_400i64, -1_400, 500, -200] {
+        let mut r = Room::pair(4, 80);
+        let m = &r.members[0].deck;
+        let seeks = m.0.borrow().seeks;
+        let at = r.deck.see().pos_ms.saturating_add_signed(off);
+        m.0.borrow_mut().pos = at;
+        r.run(150_000);
+        assert!(r.apart(0) <= 100, "{off}: {} ms apart", r.apart(0));
+        assert_eq!(r.members[0].deck.0.borrow().seeks, seeks, "{off}: no jump");
+        let speed = r.members[0].deck.0.borrow().speed;
+        assert!(speed.abs() <= 4, "{off}: {speed}, near the track's own speed again");
+    }
+}
+
+#[test]
+fn a_short_stall_of_either_side_breaks_nobody_elses_sound() {
+    let mut r = online(5, 90, (900, 2_500), (900, 2_500));
+    let (h, g) = (r.deck.gaps(), r.members[0].deck.gaps());
+    let seeks = |r: &Room| (r.deck.0.borrow().seeks, r.members[0].deck.0.borrow().seeks);
+    let before = seeks(&r);
+    r.deck.dead(500);
+    r.run(70_000);
+    assert_eq!((r.deck.gaps() - h, r.members[0].deck.gaps() - g), (1, 0), "his own stall only");
+    r.members[0].deck.dead(500);
+    r.run(70_000);
+    assert_eq!((r.deck.gaps() - h, r.members[0].deck.gaps() - g), (1, 1));
+    assert_eq!(seeks(&r), before, "nobody jumped");
+    near(&r);
+}
+
+#[test]
+fn a_host_who_keeps_running_dry_does_not_jump_every_time() {
+    let mut r = online(5, 90, (900, 2_500), (900, 2_500));
+    let seeks = r.deck.0.borrow().seeks;
+    r.deck.dead(3_000);
+    r.run(12_000);
+    r.deck.dead(3_000);
+    r.run(12_000);
+    assert_eq!(r.deck.0.borrow().seeks - seeks, 1, "once a minute; then the room waits for him");
+    near(&r);
+}
+
+#[test]
+fn a_host_alone_goes_on_where_he_ran_dry() {
+    let mut r = Room::new(3);
+    r.deck = Deck::host(3).online(900, 2_500);
+    r.run(3_000);
+    r.deck.dead(3_000);
+    r.run(10_000);
+    assert_eq!(r.deck.0.borrow().seeks, 0);
+}
+
+#[test]
+fn a_seek_of_the_host_that_has_to_load_is_still_where_he_wanted_it() {
+    let mut r = online(3, 90, (900, 2_500), (900, 2_500));
+    r.deck.go(5_000);
+    r.run(6_000);
+    near(&r);
+    assert!(r.deck.see().pos_ms < 13_000);
+}
+
+#[test]
+fn the_invitation_is_enough_unless_the_host_asks() {
+    let mut r = Room::new(3);
+    r.host.set_ask_first(0, false);
+    assert!(!Host::new("Host".into(), SECRET).asks_first(), "so it is by itself");
+    r.run(1_000);
+    let a = r.join("Anna", 60, Deck::guest(700, 120));
+    r.run(1_000);
+    assert!(r.members[a].guest.is_admitted());
+    assert!(r.host.knocks().is_empty());
+    assert_eq!(r.notes, [Note::Joined("Anna".into())]);
+    // A wrong secret is no invitation.
+    let bad = r.join_with("Eve", 10, Deck::guest(0, 0), [8; 16]);
+    r.run(1_000);
+    assert_eq!(r.members[bad].over, Some(End::Refused(Refusal::Secret)));
+    // Removed is removed, though the door is open.
+    let id = r.host.members()[1].id;
+    let out = r.host.remove(id);
+    r.host_out(out);
+    r.run(500);
+    r.members[a].over = None;
+    r.connect(a);
+    r.run(500);
+    assert_eq!(r.members[a].over, Some(End::Refused(Refusal::Removed)));
+    assert_eq!(r.host.members().len(), 1);
+}
+
+#[test]
+fn those_who_wait_come_in_when_the_host_stops_asking() {
+    let mut r = Room::new(3);
+    for name in ["Anna", "Bob"] {
+        r.join(name, 20, Deck::guest(0, 0));
+    }
+    r.run(1_000);
+    assert_eq!(r.host.knocks().len(), 2);
+    let out = r.host.set_ask_first(r.now, false);
+    r.host_out(out);
+    r.run(1_000);
+    assert!(r.members.iter().all(|m| m.guest.is_admitted()));
+    assert!(r.host.set_ask_first(r.now, false).is_empty(), "nothing new");
+}
+
+/// The same device again, as after a restart of its app: everything new but the key.
+fn again(r: &mut Room, i: usize, name: &str) -> usize {
+    let n = r.join(name, 40, Deck::guest(0, 0));
+    // `join` has greeted with its own key already: greet with the device's instead.
+    let conn = r.members[n].conn.unwrap();
+    r.air.retain(|(_, _, c, _)| *c != conn);
+    let out = r.host.gone(r.now, conn);
+    r.host_out(out);
+    r.members[n].key = r.members[i].key;
+    r.connect(n);
+    n
+}
+
+#[test]
+fn a_device_that_comes_again_is_one_member_however_often() {
+    for ask in [true, false] {
+        let mut r = Room::new(3);
+        r.host.set_ask_first(0, ask);
+        let mut last = r.join("Anna", 40, Deck::guest(0, 0));
+        r.run(500);
+        r.admit_all();
+        r.run(500);
+        for n in 0..5 {
+            last = again(&mut r, last, &format!("Anna {n}"));
+            r.run(1_000);
+            assert!(r.members[last].guest.is_admitted(), "without asking: {ask}");
+            assert_eq!(r.host.members().len(), 2);
+            assert!(r.host.knocks().is_empty());
+            assert_eq!(r.host.members()[1].name, format!("Anna {n}"), "by his newest name");
+        }
+    }
+}
+
+#[test]
+fn a_device_that_knocks_twice_is_one_request() {
+    let mut r = Room::new(3);
+    let a = r.join("Anna", 40, Deck::guest(0, 0));
+    r.run(500);
+    let old = r.members[a].conn.unwrap();
+    let b = again(&mut r, a, "Anna");
+    r.run(500);
+    assert_eq!(r.host.knocks().len(), 1);
+    assert!(r.closed.contains(&old));
+    assert_eq!(r.notes, [Note::Knock("Anna".into())], "said once");
+    r.admit_all();
+    r.run(500);
+    assert!(r.members[b].guest.is_admitted());
+}
+
+#[test]
+fn somebody_declined_may_ask_again_after_half_a_minute() {
+    let mut r = Room::new(3);
+    let a = r.join("Anna", 40, Deck::guest(0, 0));
+    r.run(500);
+    let id = r.host.knocks()[0].id;
+    let out = r.host.admit(r.now, id, false);
+    r.host_out(out);
+    r.run(host::DECLINED_MS - 1_000);
+    r.members[a].over = None;
+    r.connect(a);
+    r.run(500);
+    assert!(r.host.knocks().is_empty());
+    r.run(1_000);
+    r.connect(a);
+    r.run(500);
+    assert_eq!(r.host.knocks().len(), 1);
+}
+
+#[test]
+fn a_guest_gone_for_four_minutes_comes_back_by_himself() {
+    let mut r = Room::pair(8, 60);
+    r.host.set_ask_first(r.now, false);
+    r.cut(0);
+    r.run(4 * 60_000);
+    assert_eq!(r.host.members().len(), 1, "his place was given up");
+    assert_eq!(r.members[0].over, None);
+    r.connect(0);
+    r.run(8_000);
+    assert_eq!(r.host.members().len(), 2);
     r.assert_together(0);
 }

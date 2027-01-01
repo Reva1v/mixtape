@@ -13,13 +13,16 @@ use tokio::sync::{mpsc, watch};
 const OUTBOX: usize = 64;
 const LAST_WORDS: Duration = Duration::from_secs(2);
 const PATH_EVERY: Duration = Duration::from_secs(2);
-const CONNECT: Duration = Duration::from_secs(20);
+/// One try; a good network needs half a second.
+const CONNECT: Duration = Duration::from_secs(10);
 /// A member says a few things a second at most; who says more is read slowly.
 const READ_PER_SECOND: u32 = 40;
 /// Handshakes under way.
 const DOORS: usize = 8;
-/// Between two tries to come back.
-const AGAIN: Duration = Duration::from_secs(3);
+/// Between two tries to come back: this long after the first, up to three times as long later.
+const AGAIN: Duration = Duration::from_secs(1);
+/// A first connection is tried again for this long.
+const JOIN_FOR: Duration = Duration::from_secs(45);
 
 /// Sends to one connection. Dropping it ends the connection after what was sent.
 #[derive(Clone)]
@@ -166,6 +169,36 @@ pub async fn dial(guest: &Guest, to: &Address, hello: &[u8]) -> Result<Link, mix
     }
 }
 
+/// The first connection: tried again until it stands, `None` once it is not `wanted` any more. Only
+/// an invitation that cannot be used ends it at once.
+pub async fn reach(
+    guest: &Guest,
+    to: &Address,
+    hello: &[u8],
+    wanted: impl Fn() -> bool,
+) -> Result<Option<Link>, mixtape_room_link::LinkError> {
+    let begun = tokio::time::Instant::now();
+    let mut tries = 0u32;
+    loop {
+        if !wanted() {
+            return Ok(None);
+        }
+        tries += 1;
+        match dial(guest, to, hello).await {
+            Ok(link) => {
+                tracing::info!(tries, ms = begun.elapsed().as_millis() as u64, "a room was reached");
+                return Ok(Some(link));
+            }
+            Err(e @ mixtape_room_link::LinkError::BadAddress) => return Err(e),
+            Err(e) if begun.elapsed() >= JOIN_FOR => return Err(e),
+            Err(e) => tracing::info!(tries, kind = super::text::kind(&e), "a room was not reached yet"),
+        }
+        tokio::time::sleep(AGAIN).await;
+        // Addresses, name servers and relays are looked at anew.
+        guest.network_change().await;
+    }
+}
+
 /// Keeps a guest connected: dials again each time `again` says so, until `over`.
 pub async fn stay(
     guest: Guest,
@@ -177,6 +210,7 @@ pub async fn stay(
 ) {
     let mut conn = 1u32;
     loop {
+        let mut tries = 0u32;
         tokio::select! {
             () = again.notified() => {}
             () = inbox.network() => {
@@ -203,8 +237,9 @@ pub async fn stay(
                 }
                 Err(e) => tracing::debug!(error = %e, "the room is not reached yet"),
             }
+            tries += 1;
             tokio::select! {
-                () = tokio::time::sleep(AGAIN) => {}
+                () = tokio::time::sleep(AGAIN * tries.min(3)) => {}
                 // On another network the next try need not wait.
                 () = inbox.network() => guest.network_change().await,
                 _ = over.changed() => break,

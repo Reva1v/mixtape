@@ -24,6 +24,7 @@ export const room = {
     noticeDirect:
       "People in a room connect directly and will see each other's IP address (it shows the internet provider and roughly the city). The n0 connection service sees the addresses too, but not what you listen to.",
     noticeHost: "Send the invitation only to people you trust.",
+    noticeOpen: "Whoever opens the link gets in at once. Send it only to people you trust.",
     noticeHide: "Don't show again",
     back: "Back",
     start: "Listen together",
@@ -62,6 +63,9 @@ export const room = {
     control: "Who controls",
     everyone: "Everyone",
     onlyMe: "Only me",
+    entry: "Joining by link",
+    entryOpen: "At once",
+    entryAsk: "Ask me",
     guestEveryone: "Everyone controls playback.",
     guestHostOnly: "Only the host controls playback. You can still add tracks and pause.",
     closeRoom: "Close the room",

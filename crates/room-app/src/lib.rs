@@ -6,6 +6,7 @@ mod actor;
 mod deck;
 #[cfg(test)]
 mod hold_tests;
+mod identity;
 mod net;
 #[cfg(test)]
 mod net_tests;
@@ -105,6 +106,8 @@ pub struct RoomView {
     pub members: Vec<RoomMember>,
     pub requests: Vec<RoomRequest>,
     pub host_only: bool,
+    /// New people wait for the host to let them in (host).
+    pub ask_first: bool,
     pub can_control: bool,
     pub unsynced: bool,
     /// The current track cannot be played here.
@@ -130,6 +133,8 @@ pub struct RoomInvite {
     pub host_name: Option<String>,
     /// The room hides its members' addresses from each other (specs/020).
     pub hidden: bool,
+    /// It is the room this device is in, or is on its way to.
+    pub current: bool,
 }
 
 /// What the room needs of the app around it: the PC's (Tauri) or the phone's. The room's own
@@ -190,6 +195,8 @@ struct Slot {
     view: RoomView,
     /// The invitation's link alone (host).
     link: Option<String>,
+    /// The host's key of the room that is open or on its way.
+    at: Option<[u8; 32]>,
     /// The room took a pause of the system: the resume that follows is the room's too, also
     /// when the hold ended meanwhile, so that the shell starts nothing by itself. A second pause
     /// before that resume does not forget it.
@@ -226,6 +233,7 @@ impl RoomState {
         s.starting = true;
         s.view = RoomView { phase, ..RoomView::default() };
         s.link = None;
+        s.at = None;
         s.took = false;
         Ok((s.turn, s.view.clone()))
     }
@@ -250,6 +258,23 @@ impl RoomState {
             s.view = RoomView::default();
         }
         mine
+    }
+
+    /// Whether the start of this turn was not given up.
+    fn is_wanted(&self, turn: u64) -> bool {
+        self.lock().turn == turn
+    }
+
+    fn is_at(&self, host: &[u8; 32]) -> bool {
+        let s = self.lock();
+        (s.starting || s.inbox.is_some()) && s.at.as_ref() == Some(host)
+    }
+
+    fn set_at(&self, turn: u64, host: [u8; 32]) {
+        let mut s = self.lock();
+        if s.turn == turn {
+            s.at = Some(host);
+        }
     }
 
     fn send(&self, ev: Ev) -> bool {
@@ -305,6 +330,11 @@ impl RoomState {
     /// Who controls the room: the host alone, or everyone.
     pub fn rights(&self, host_only: bool) {
         self.send(Ev::HostOnly(host_only));
+    }
+
+    /// Whether new people wait for the host; kept for his next rooms.
+    pub fn ask_first(&self, on: bool) {
+        self.send(Ev::AskFirst(on));
     }
 
     /// The system takes the sound (a call, another app). `true`: the room took it; `false`: the
@@ -405,7 +435,13 @@ pub fn status(s: &dyn Shell) -> RoomView {
 /// Reads an invitation; connects to nothing.
 pub fn check(text: &str) -> Result<RoomInvite, AppError> {
     let invite = invite::find_in_text(text).map_err(|e| refuse(text::invite(e)))?;
-    Ok(RoomInvite { host_name: invite.host_name.as_deref().map(tidy), hidden: invite.hidden })
+    Ok(RoomInvite { host_name: invite.host_name.as_deref().map(tidy), hidden: invite.hidden, current: false })
+}
+
+/// [`check`], which also says whether this device is in that room already.
+pub fn check_here(s: &dyn Shell, text: &str) -> Result<RoomInvite, AppError> {
+    let here = invite::find_in_text(text).is_ok_and(|i| s.room().is_at(&i.host_key));
+    Ok(RoomInvite { current: here, ..check(text)? })
 }
 
 /// The invitation's link alone (`https://…#room=…`), for the host of an open room.
@@ -432,13 +468,17 @@ pub async fn open(s: Arc<dyn Shell>, name: String) -> Result<RoomView, AppError>
     runtime.spawn(task).await.map_err(internal)?
 }
 
-/// Joins the room of the invitation in `text`.
+/// Joins the room of the invitation in `text`; in that room already, nothing happens.
 pub async fn join(s: Arc<dyn Shell>, text: String, name: String) -> Result<RoomView, AppError> {
     let invite = invite::find_in_text(&text).map_err(|e| refuse(text::invite(e)))?;
+    if s.room().is_at(&invite.host_key) {
+        return Ok(status(&*s));
+    }
     let runtime = s.runtime();
     let task = async move {
         let deck = free_player(&s).await?;
         let (turn, mut view) = s.room().begin(RoomPhase::Connecting)?;
+        s.room().set_at(turn, invite.host_key);
         view.host_name = invite.host_name.as_deref().map(tidy);
         publish(&*s, turn, view);
         let joined = guest_up(&s, turn, invite, &name, deck).await;
@@ -486,7 +526,13 @@ fn guest_hides(invite: &Invite, direct: bool) -> bool {
 
 async fn host_up(s: &Arc<dyn Shell>, turn: u64, name: &str, deck: Deck) -> Result<(), AppError> {
     let hidden = !direct(s).await?;
-    let host = link::Host::open(&link_options(&s.network(), hidden)).await.map_err(|e| no_network(&e))?;
+    let options = link_options(&s.network(), hidden);
+    let host = match link::Host::open(&options).await {
+        // A network that was just waking up gets another chance.
+        Err(link::LinkError::NoRelay) if s.room().is_wanted(turn) => link::Host::open(&options).await,
+        opened => opened,
+    };
+    let host = host.map_err(|e| no_network(&e))?;
     let mut secret = [0; 16];
     getrandom::fill(&mut secret).map_err(internal)?;
     let name = tidy(name);
@@ -503,13 +549,20 @@ async fn host_up(s: &Arc<dyn Shell>, turn: u64, name: &str, deck: Deck) -> Resul
         host.close().await;
         return Ok(());
     }
+    s.room().set_at(turn, host.key());
+    let ask_first = {
+        let db = deck.db().clone();
+        s.runtime().spawn_blocking(move || identity::asks_first(&db)).await.map_err(internal)?
+    };
     let (over, stop) = tokio::sync::watch::channel(false);
     tokio::spawn(net::serve(host, inbox.clone(), stop));
-    let role = Role::Host { room: Box::new(Host::new(name, secret)), invite: url.clone() };
+    let mut room = Host::new(name, secret);
+    room.set_ask_first(0, ask_first);
+    let role = Role::Host { room: Box::new(room), invite: url.clone() };
     {
         let mut slot = s.room().lock();
         if slot.turn == turn {
-            slot.view = RoomView { phase: RoomPhase::Hosting, invite: Some(url.clone()), can_control: true, ..RoomView::default() };
+            slot.view = RoomView { phase: RoomPhase::Hosting, invite: Some(url.clone()), can_control: true, ask_first, ..RoomView::default() };
             slot.link = Some(url);
         }
     }
@@ -521,10 +574,19 @@ async fn guest_up(s: &Arc<dyn Shell>, turn: u64, invite: Invite, name: &str, dec
     let hello = wire::encode(&room.hello()).map_err(internal)?;
     let network = s.network();
     let hidden = guest_hides(&invite, direct(s).await?);
+    let db = deck.db().clone();
+    let known = invite.clone();
+    let identity = s.runtime().spawn_blocking(move || identity::of(&db, &known)).await.map_err(internal)??;
+    let options = LinkOptions { identity: Some(identity), ..link_options(&network, hidden) };
     let to = net::Address { key: invite.host_key, relay: invite.relay, local: network.host_at };
-    let guest = link::Guest::open(&link_options(&network, hidden)).await.map_err(|e| no_network(&e))?;
-    let first = match net::dial(&guest, &to, &hello).await {
-        Ok(l) => l,
+    let guest = link::Guest::open(&options).await.map_err(|e| no_network(&e))?;
+    let first = match net::reach(&guest, &to, &hello, || s.room().is_wanted(turn)).await {
+        Ok(Some(l)) => l,
+        // Given up meanwhile.
+        Ok(None) => {
+            guest.close().await;
+            return Ok(());
+        }
         Err(e) => {
             guest.close().await;
             return Err(no_network(&e));
