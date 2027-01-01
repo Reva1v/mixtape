@@ -141,6 +141,7 @@ pub fn plugin(host: Arc<dyn Host>) -> TauriPlugin<Wry> {
             room::room_remove,
             #[cfg(feature = "rooms")]
             room::room_rights,
+            #[cfg(feature = "rooms")]
             room::room_ask,
             #[cfg(feature = "rooms")]
             room::room_qr,
