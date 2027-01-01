@@ -21,7 +21,10 @@ param(
     [string]$Repo = 'Reva1v/mixtape',
     [string]$KeyPath,
     # Do not publish the island's extension after the release: the island session does it.
-    [switch]$NoIsland
+    [switch]$NoIsland,
+    # The owner said in so many words to release without the trial in the island. The extension is then
+    # not published: it goes out only after its trial.
+    [switch]$OwnerSkipsTrial
 )
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path (Join-Path $PSScriptRoot '..')
@@ -31,7 +34,12 @@ $conf = Get-Content (Join-Path $root 'src-tauri\tauri.conf.json') -Raw | Convert
 $version = $conf.version
 $tag = "v$version"
 . (Join-Path $PSScriptRoot 'island-check.ps1')
-Assert-IslandChecked $root $version
+if ($OwnerSkipsTrial) {
+    Write-Warning "$tag goes out without the trial in Droplet Island, by the owner's word; the extension stays at home"
+    $NoIsland = $true
+} else {
+    Assert-IslandChecked $root $version
+}
 $exeName = "$($conf.productName)_$($version)_x64-setup.exe"
 if (-not $env:CARGO_BUILD_JOBS) { $env:CARGO_BUILD_JOBS = '8' }
 
