@@ -8,4 +8,4 @@
 - [x] T006 [US1][US2] `room-link`, `room-app`: key, tries, same invitation, switch; tests
 - [x] T007 [US1] PC interface and commands; island-fit
 - [x] T008 [US1] phone interface and commands
-- [ ] T009 checks over n0, whole workspace, mutation check, releases
+- [ ] T009 [checks over n0 (link level), whole workspace, releases PC 0.19.0 and Android 0.16.0 done 2027-01-01] left: Rust mutation check, live check with friends
