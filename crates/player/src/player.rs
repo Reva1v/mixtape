@@ -11,7 +11,7 @@ use crate::sleep::{EndDecision, RESTORE_MS, SleepAction, SleepRequest, SleepTime
 use crate::state::{PlaybackState, QueueEntry, QueueView, Status};
 use mixtape_audio::{Engine, EngineEvent, EqConfig, Source, SpectrumSink, TrackAnalysis};
 use mixtape_core::{AppError, AppResult, ErrorKind, Track, TrackId, Unplayable, tr, trf};
-use mixtape_library::{Db, analysis, live, repo, settings, stats, unplayable};
+use mixtape_library::{Db, analysis, integrity, live, repo, settings, stats, unplayable};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -513,11 +513,10 @@ impl Player {
         (self.sink)(PlayerEvent::State(inner.live_state()));
     }
 
-    /// Builds an engine source for a track that has audio on disk.
+    /// Builds an engine source for a track that has audio on disk. `NotFound` also when only the
+    /// record is left and the file is gone: such a track is streamed.
     fn source(&self, id: &TrackId) -> AppResult<Source> {
-        let media = self
-            .db
-            .read(|c| repo::media_file(c, id))
+        let media = integrity::present_file(&self.db, &self.data_root, id)
             .map_err(AppError::from)?
             .ok_or_else(|| err(ErrorKind::NotFound, tr("The track isn't downloaded yet", "Трек ще не завантажено", "Трек ещё не скачан")))?;
         let mut src = Source::file(id.as_str(), self.data_root.join(&media.path), self.track_gain(id));
@@ -593,7 +592,8 @@ impl Player {
     }
 
     fn has_audio(&self, id: &TrackId) -> bool {
-        self.db.read(|c| repo::media_file(c, id)).ok().flatten().is_some()
+        let media = self.db.read(|c| repo::media_file(c, id)).ok().flatten();
+        media.is_some_and(|m| !integrity::is_gone(&self.data_root.join(&m.path)))
     }
 
     /// Loads `id` into the engine as the current track and announces it. A track without
