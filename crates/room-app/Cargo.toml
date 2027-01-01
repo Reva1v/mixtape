@@ -16,6 +16,7 @@ mixtape-sync.workspace = true
 mixtape-room.workspace = true
 mixtape-room-link.workspace = true
 serde.workspace = true
+sha2 = "0.10"
 tokio.workspace = true
 tracing.workspace = true
 ts-rs.workspace = true

@@ -49,7 +49,9 @@ async fn wired() -> Wired {
     let (host, rx, deck) = side(0..5);
     host.player.play_tracks((0..5).map(super::tests::id).collect(), 0, QueueContext::Library);
     let (over, _stop) = tokio::sync::watch::channel(false);
-    let role = Role::Host { room: Box::new(Host::new("Ivan".into(), secret)), invite: "code".into() };
+    let mut room = Host::new("Ivan".into(), secret);
+    room.set_ask_first(0, true);
+    let role = Role::Host { room: Box::new(room), invite: "code".into() };
     let (stage, inbox) = (host.stage.clone(), host.inbox.clone());
     std::thread::spawn(move || actor::run(role, deck, stage, inbox, rx, over));
 

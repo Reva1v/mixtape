@@ -107,6 +107,26 @@
     "flex h-9 items-center justify-center gap-2 rounded-full bg-fill-2 px-4 text-[13px] font-medium text-ink transition-colors hover:bg-fill-3 disabled:pointer-events-none disabled:opacity-40";
 </script>
 
+<!-- One of two, side by side: the first is «off». -->
+{#snippet choice(label: string, now: boolean, off: string, on: string, pick: (v: boolean) => void, name: string)}
+  <div class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2" data-room-choice={name}>
+    <span class="text-[13px] text-ink-2">{label}</span>
+    <div class="ml-auto flex gap-1 rounded-full bg-fill-1 p-1 ring-1 ring-line" role="group" aria-label={label}>
+      {#each [false, true] as value (value)}
+        <button
+          type="button"
+          aria-pressed={now === value}
+          class="h-7 rounded-full px-3 text-[12.5px] font-medium transition-colors
+            {now === value ? 'bg-ink text-black' : 'text-ink-2 hover:bg-fill-2 hover:text-ink'}"
+          onclick={() => pick(value)}
+        >
+          {value ? on : off}
+        </button>
+      {/each}
+    </div>
+  </div>
+{/snippet}
+
 {#snippet troubles()}
   {#if view.unavailable}
     <div transition:slide={smooth}>
@@ -224,7 +244,7 @@
                     </div>
                   </div>
                 {/if}
-                <p class="mt-1.5 text-[11.5px] leading-snug text-ink-3">{t.room.noticeHost}</p>
+                <p class="mt-1.5 text-[11.5px] leading-snug text-ink-3" data-room-entry-hint>{view.askFirst ? t.room.noticeHost : t.room.noticeOpen}</p>
               </div>
             {/if}
             {@render troubles()}
@@ -240,22 +260,8 @@
               </div>
             {/each}
             <RoomMembers {store} />
-            <div class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
-              <span class="text-[13px] text-ink-2">{t.room.control}</span>
-              <div class="ml-auto flex gap-1 rounded-full bg-fill-1 p-1 ring-1 ring-line" role="group" aria-label={t.room.control}>
-                {#each [false, true] as only (only)}
-                  <button
-                    type="button"
-                    aria-pressed={view.hostOnly === only}
-                    class="h-7 rounded-full px-3 text-[12.5px] font-medium transition-colors
-                      {view.hostOnly === only ? 'bg-ink text-black' : 'text-ink-2 hover:bg-fill-2 hover:text-ink'}"
-                    onclick={() => store.setHostOnly(only)}
-                  >
-                    {only ? t.room.onlyMe : t.room.everyone}
-                  </button>
-                {/each}
-              </div>
-            </div>
+            {@render choice(t.room.control, view.hostOnly, t.room.everyone, t.room.onlyMe, (only) => store.setHostOnly(only), "control")}
+            {@render choice(t.room.entry, view.askFirst, t.room.entryOpen, t.room.entryAsk, (ask) => store.setAskFirst(ask), "entry")}
             <button type="button" class="{secondary} mt-3 w-full text-danger!" data-room-leave onclick={() => store.leave()}>
               {t.room.closeRoom}
             </button>

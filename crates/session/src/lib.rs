@@ -141,6 +141,7 @@ pub fn plugin(host: Arc<dyn Host>) -> TauriPlugin<Wry> {
             room::room_remove,
             #[cfg(feature = "rooms")]
             room::room_rights,
+            room::room_ask,
             #[cfg(feature = "rooms")]
             room::room_qr,
             commands::recent::recent_searches,
@@ -164,6 +165,8 @@ pub fn plugin(host: Arc<dyn Host>) -> TauriPlugin<Wry> {
             lastfm::lastfm_connect,
             lastfm::lastfm_confirm,
             lastfm::lastfm_disconnect,
+            commands::sync::profile_get,
+            commands::sync::profile_set,
             commands::sync::account_status,
             commands::sync::account_connect_cookies,
             commands::sync::account_connect_webview,

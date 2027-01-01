@@ -26,4 +26,6 @@ export const roomLeave = () => invoke<void>("room_leave");
 export const roomAdmit = (id: number, allow: boolean) => invoke<void>("room_admit", { id, allow });
 export const roomRemove = (id: number) => invoke<void>("room_remove", { id });
 export const roomRights = (hostOnly: boolean) => invoke<void>("room_rights", { hostOnly });
+/** Whether new people wait for the host; the core keeps it for his next rooms. */
+export const roomAsk = (on: boolean) => invoke<void>("room_ask", { on });
 export const onRoomChanged = (h: (v: RoomView) => void) => on<RoomView>("room:changed", h);

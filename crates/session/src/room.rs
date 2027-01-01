@@ -92,8 +92,8 @@ pub async fn room_open(state: St<'_>, name: String) -> CmdResult<RoomView> {
 
 /// Reads an invitation; connects to nothing.
 #[tauri::command]
-pub fn room_check(text: String) -> CmdResult<RoomInvite> {
-    app::check(&text)
+pub fn room_check(state: St<'_>, text: String) -> CmdResult<RoomInvite> {
+    app::check_here(&*shell(&state), &text)
 }
 
 #[tauri::command]
@@ -135,4 +135,10 @@ pub fn room_qr(state: St<'_>) -> CmdResult<Option<String>> {
 #[tauri::command]
 pub fn room_rights(state: St<'_>, host_only: bool) {
     state.room.rights(host_only);
+}
+
+/// Whether new people wait for the host to let them in; kept for his next rooms.
+#[tauri::command]
+pub fn room_ask(state: St<'_>, on: bool) {
+    state.room.ask_first(on);
 }

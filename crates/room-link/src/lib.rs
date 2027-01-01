@@ -64,6 +64,18 @@ pub struct Options {
     pub portmap: bool,
     /// Tests: one machine, this address, no relay and no lookup service.
     pub local: Option<SocketAddr>,
+    /// Who this endpoint is to the others; a new stranger each time without it.
+    pub identity: Option<Identity>,
+}
+
+/// The secret key of an endpoint. Never shown by `Debug`.
+#[derive(Clone)]
+pub struct Identity(pub [u8; 32]);
+
+impl fmt::Debug for Identity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Identity(..)")
+    }
 }
 
 async fn bind(o: &Options) -> Result<Endpoint> {
@@ -73,9 +85,10 @@ async fn bind(o: &Options) -> Result<Endpoint> {
     } else {
         Endpoint::builder(presets::N0)
     };
-    // The key is new for every room and every guest.
+    // The key is new for every room; a guest who comes again to the same room has the same one.
+    let key = o.identity.as_ref().map_or_else(SecretKey::generate, |i| SecretKey::from_bytes(&i.0));
     b = b
-        .secret_key(SecretKey::generate())
+        .secret_key(key)
         .alpns(vec![ALPN.to_vec()])
         // One stream of small messages: nobody makes this side hold more.
         .transport_config(
@@ -467,6 +480,63 @@ mod tests {
             println!("round trip: median {:?}, worst {:?}", trips[20], trips[39]);
             guest.close().await;
             host.close().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn an_identity_is_kept_over_endpoints_and_is_not_printed() {
+        let (host, _guest, addr) = pair().await;
+        let mine = Options { identity: Some(Identity([7; 32])), ..local() };
+        assert!(format!("{mine:?}").contains("Identity(..)"));
+        let mut keys = Vec::new();
+        for o in [&mine, &mine, &local(), &local()] {
+            let guest = Guest::open(o).await.unwrap();
+            let (h, g) = tokio::join!(host.accept(), guest.connect_to(addr.clone(), b"x", LIMIT));
+            keys.push(h.unwrap().peer());
+            g.unwrap().close();
+            guest.close().await;
+        }
+        assert_eq!(keys[0], keys[1]);
+        assert!(keys[1] != keys[2] && keys[2] != keys[3], "strangers without one");
+    }
+
+    /// A phone whose app was killed and started again: nobody said goodbye.
+    /// `cargo test -p mixtape-room-link same_identity -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore = "needs the internet"]
+    async fn the_same_identity_comes_again_through_the_relay_though_its_old_link_looks_alive() {
+        let host = Arc::new(Host::open(&hidden()).await.unwrap());
+        let (key, relay) = (host.key(), host.relay());
+        let (told, mut peers) = tokio::sync::mpsc::unbounded_channel();
+        let door = host.clone();
+        tokio::spawn(async move {
+            while let Some(k) = door.knock().await {
+                let told = told.clone();
+                tokio::spawn(async move {
+                    let Some(mut link) = k.finish().await else { return };
+                    told.send(link.peer()).unwrap();
+                    while let Ok(b) = link.recv().await {
+                        if link.send(&b).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        let mine = Options { identity: Some(Identity([9; 32])), ..hidden() };
+        let mut alive = Vec::new();
+        for round in 0..6 {
+            let at = std::time::Instant::now();
+            let guest = Guest::open(&mine).await.unwrap();
+            let mut link = guest.connect(&key, relay.as_deref(), b"hello", LIMIT).await.unwrap();
+            assert_eq!(link.recv().await.unwrap(), b"hello");
+            println!("round {round}: {:?}", at.elapsed());
+            // Every other one is still there when the next comes, the rest vanish.
+            if round % 2 == 0 { alive.push((guest, link)) } else { std::mem::forget(link) }
+        }
+        let first = peers.recv().await.unwrap();
+        for _ in 1..6 {
+            assert_eq!(peers.recv().await.unwrap(), first);
         }
     }
 

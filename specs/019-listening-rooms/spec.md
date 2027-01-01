@@ -161,7 +161,7 @@ Friends update at different times. Rooms still work, or the app says who must up
 - **FR-002**: An invitation MUST be a text with an `https` link to an existing public page, and a QR code of the same. It MUST NOT be a raw `mixtape://` link (owner's rule of 2026-11-25 for shared tracks, applied here). The secret part MUST NOT be sent to that page's server.
 - **FR-003**: The app MUST accept an invitation by pasting it (with any text around it), by sharing it to Mixtape on the phone, and by QR code on the phone.
 - **FR-004**: No connection may be made before the person has seen the notice on IP addresses and pressed «Войти» or «Слушать вместе».
-- **FR-005**: The host MUST admit each new person by one press. An admitted device MUST return to the same room without asking again.
+- **FR-005** (since 024 only when the host turned on «Ask me»; otherwise the invitation is enough): The host MUST admit each new person by one press. An admitted device MUST return to the same room without asking again.
 - **FR-006**: The host MUST be able to remove a person; that device cannot return to this room.
 - **FR-007**: A room MUST hold up to 4 people including the host.
 - **FR-008**: No account MUST be needed; a display name of up to 32 characters is asked once.

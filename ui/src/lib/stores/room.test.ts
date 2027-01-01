@@ -22,6 +22,9 @@ function setup(more: Partial<Omit<RoomDeps, "notify">> = {}) {
     admit: vi.fn(async () => {}),
     remove: vi.fn(async () => {}),
     rights: vi.fn(async () => {}),
+    ask: vi.fn(async () => {}),
+    profileName: () => "",
+    saveName: vi.fn<RoomDeps["saveName"]>(),
     enabled: () => state.on,
     direct: () => false,
     saveEnabled: vi.fn(async (on: boolean) => void (state.on = on)),
@@ -300,6 +303,18 @@ describe("the host's commands", () => {
 });
 
 describe("the name and the notice", () => {
+  it("takes the profile's name, cut to what the core takes, and types nothing", async () => {
+    const { store, deps } = await ready({ profileName: () => `  ${"x".repeat(40)}` });
+    await store.create();
+    expect(deps.open).toHaveBeenCalledWith("x".repeat(NAME_MAX - 2));
+  });
+
+  it("gives a name typed here to the profile", async () => {
+    const { store, deps } = await ready();
+    store.setName("Sasha");
+    expect(deps.saveName).toHaveBeenCalledWith("Sasha");
+  });
+
   it("are remembered on this device", async () => {
     const first = await ready();
     first.store.setName("Sasha");
@@ -325,5 +340,19 @@ describe("the name and the notice", () => {
     expect(shortName("Sasha")).toBe("Sasha");
     expect([...shortName("😀".repeat(40))]).toHaveLength(NAME_MAX);
     expect(shortName("a".repeat(40)).endsWith("…")).toBe(true);
+  });
+});
+
+describe("the door", () => {
+  it("is asked of the core only when it changes", async () => {
+    const { store, deps, fire } = await ready();
+    fire(view({ phase: "hosting" }));
+    await store.setAskFirst(false);
+    expect(deps.ask).not.toHaveBeenCalled();
+    await store.setAskFirst(true);
+    expect(deps.ask).toHaveBeenCalledWith(true);
+    fire(view({ phase: "hosting", askFirst: true }));
+    await store.setAskFirst(false);
+    expect(deps.ask).toHaveBeenLastCalledWith(false);
   });
 });

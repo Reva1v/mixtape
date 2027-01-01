@@ -41,6 +41,7 @@ use crate::analysis::TrackAnalysis;
 use crate::crossfade::Mixer;
 use crate::eq::{EqConfig, EqState};
 use crate::gain::volume_curve;
+use crate::nudge::Nudge;
 use crate::output::{Output, RING_MS, push_frames};
 use crate::pipeline::Pipeline;
 use crate::smart::{self, Fx, SmartPlan, Varispeed};
@@ -51,6 +52,9 @@ use crate::{Error, Result, Source};
 /// Open the successor and ask for one this long (plus the crossfade) before the head ends.
 const NEXT_LEAD_MS: u64 = 10_000;
 const POSITION_EVERY: Duration = Duration::from_secs(1);
+/// Positions come this often for [`SOON`] after a start or a seek.
+const POSITION_SOON: Duration = Duration::from_millis(200);
+const SOON: Duration = Duration::from_secs(1);
 /// Bounds of the sleep between refills while playing.
 const MIN_WAIT: Duration = Duration::from_millis(20);
 const MAX_WAIT: Duration = Duration::from_millis(100);
@@ -157,6 +161,7 @@ enum Command {
         db: f32,
     },
     Normalize(bool),
+    Speed(f32),
     Eq(EqConfig),
     EqCompare(bool),
     Spectrum(Option<SpectrumSink>),
@@ -285,6 +290,13 @@ impl Engine {
     /// instead of its [`Source::gain_db`]. Playing tracks glide to the new gain.
     pub fn set_normalization(&self, on: bool) {
         self.send(Command::Normalize(on));
+    }
+
+    /// Plays slightly faster or slower (0.99…1.01, pitch included), to bring a member of a
+    /// listening room back to the common place without a break. Kept over tracks until set back
+    /// to 1; not applied under a crossfade. Positions stay those of the track.
+    pub fn set_speed(&self, speed: f32) {
+        self.send(Command::Speed(speed));
     }
 
     pub fn stop(&self) {
@@ -467,6 +479,8 @@ struct State {
     /// The settings changed and the open output's callback has not got them yet.
     eq_dirty: bool,
     spectrum: Spectrum,
+    /// The head's speed ([`Engine::set_speed`]).
+    nudge: Nudge,
 }
 
 impl State {
@@ -516,6 +530,7 @@ impl State {
             eq: EqState::default(),
             eq_dirty: false,
             spectrum: Spectrum::default(),
+            nudge: Nudge::new(),
         }
     }
 
@@ -698,6 +713,13 @@ impl State {
                 self.normalize = on;
                 self.pipelines_mut()
                     .for_each(|p| p.set_normalize(on, true));
+            }
+            Command::Speed(speed) => {
+                let before = self.nudge.target();
+                self.nudge.set(speed);
+                if self.nudge.target() != before {
+                    self.timeline.bend(self.queued_end(), self.nudge.target());
+                }
             }
             Command::Eq(config) => {
                 self.eq.config = config;
@@ -917,6 +939,10 @@ impl State {
         let duration = p.duration_ms().unwrap_or(0);
         self.timeline
             .push_track(self.queued_end(), p.seq, &p.id, start_ms, duration, started);
+        self.nudge.reset();
+        if self.nudge.target() != 1.0 {
+            self.timeline.bend(self.queued_end(), self.nudge.target());
+        }
         self.slots.push_back(p);
         self.head_done = false;
         self.need_next_sent = false;
@@ -1332,6 +1358,10 @@ impl State {
         let before = head.out_pos();
         match head.fill(&mut self.pending) {
             Ok(more) => {
+                // A crossfade counts in the head's own frames.
+                if plan.is_none() {
+                    self.nudge.process(&mut self.pending, from, !more);
+                }
                 self.head_done = !more;
                 self.starved = false;
             }
@@ -1620,7 +1650,9 @@ impl State {
             }
         }
 
-        if self.playing && self.last_position.elapsed() >= POSITION_EVERY {
+        // Right after a start or a seek the true place is wanted sooner: a room waits for it.
+        let every = if self.primed_at.elapsed() < SOON { POSITION_SOON } else { POSITION_EVERY };
+        if self.playing && self.last_position.elapsed() >= every {
             self.last_position = Instant::now();
             if let Some((id, ms)) = self.timeline.position(consumed) {
                 self.emit(EngineEvent::Position {
@@ -2090,6 +2122,49 @@ mod tests {
         // 0.95 s of A, the 0.3 s fade, then B's 0.45 s from 0.55 s on.
         assert!(p.frames().abs_diff(RATE * 170 / 100) <= 2 * FRAME, "{}", p.frames());
         assert!(p.ended_ms(B).abs_diff(1000) <= 25, "{}", p.ended_ms(B));
+    }
+
+    /// The place the engine names after `st.written` frames were played.
+    fn place(st: &State) -> u64 {
+        st.timeline.position(st.written).unwrap().1
+    }
+
+    #[test]
+    fn a_nudged_track_keeps_its_own_positions_and_hands_over_gapless() {
+        for (speed, frames) in [(1.01f32, 2.0 * RATE as f64 / 1.01), (0.99, 2.0 * RATE as f64 / 0.99)] {
+            let (mut st, rx) = start(0, A, Some(src(B, false)));
+            let mut p = Played::default();
+            st.handle(Command::Speed(speed));
+            play(&mut st, &rx, &mut p, RATE);
+            let truth = st.written as f64 * f64::from(speed) * 1000.0 / RATE as f64;
+            assert!((place(&st) as f64 - truth).abs() <= 1.0, "{speed}: {} and {truth}", place(&st));
+            // The decoder and the named place agree.
+            assert!(st.slots.back().unwrap().position_ms().abs_diff(place(&st)) <= 1, "{speed}");
+            play(&mut st, &rx, &mut p, u64::MAX);
+            assert_eq!(p.story(), ["+a", "-a", "+b", "-b"]);
+            let start_b = p.at(|e| matches!(e, EngineEvent::Started { id, .. } if id == B));
+            assert!((start_b as f64 - frames).abs() <= 2.0 * FRAME as f64, "{speed}: {start_b}");
+            assert!(p.ended_ms(A).abs_diff(2_000) <= 2, "{speed}: {}", p.ended_ms(A));
+            assert!(p.ended_ms(B).abs_diff(1_000) <= 2, "the next one too: {}", p.ended_ms(B));
+        }
+    }
+
+    #[test]
+    fn a_nudge_taken_back_keeps_what_it_gained() {
+        let (mut st, rx) = start(0, A, None);
+        let mut p = Played::default();
+        play(&mut st, &rx, &mut p, RATE / 4);
+        st.handle(Command::Speed(1.01));
+        play(&mut st, &rx, &mut p, RATE / 4 + RATE / 2);
+        st.handle(Command::Speed(1.0));
+        play(&mut st, &rx, &mut p, RATE * 3 / 2);
+        let gained = place(&st) as i64 - (st.written * 1000 / RATE) as i64;
+        assert!((4..=6).contains(&gained), "{gained} ms");
+        assert!(st.slots.back().unwrap().position_ms().abs_diff(place(&st)) <= 1);
+        // A seek starts from the place asked for.
+        st.handle(Command::Speed(0.99));
+        st.handle(Command::Seek(500));
+        assert_eq!(place(&st), 500);
     }
 
     #[test]

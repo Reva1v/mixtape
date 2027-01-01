@@ -30,6 +30,8 @@ pub enum Ev {
     Admit(u32, bool),
     Remove(u32),
     HostOnly(bool),
+    /// New people wait for the host.
+    AskFirst(bool),
     /// The device moved to another network.
     NetworkChanged,
     /// The system takes the sound; answered with whether the room took the pause. `ours`: it
@@ -248,6 +250,10 @@ impl Actor {
                 Ok(Some(Ev::Admit(id, allow))) => room.admit(now, id, allow),
                 Ok(Some(Ev::Remove(id))) => room.remove(id),
                 Ok(Some(Ev::HostOnly(on))) => room.set_host_only(on),
+                Ok(Some(Ev::AskFirst(on))) => {
+                    crate::identity::set_asks_first(self.deck.db(), on);
+                    room.set_ask_first(now, on)
+                }
                 Ok(Some(Ev::Press(_) | Ev::NetworkChanged)) => Vec::new(),
                 Ok(Some(Ev::SystemPause { ask, ours })) => {
                     if let Some(tx) = ask.take() {
@@ -523,6 +529,7 @@ impl Actor {
             members: room.members().iter().map(|m| member(m, room.me(), self.relay)).collect(),
             requests: Vec::new(),
             host_only: room.host_only(),
+            ask_first: false,
             can_control: room.may_control(),
             unsynced: room.is_unsynced(),
             unavailable: room.is_unavailable(),
@@ -586,6 +593,7 @@ fn host_view(room: &Host, invite: &str) -> RoomView {
         members: room.members().iter().map(|m| member(m, Some(0), false)).collect(),
         requests: room.knocks().into_iter().map(|k| RoomRequest { id: k.id, name: k.name }).collect(),
         host_only: room.rights() != mixtape_room::wire::Rights::Everyone,
+        ask_first: room.asks_first(),
         can_control: true,
         added_by: room.added_by().iter().map(|(uid, name)| (uid.to_string(), name.clone())).collect(),
         ..RoomView::default()

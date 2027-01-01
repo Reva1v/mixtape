@@ -19,6 +19,7 @@ pub mod paths;
 pub mod peer_store;
 pub mod picks;
 pub mod playlists;
+pub mod profile;
 pub mod recent;
 pub mod removal;
 pub mod repo;

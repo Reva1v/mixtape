@@ -12,11 +12,13 @@ import {
   roomOpen,
   roomRemove,
   roomRights,
+  roomAsk,
   roomStatus,
   type RoomView,
 } from "$lib/ipc/room";
 import { t } from "$lib/i18n";
 import { toasts, type ToastAction } from "./overlay.svelte";
+import { profile } from "./profile.svelte";
 import { prefs } from "./prefs.svelte";
 
 /** The core takes no longer names (crates/room `MAX_NAME_CHARS`). */
@@ -31,6 +33,7 @@ export const NO_ROOM: RoomView = {
   members: [],
   requests: [],
   hostOnly: false,
+  askFirst: false,
   canControl: true,
   unsynced: false,
   unavailable: false,
@@ -58,6 +61,7 @@ export interface RoomDeps {
   admit: (id: number, allow: boolean) => Promise<void>;
   remove: (id: number) => Promise<void>;
   rights: (hostOnly: boolean) => Promise<void>;
+  ask: (on: boolean) => Promise<void>;
   /** The «Rooms» preference; on until turned off. */
   enabled: () => boolean;
   /** The preference «Direct connection»: members may see each other's IP address. */
@@ -65,6 +69,9 @@ export interface RoomDeps {
   saveEnabled: (on: boolean) => Promise<void>;
   notify: (text: string, level?: "info" | "error", action?: ToastAction) => void;
   storage: () => Pick<Storage, "getItem" | "setItem">;
+  /** The nickname of the profile or the account's name; empty without both. */
+  profileName: () => string;
+  saveName: (name: string) => void;
 }
 
 function defaults(): RoomDeps {
@@ -78,11 +85,14 @@ function defaults(): RoomDeps {
     admit: roomAdmit,
     remove: roomRemove,
     rights: roomRights,
+    ask: roomAsk,
     enabled: () => prefs.value.rooms !== false,
     direct: () => prefs.value.roomsDirect === true,
     saveEnabled: (rooms) => prefs.update({ rooms }),
     notify: (text, level = "info", action) => toasts.push(text, level, TOAST_MS, action),
     storage: () => localStorage,
+    profileName: () => profile.name,
+    saveName: (name) => void profile.setName(name),
   };
 }
 
@@ -94,7 +104,8 @@ export class RoomStore {
   view = $state.raw<RoomView>(NO_ROOM);
   /** Why the last room ended, until it is read. */
   ended = $state<string | null>(null);
-  name = $state("");
+  /** Typed for rooms; the last resort, with neither a nickname nor an account. */
+  #typed = $state("");
   noticeHidden = $state(false);
   /** A command that opens a room is on its way. */
   busy = $state<"open" | "join" | null>(null);
@@ -112,7 +123,7 @@ export class RoomStore {
 
   constructor(deps: RoomDeps) {
     this.#deps = deps;
-    this.name = clampName(this.#read(NAME_KEY) ?? "");
+    this.#typed = clampName(this.#read(NAME_KEY) ?? "");
     this.noticeHidden = this.#read(NOTICE_KEY) === "1";
   }
 
@@ -200,9 +211,14 @@ export class RoomStore {
       });
   }
 
+  /** Who this person is to a room: the profile's name. */
+  get name(): string {
+    return clampName(this.#deps.profileName()).trim() || this.#typed;
+  }
   setName(name: string) {
-    this.name = clampName(name);
-    this.#write(NAME_KEY, this.name);
+    this.#typed = clampName(name);
+    this.#write(NAME_KEY, this.#typed);
+    this.#deps.saveName(this.#typed);
   }
 
   hideNotice() {
@@ -260,6 +276,11 @@ export class RoomStore {
   }
   remove(id: number) {
     return this.#host(() => this.#deps.remove(id));
+  }
+  /** Whether new people wait for the host, or the invitation is enough. */
+  setAskFirst(on: boolean) {
+    if (on === this.view.askFirst) return Promise.resolve();
+    return this.#host(() => this.#deps.ask(on));
   }
   setHostOnly(hostOnly: boolean) {
     if (hostOnly === this.view.hostOnly) return Promise.resolve();

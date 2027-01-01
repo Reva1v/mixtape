@@ -10,6 +10,7 @@ import MiniPlayer from "../MiniPlayer.svelte";
 import Transport from "../Transport.svelte";
 import RoomPanel from "./RoomPanel.svelte";
 import RoomButton from "./RoomButton.svelte";
+import { toasts } from "$lib/stores/overlay.svelte";
 import { InviteCheck, InviteQr, looksLikeInvite, openInvite, resetRoomUi, roomUi } from "./panel.svelte";
 import { roomQr } from "$lib/ipc/room";
 import { createRoomMock, DEMO_QR_SVG } from "$lib/ipc/mockRoom";
@@ -266,8 +267,31 @@ describe("the queue in a room", () => {
   });
 });
 
+describe("the door of a room", () => {
+  const pressed = (html: string) => [...html.matchAll(/aria-pressed="(true|false)"/g)].map((m) => m[1] === "true");
+
+  it("is open by itself, and the panel says what the link does", () => {
+    const html = panel(view({ phase: "hosting", invite: link }));
+    expect(pressed(html)).toEqual([true, false, true, false]);
+    expect(html).toContain(t.room.noticeOpen);
+    expect(html).toContain(t.room.entryAsk);
+  });
+
+  it("is the host's to close", () => {
+    const html = panel(view({ phase: "hosting", invite: link, askFirst: true }));
+    expect(pressed(html)).toEqual([true, false, false, true]);
+    expect(html).toContain(t.room.noticeHost);
+    expect(html).not.toContain(t.room.noticeOpen);
+  });
+
+  it("is no matter of a guest", () => {
+    expect(panel(view({ phase: "following" }))).not.toContain(t.room.entry);
+  });
+});
+
+const link = "mixtape://room#abc";
+
 describe("an invitation opened from outside", () => {
-  const link = "mixtape://room#abc";
   const setup = (v: RoomView, enabled = true) => {
     const join = vi.fn();
     const store = createRoomStore({ has: async () => true, status: async () => v, onChange: async () => {}, notify: () => {}, enabled: () => enabled, join });
@@ -283,8 +307,22 @@ describe("an invitation opened from outside", () => {
 
   it("in a room shows that room and leaves the invitation alone", async () => {
     const { store } = setup(view({ phase: "hosting" }));
-    await openInvite(store, link);
+    await openInvite(store, link, async () => ({ hidden: true, current: false }));
     expect([store.open, roomUi.join, roomUi.text]).toEqual([true, false, ""]);
+  });
+
+  it("says «leave first» only about another room's invitation", async () => {
+    const said = vi.spyOn(toasts, "push").mockImplementation(() => {});
+    const answer = (current: boolean) => async () => ({ hidden: true, current });
+    const { store } = setup(view({ phase: "following" }));
+    await openInvite(store, link, answer(true));
+    expect([store.open, said.mock.calls.length]).toEqual([true, 0]);
+    await openInvite(store, link, answer(false));
+    expect(said).toHaveBeenCalledWith(t.room.leaveFirst);
+    // A damaged one is not this room's.
+    await openInvite(store, link, () => Promise.reject(new Error("damaged")));
+    expect(said).toHaveBeenCalledTimes(2);
+    said.mockRestore();
   });
 
   it("does nothing with rooms turned off", async () => {
@@ -308,14 +346,14 @@ describe("a pasted invitation", () => {
     let first!: (v: RoomInvite) => void;
     const check = new InviteCheck(
       vi.fn((text: string) =>
-        text === "a" ? new Promise<RoomInvite>((r) => (first = r)) : Promise.resolve({ hostName: "B", hidden: true }),
+        text === "a" ? new Promise<RoomInvite>((r) => (first = r)) : Promise.resolve({ hostName: "B", hidden: true, current: false }),
       ),
     );
     const slow = check.read("a");
     await check.read("b");
-    first({ hostName: "A", hidden: true });
+    first({ hostName: "A", hidden: true, current: false });
     await slow;
-    expect(check.invite).toEqual({ hostName: "B", hidden: true });
+    expect(check.invite).toEqual({ hostName: "B", hidden: true, current: false });
   });
 
   it("shows the core's words for a damaged one and asks nothing about an empty field", async () => {

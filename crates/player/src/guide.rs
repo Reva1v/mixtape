@@ -179,6 +179,13 @@ impl Player {
         self.seek_now(ms);
     }
 
+    /// Plays slightly faster or slower, back to the common place without a break.
+    pub fn guided_speed(&self, speed: f32) {
+        if self.is_guided() {
+            self.engine.set_speed(speed);
+        }
+    }
+
     /// The current item cannot be played here: silence until the guide moves on.
     pub(super) fn guided_failed(&self) {
         self.engine.stop();
@@ -244,6 +251,7 @@ impl Player {
             inner.plain = on;
             (inner.crossfade_ms, inner.smart)
         };
+        self.engine.set_speed(1.0);
         self.engine.set_crossfade(if on { 0 } else { crossfade });
         self.engine.set_smart(smart && !on);
         self.refresh_next();

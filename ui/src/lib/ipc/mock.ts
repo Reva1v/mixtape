@@ -478,6 +478,8 @@ const lyrics: Lyrics = {
 let account: AccountStatus = { connected: params.get("mock") !== "off" };
 const named = (): AccountStatus => ({ connected: true, name: "Demo User", lastSyncAt: Date.now() - 3_600_000 });
 if (account.connected) account = named();
+// `profile=own`: a nickname of one's own.
+let ownProfile: { name?: string; picture?: string } = params.get("profile") === "own" ? { name: "night owl" } : {};
 
 const preview: SyncPreview = {
   liked: 412,
@@ -752,6 +754,10 @@ mockIPC(
         return null;
       case "recognize_level":
         return 0.25 + Math.random() * 0.6;
+      case "profile_get":
+        return ownProfile;
+      case "profile_set":
+        return (ownProfile = a.profile as typeof ownProfile);
       case "account_status":
         return account;
       case "account_connect_webview":

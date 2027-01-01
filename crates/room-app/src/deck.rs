@@ -44,6 +44,10 @@ impl Deck {
         Self { player, db, audio, fresh: Mutex::default() }
     }
 
+    pub(crate) fn db(&self) -> &Db {
+        &self.db
+    }
+
     pub fn take_fresh(&self) -> Vec<TrackId> {
         std::mem::take(&mut *self.fresh.lock().unwrap_or_else(|e| e.into_inner()))
     }
@@ -202,6 +206,10 @@ impl GuestDeck for Deck {
 
     fn seek(&self, ms: u64) {
         self.player.guided_seek(ms);
+    }
+
+    fn set_speed(&self, speed: f32) {
+        self.player.guided_speed(speed);
     }
 
     fn describe(&self, tracks: &[TrackId]) -> Vec<TrackInfo> {

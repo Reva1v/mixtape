@@ -8,4 +8,8 @@ hostName?: string,
 /**
  * The room hides its members' addresses from each other (specs/020).
  */
-hidden: boolean, };
+hidden: boolean, 
+/**
+ * It is the room this device is in, or is on its way to.
+ */
+current: boolean, };

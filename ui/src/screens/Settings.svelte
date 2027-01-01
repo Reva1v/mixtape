@@ -24,6 +24,7 @@
   import IconAutoplay from "~icons/solar/playlist-minimalistic-2-linear";
   import { prefs } from "$lib/stores/prefs.svelte";
   import { LANGS, locale, t } from "$lib/i18n";
+  import ProfileCard from "$lib/ui/ProfileCard.svelte";
   import Select from "$lib/ui/Select.svelte";
   import { navIcons } from "$lib/ui/navIcons";
   import { updates } from "$lib/stores/updates.svelte";
@@ -151,6 +152,8 @@
 
 <div class="mx-auto w-full max-w-[824px] px-8 pt-10 pb-12">
   <h1 class="page-head mb-8 text-[26px] font-bold tracking-tight">{t.nav.settings}</h1>
+
+  <ProfileCard />
 
   <section class="mb-8">
     <h2 class="mb-3 text-[13px] font-semibold tracking-wide text-ink-3 uppercase">{t.settings.account.title}</h2>

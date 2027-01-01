@@ -26,13 +26,18 @@ export const looksLikeInvite = (text: string) => /mixtape\/?#room=|mixtape:\/\/r
 
 /**
  * An invitation opened from outside (`mixtape://room#…`): the panel with its «Join», which stays
- * the person's own press. In a room already, the panel shows that room and a word says why.
+ * the person's own press. In a room already, the panel shows that room; a word says why, unless it
+ * is the room of this very invitation.
  */
-export async function openInvite(store: RoomStore, text: string) {
+export async function openInvite(store: RoomStore, text: string, check: (text: string) => Promise<RoomInvite> = roomCheck) {
   await store.init();
   if (!store.visible) return;
   if (store.active) {
-    toasts.push(t.room.leaveFirst);
+    const here = await check(text).then(
+      (i) => i.current,
+      () => false,
+    );
+    if (!here) toasts.push(t.room.leaveFirst);
   } else {
     store.dismissEnded();
     roomUi.confirm = false;

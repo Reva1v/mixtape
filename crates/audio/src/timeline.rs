@@ -33,6 +33,15 @@ pub(crate) enum Handover {
     Overlap { frames: u64, completed: bool },
 }
 
+/// From ring frame `at` on the track runs at another speed.
+#[derive(Debug, Clone, Copy)]
+struct Bend {
+    at: u64,
+    /// Frames of the track played by then, from its mark.
+    done: f64,
+    speed: f64,
+}
+
 #[derive(Debug)]
 enum Mark {
     Track {
@@ -42,6 +51,7 @@ enum Mark {
         duration_ms: u64,
         started: bool,
         handover: Handover,
+        bends: Vec<Bend>,
     },
     End,
 }
@@ -102,8 +112,20 @@ impl Timeline {
             duration_ms,
             started,
             handover: Handover::Cut,
+            bends: Vec::new(),
         };
         self.marks.push_back((at, mark));
+    }
+
+    /// From ring frame `at` on, the last pushed track gives `speed` of its frames for each frame
+    /// of the ring.
+    pub fn bend(&mut self, at: u64, speed: f64) {
+        if let Some((start, Mark::Track { bends, .. })) = self.marks.back_mut() {
+            let at = at.max(*start);
+            let done = frames_done(*start, bends, at);
+            bends.retain(|b| b.at < at);
+            bends.push(Bend { at, done, speed });
+        }
     }
 
     /// Sets how the last pushed track takes over from the one before it.
@@ -178,10 +200,12 @@ impl Timeline {
                     id,
                     start_ms,
                     started: true,
+                    bends,
                     ..
                 },
             )) = self.marks.front()
             {
+                let played_ms = self.ms(*at, *start_ms, bends, next_at);
                 let (at, id, start_ms) = (*at, id.clone(), *start_ms);
                 // A fade still running is cut by the next handover.
                 out.extend(self.take_outgoing(next_at));
@@ -197,7 +221,7 @@ impl Timeline {
                     }
                     None => out.push(Transition::Ended {
                         id,
-                        played_ms: self.ms(at, start_ms, next_at),
+                        played_ms,
                         completed: true,
                     }),
                 }
@@ -209,8 +233,8 @@ impl Timeline {
     /// The audible track and position at `consumed`.
     pub fn position(&self, consumed: u64) -> Option<(&str, u64)> {
         match self.marks.front() {
-            Some((at, Mark::Track { id, start_ms, .. })) => {
-                Some((id, self.ms(*at, *start_ms, consumed.max(*at))))
+            Some((at, Mark::Track { id, start_ms, bends, .. })) => {
+                Some((id, self.ms(*at, *start_ms, bends, consumed.max(*at))))
             }
             _ => None,
         }
@@ -220,7 +244,7 @@ impl Timeline {
     pub fn take_outgoing(&mut self, consumed: u64) -> Option<Transition> {
         let o = self.outgoing.take()?;
         Some(Transition::Ended {
-            played_ms: self.ms(o.at, o.start_ms, consumed.min(o.end)),
+            played_ms: self.ms(o.at, o.start_ms, &[], consumed.min(o.end)),
             id: o.id,
             completed: o.completed,
         })
@@ -236,21 +260,33 @@ impl Timeline {
                 id,
                 start_ms,
                 started: true,
+                bends,
                 ..
             },
         )) = self.marks.front()
         {
             out.push(Transition::Ended {
                 id: id.clone(),
-                played_ms: self.ms(*at, *start_ms, consumed.max(*at)),
+                played_ms: self.ms(*at, *start_ms, bends, consumed.max(*at)),
                 completed: false,
             });
         }
     }
 
     /// Track position at ring frame `frame` for a mark at `at` that starts `start_ms` in.
-    fn ms(&self, at: u64, start_ms: u64, frame: u64) -> u64 {
-        start_ms + frame.saturating_sub(at) * 1000 / self.rate as u64
+    fn ms(&self, at: u64, start_ms: u64, bends: &[Bend], frame: u64) -> u64 {
+        if bends.is_empty() {
+            return start_ms + frame.saturating_sub(at) * 1000 / self.rate as u64;
+        }
+        start_ms + (frames_done(at, bends, frame) * 1000.0 / f64::from(self.rate)) as u64
+    }
+}
+
+/// Frames of a track marked at `start` played by ring frame `frame`.
+fn frames_done(start: u64, bends: &[Bend], frame: u64) -> f64 {
+    match bends.iter().rev().find(|b| b.at <= frame) {
+        Some(b) => b.done + (frame - b.at) as f64 * b.speed,
+        None => frame.saturating_sub(start) as f64,
     }
 }
 

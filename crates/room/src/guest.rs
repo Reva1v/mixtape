@@ -13,7 +13,14 @@ use crate::wire::{
 use mixtape_core::TrackId;
 
 /// Without a connection for this long the room is over for this guest.
-pub const RETURN_MS: u64 = 2 * 60_000;
+/// Longer than the host keeps his place: he comes back as somebody the host lets in again.
+pub const RETURN_MS: u64 = 5 * 60_000;
+/// A track that could not be loaded is tried again after these pauses, then left alone.
+pub const RETRY_MS: [u64; 5] = [2_000, 5_000, 15_000, 30_000, 60_000];
+/// So many tries fail before the others are told that it is unavailable here.
+const QUIET_TRIES: usize = 2;
+/// While a stream is being found, the place asked for moves along with the room this often.
+const MOVE_LOAD_EVERY_MS: u64 = 500;
 /// Waiting to be let in, a little longer than the host waits.
 pub const WAIT_MS: u64 = crate::host::ADMIT_MS + 10_000;
 /// Near a track's border the player moves on by itself; the plan or the player may be first.
@@ -109,6 +116,12 @@ pub struct Guest {
     then_skip: Option<(u32, u64)>,
     /// The path changed: the offset is measured anew, the old one serves meanwhile.
     offset: Option<i64>,
+    /// The item that could not be loaded, how often it was tried again and when it failed last.
+    broken: Option<(u64, usize, Option<u64>)>,
+    /// When the player was last told where to begin an item that is still being loaded.
+    begun: u64,
+    /// The speed the player was told.
+    speed: f32,
 }
 
 impl Guest {
@@ -141,6 +154,9 @@ impl Guest {
             next_ask: 0,
             then_skip: None,
             offset: None,
+            broken: None,
+            begun: 0,
+            speed: 1.0,
         }
     }
 
@@ -225,6 +241,8 @@ impl Guest {
         self.clock.reset(now);
         self.follow.reset();
         self.status = None;
+        // On another network it may work.
+        self.broken = None;
         vec![Out::Changed]
     }
 
@@ -349,6 +367,12 @@ impl Guest {
         let unsynced = self.follow.is_unsynced();
         if let Some(offset) = self.offset {
             out.extend(self.steer(now, offset, deck));
+            let speed = self.follow.speed();
+            // A hair's breadth is not worth telling.
+            if (speed - self.speed).abs() > 0.000_5 || (speed == 1.0 && self.speed != 1.0) {
+                self.speed = speed;
+                deck.set_speed(speed);
+            }
         }
         if unsynced != self.follow.is_unsynced() {
             out.push(Out::Changed);
@@ -395,6 +419,9 @@ impl Guest {
             return Vec::new();
         }
         if spot.state == Playing::Failed {
+            if self.try_again(now, plan.item) {
+                self.load(now, offset, &plan, deck);
+            }
             return Vec::new();
         }
         if spot.live {
@@ -403,6 +430,17 @@ impl Guest {
                 (true, Playing::Paused | Playing::Idle) => deck.play(),
                 (false, Playing::Playing | Playing::Loading | Playing::Stalled) => deck.pause(),
                 _ => {}
+            }
+            return Vec::new();
+        }
+        if spot.state == Playing::Loading && plan.playing {
+            // Finding the stream takes seconds: it is to begin where the room is by then.
+            if now.saturating_sub(self.begun) >= MOVE_LOAD_EVERY_MS {
+                self.begun = now;
+                let at = self.follow.start(now, &plan, offset);
+                if spot.duration_ms == 0 || at < spot.duration_ms {
+                    deck.seek(at);
+                }
             }
             return Vec::new();
         }
@@ -435,15 +473,36 @@ impl Guest {
         if let Correction::JumpTo(ms) = self.follow.step(now, measured, &plan, offset)
             && (spot.duration_ms == 0 || ms < spot.duration_ms)
         {
+            tracing::info!(away_ms = self.away(common, &plan, &spot), "too far from the room: jumping");
             deck.seek(ms);
         }
         Vec::new()
     }
 
+    fn away(&self, common: u64, plan: &Plan, spot: &Spot) -> i64 {
+        let d = i128::from(spot.pos_ms) - i128::from(plan.position(common));
+        i64::try_from(d).unwrap_or_default()
+    }
+
     fn load(&mut self, now: u64, offset: i64, plan: &Plan, deck: &dyn GuestDeck) {
         self.ran = false;
+        self.begun = now;
         let at = self.follow.start(now, plan, offset);
         deck.load(plan.item, at, plan.playing);
+    }
+
+    /// Whether it is time to load a failed item once more.
+    fn try_again(&mut self, now: u64, item: u64) -> bool {
+        let (tries, failed_at) = match self.broken {
+            Some((broken, tries, at)) if broken == item => (tries, at.unwrap_or(now)),
+            _ => (0, now),
+        };
+        let due = RETRY_MS.get(tries).is_some_and(|wait| now.saturating_sub(failed_at) >= *wait);
+        self.broken = Some(if due { (item, tries + 1, None) } else { (item, tries, Some(failed_at)) });
+        if due {
+            tracing::info!(attempt = tries + 1, "a room's track did not load: trying again");
+        }
+        due
     }
 
     /// Whether the player and the plan are on two sides of the same track change, each moving on
@@ -489,6 +548,7 @@ impl Guest {
         let state = match spot.state {
             _ if self.own_pause => Listening::Paused,
             _ if host_only => Listening::Unavailable,
+            Playing::Failed if self.broken.is_none_or(|(_, tries, _)| tries < QUIET_TRIES) => Listening::Loading,
             Playing::Failed => Listening::Unavailable,
             Playing::Playing => Listening::Listening,
             Playing::Loading | Playing::Stalled => Listening::Loading,

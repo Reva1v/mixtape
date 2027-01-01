@@ -51,12 +51,12 @@ fn start_gives_the_current_position_plus_the_delay() {
 }
 
 #[test]
-fn the_first_check_waits_a_second_and_jumps_only_above_250() {
+fn the_first_check_waits_a_second_and_jumps_only_above_1500() {
     for (diff, expected) in [
-        (250, Nothing),
-        (-250, Nothing),
-        (251, JumpTo(11_000)),
-        (-251, JumpTo(11_000)),
+        (1_500, Nothing),
+        (-1_500, Nothing),
+        (1_501, JumpTo(11_000)),
+        (-1_501, JumpTo(11_000)),
         (0, Nothing),
     ] {
         let mut f = Follow::new();
@@ -80,12 +80,12 @@ fn a_guest_whose_offset_is_not_zero_is_compared_in_common_time() {
 }
 
 #[test]
-fn later_the_median_jumps_only_above_400() {
-    for diff in [400, -400, 251, 0] {
+fn later_the_median_jumps_only_above_1500() {
+    for diff in [1_500, -1_500, 251, 0] {
         let mut f = settled(20_000);
         assert_eq!(feed(&mut f, 21_000, diff, 60), [], "{diff}");
     }
-    for diff in [401, -401] {
+    for diff in [1_501, -1_501] {
         let mut f = settled(20_000);
         let answers = feed(&mut f, 21_000, diff, 5);
         // The window needs five and holds the settle check too: the fourth later sample.
@@ -120,23 +120,23 @@ fn samples_are_taken_once_a_second() {
 #[test]
 fn a_correction_waits_ten_seconds_after_the_last_jump() {
     let mut f = Follow::new();
-    step(&mut f, 0, 600);
-    assert_eq!(step(&mut f, 1_000, 600), JumpTo(1_000));
+    step(&mut f, 0, 1_600);
+    assert_eq!(step(&mut f, 1_000, 1_600), JumpTo(1_000));
     // The jump helps: the check learns nothing bad.
     assert_eq!(step(&mut f, 1_100, 0), Nothing);
     assert_eq!(step(&mut f, 2_100, 0), Nothing);
     // Off again at once: the median is ready by 6100, the jump only 10 s after the first one.
-    let first = feed(&mut f, 2_100, 700, 12).into_iter().next();
+    let first = feed(&mut f, 2_100, 1_700, 12).into_iter().next();
     assert_eq!(first, Some((11_100, JumpTo(11_100))));
 }
 
 #[test]
 fn three_failed_corrections_mark_unsynced_and_stop() {
     let mut f = Follow::new();
-    // Always 600 ms behind, whatever is done.
+    // Always 1600 ms behind, whatever is done.
     let mut answers = Vec::new();
     for t in (0..600_000).step_by(1_000) {
-        let c = step(&mut f, t, -600);
+        let c = step(&mut f, t, -1_600);
         if c != Nothing {
             answers.push(c);
         }
@@ -152,12 +152,12 @@ fn three_failed_corrections_mark_unsynced_and_stop() {
 fn being_in_sync_again_clears_the_mark() {
     let mut f = Follow::new();
     for t in (0..100_000).step_by(1_000) {
-        step(&mut f, t, -600);
+        step(&mut f, t, -1_600);
     }
     assert!(f.is_unsynced());
-    assert_eq!(feed(&mut f, 100_000, -260, 10), [], "still not within 250");
+    assert_eq!(feed(&mut f, 100_000, -1_501, 10), [], "still not near enough");
     assert!(f.is_unsynced());
-    assert_eq!(feed(&mut f, 110_000, -250, 5), []);
+    assert_eq!(feed(&mut f, 110_000, -1_500, 5), []);
     assert!(!f.is_unsynced());
 }
 
@@ -165,19 +165,19 @@ fn being_in_sync_again_clears_the_mark() {
 fn reset_allows_corrections_again() {
     let mut f = Follow::new();
     for t in (0..100_000).step_by(1_000) {
-        step(&mut f, t, -600);
+        step(&mut f, t, -1_600);
     }
     f.reset();
     assert!(!f.is_unsynced());
-    assert_eq!(step(&mut f, 101_000, -600), Nothing);
-    assert!(matches!(step(&mut f, 102_000, -600), JumpTo(_)));
+    assert_eq!(step(&mut f, 101_000, -1_600), Nothing);
+    assert!(matches!(step(&mut f, 102_000, -1_600), JumpTo(_)));
 }
 
 #[test]
 fn an_unsynced_guest_still_follows_a_seek() {
     let mut f = Follow::new();
     for t in (0..100_000).step_by(1_000) {
-        step(&mut f, t, -600);
+        step(&mut f, t, -1_600);
     }
     let seek = Plan {
         revision: 2,
@@ -191,10 +191,10 @@ fn an_unsynced_guest_still_follows_a_seek() {
 #[test]
 fn a_seek_is_followed_at_once_and_a_small_move_is_not() {
     for (moved, jumps) in [
-        (251i64, true),
-        (-251, true),
-        (250, false),
-        (-250, false),
+        (1_501i64, true),
+        (-1_501, true),
+        (1_500, false),
+        (-1_500, false),
         (0, false),
     ] {
         let mut f = settled(100_000);
@@ -304,7 +304,7 @@ fn resume_in_the_right_place_needs_no_jump() {
 }
 
 #[test]
-fn what_is_left_above_80_is_fixed_at_the_track_border() {
+fn only_what_a_nudge_cannot_take_back_is_a_jump_at_the_track_border() {
     let next = Plan {
         item: 2,
         revision: 2,
@@ -313,24 +313,24 @@ fn what_is_left_above_80_is_fixed_at_the_track_border() {
         ..plan()
     };
     for (diff, jumps) in [
-        (81, true),
-        (-81, true),
-        (80, false),
-        (-80, false),
+        (1_501, true),
+        (-1_501, true),
+        (1_500, false),
+        (-1_500, false),
         (0, false),
     ] {
         // Heard when the plan arrives.
         let mut f = settled(0);
-        let measured = 100u64.saturating_add_signed(diff);
-        let c = f.step(10_100, Some(measured), &next, 0);
-        assert_eq!(c, if jumps { JumpTo(100) } else { Nothing }, "{diff}");
+        let measured = 2_000u64.saturating_add_signed(diff);
+        let c = f.step(12_000, Some(measured), &next, 0);
+        assert_eq!(c, if jumps { JumpTo(2_000) } else { Nothing }, "{diff}");
         // Not heard yet: the last known difference counts.
         let mut f = settled(0);
-        feed(&mut f, 1_000, diff, 5);
-        let c = f.step(10_100, None, &next, 0);
+        feed(&mut f, 1_000, diff, 3);
+        let c = f.step(12_000, None, &next, 0);
         assert_eq!(
             c,
-            if jumps { JumpTo(100) } else { Nothing },
+            if jumps { JumpTo(2_000) } else { Nothing },
             "{diff} silent"
         );
     }
@@ -346,13 +346,13 @@ fn a_border_does_not_wait_for_the_spacing_and_an_unsynced_guest_is_left_alone() 
         ..plan()
     };
     let mut f = Follow::new();
-    step(&mut f, 0, 600);
-    assert!(matches!(step(&mut f, 1_000, 600), JumpTo(_)));
-    assert!(matches!(f.step(2_100, Some(700), &next, 0), JumpTo(_)));
+    step(&mut f, 0, 1_600);
+    assert!(matches!(step(&mut f, 1_000, 1_600), JumpTo(_)));
+    assert!(matches!(f.step(2_100, Some(1_700), &next, 0), JumpTo(_)));
 
     let mut f = Follow::new();
     for t in (0..100_000).step_by(1_000) {
-        step(&mut f, t, -600);
+        step(&mut f, t, -1_600);
     }
     let next = Plan {
         item: 2,
@@ -361,7 +361,7 @@ fn a_border_does_not_wait_for_the_spacing_and_an_unsynced_guest_is_left_alone() 
         anchor_at: 100_000,
         ..plan()
     };
-    assert_eq!(f.step(100_600, Some(0), &next, 0), Nothing);
+    assert_eq!(f.step(101_600, Some(0), &next, 0), Nothing);
 }
 
 #[test]
@@ -371,11 +371,11 @@ fn a_stall_is_fixed_once_it_is_over() {
         assert_eq!(f.step(t, None, &plan(), 0), Nothing);
     }
     assert_eq!(
-        step(&mut f, 31_000, -900),
+        step(&mut f, 31_000, -1_900),
         Nothing,
         "playback must settle first"
     );
-    assert_eq!(step(&mut f, 32_000, -900), JumpTo(32_000));
+    assert_eq!(step(&mut f, 32_000, -1_900), JumpTo(32_000));
 }
 
 #[test]
@@ -384,7 +384,7 @@ fn a_stuttering_player_does_not_jump_more_than_every_ten_seconds() {
     let mut jumps = Vec::new();
     // Heard for 1.5 s, silent for 0.5 s, always late.
     for t in (2_000u64..62_000).step_by(100) {
-        let heard = (t % 2_000 < 1_500).then(|| t - 900);
+        let heard = (t % 2_000 < 1_500).then(|| t - 1_900);
         if matches!(f.step(t, heard, &plan(), 0), JumpTo(_)) {
             jumps.push(t);
         }
@@ -403,7 +403,7 @@ fn the_start_delay_is_learned() {
     let target = f.start(0, &plan(), 0);
     assert_eq!(target, 0);
     assert_eq!(f.step(600, Some(0), &plan(), 0), Nothing);
-    assert_eq!(f.step(1_600, Some(1_000), &plan(), 0), JumpTo(1_600));
+    assert_eq!(f.step(1_600, Some(1_000), &plan(), 0), Nothing);
     assert_eq!(f.start_delay_ms(), 600);
     assert_eq!(
         f.start(10_000, &plan(), 0),
@@ -419,14 +419,14 @@ fn the_start_delay_is_learned() {
 #[test]
 fn the_jump_delay_is_learned_apart_from_the_load_delay() {
     let mut f = Follow::new();
-    step(&mut f, 0, -700);
-    assert_eq!(step(&mut f, 1_000, -700), JumpTo(1_000));
+    step(&mut f, 10_000, -1_700);
+    assert_eq!(step(&mut f, 11_000, -1_700), JumpTo(11_000));
     // The jump took 300 ms.
-    step(&mut f, 1_300, -300);
+    step(&mut f, 11_300, -300);
     assert_eq!(
-        step(&mut f, 2_300, -300),
+        step(&mut f, 12_300, -300),
         Nothing,
-        "first failure, no second jump at once"
+        "near enough, the rest is a nudge"
     );
     assert_eq!((f.jump_delay_ms(), f.start_delay_ms()), (300, 0));
 }
@@ -471,8 +471,8 @@ fn extreme_numbers_do_not_overflow() {
 #[test]
 fn the_spacing_ends_exactly_at_ten_seconds() {
     let mut f = Follow::new();
-    step(&mut f, 0, 600);
-    assert!(matches!(step(&mut f, 1_000, 600), JumpTo(_)));
+    step(&mut f, 0, 1_600);
+    assert!(matches!(step(&mut f, 1_000, 1_600), JumpTo(_)));
     assert!(!f.may_jump(1_000 + JUMP_SPACING_MS - 1));
     assert!(f.may_jump(1_000 + JUMP_SPACING_MS));
 }
@@ -510,7 +510,7 @@ fn corrections_in_one_track_come_ever_less_often() {
     // Every jump helps for a while, then he runs dry again.
     let mut good = 0;
     for now in (2_000..200_000).step_by(500) {
-        let diff = if now < good { 0 } else { -900 };
+        let diff = if now < good { 0 } else { -1_900 };
         if matches!(step(&mut f, now, diff), Correction::JumpTo(_)) {
             jumps.push(now);
             good = now + 7_000;
@@ -521,4 +521,63 @@ fn corrections_in_one_track_come_ever_less_often() {
     for (i, s) in spaces.iter().enumerate() {
         assert!(*s >= JUMP_SPACING_MS << i.min(4), "{jumps:?}");
     }
+}
+
+#[test]
+fn a_small_difference_changes_the_speed_and_a_hair_does_not() {
+    for (diff, speed) in [
+        (80, 1.0),
+        (-80, 1.0),
+        (90, 0.994),
+        (-90, 1.006),
+        (150, 0.99),
+        (-1_500, 1.01),
+        (1_500, 0.99),
+        (0, 1.0),
+    ] {
+        let mut f = Follow::new();
+        step(&mut f, 0, diff);
+        assert_eq!(f.speed(), 1.0, "{diff}: not before it is measured");
+        step(&mut f, SETTLE_MS, diff);
+        assert!((f.speed() - speed).abs() < 1e-5, "{diff}: {}", f.speed());
+    }
+}
+
+#[test]
+fn a_nudge_ends_at_30_and_not_at_80() {
+    let mut f = Follow::new();
+    step(&mut f, 0, -300);
+    step(&mut f, 1_000, -300);
+    assert!(f.speed() > 1.0);
+    feed(&mut f, 1_000, -60, 6);
+    assert!(f.speed() > 1.0, "begun, it goes on below where it began");
+    feed(&mut f, 7_000, -30, 6);
+    assert_eq!(f.speed(), 1.0);
+    feed(&mut f, 13_000, -70, 6);
+    assert_eq!(f.speed(), 1.0, "and does not flutter");
+}
+
+#[test]
+fn silence_a_pause_a_seek_and_a_new_load_end_the_nudge() {
+    let nudged = || {
+        let mut f = Follow::new();
+        step(&mut f, 0, -900);
+        step(&mut f, 1_000, -900);
+        assert!(f.speed() > 1.0);
+        f
+    };
+    let mut f = nudged();
+    f.step(2_000, None, &plan(), 0);
+    assert_eq!(f.speed(), 1.0);
+    let paused = Plan { playing: false, revision: 2, anchor_pos_ms: 2_000, anchor_at: 2_000, ..plan() };
+    let mut f = nudged();
+    f.step(2_000, Some(1_100), &paused, 0);
+    assert_eq!(f.speed(), 1.0);
+    let seek = Plan { revision: 2, anchor_pos_ms: 90_000, anchor_at: 2_000, ..plan() };
+    let mut f = nudged();
+    assert!(matches!(f.step(2_000, Some(1_100), &seek, 0), JumpTo(_)));
+    assert_eq!(f.speed(), 1.0);
+    let mut f = nudged();
+    f.start(2_000, &plan(), 0);
+    assert_eq!(f.speed(), 1.0);
 }

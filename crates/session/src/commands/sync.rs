@@ -6,6 +6,7 @@ use crate::commands::library::emit_changed;
 use crate::state::Session;
 use mixtape_core::{AppError, ErrorKind, Playlist, PlaylistId, PlaylistOrigin, tr, trf};
 use mixtape_library::jobs::{self, FailedJob};
+use mixtape_library::profile::OwnProfile;
 use mixtape_library::views::ViewKind;
 use mixtape_sync::downloader::{DownloadsProgress, SyncStatus};
 use mixtape_sync::external::{self, Target};
@@ -58,6 +59,20 @@ fn yt_error(st: &Session, e: mixtape_yt::YtError) -> AppError {
         crate::account::auth_failed(&st.app, false);
     }
     e.into()
+}
+
+/// The nickname and the picture chosen on this device (specs/025).
+#[tauri::command]
+pub async fn profile_get(state: State<'_, Arc<Session>>) -> CmdResult<OwnProfile> {
+    let st = state.inner().clone();
+    blocking(move || Ok(mixtape_library::profile::get(&st.db)?)).await
+}
+
+/// Answers what was kept.
+#[tauri::command]
+pub async fn profile_set(state: State<'_, Arc<Session>>, profile: OwnProfile) -> CmdResult<OwnProfile> {
+    let st = state.inner().clone();
+    blocking(move || Ok(mixtape_library::profile::set(&st.db, profile)?)).await
 }
 
 #[tauri::command]
