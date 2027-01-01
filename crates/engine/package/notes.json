@@ -1,6 +1,6 @@
 {
-  "version": "0.19.0",
-  "en": "Your own nickname and picture: Settings, Profile.",
-  "uk": "Власний нік і фото: Налаштування, Профіль.",
-  "ru": "Свой ник и фото: Настройки, Профиль."
+  "version": "0.19.1",
+  "en": "A song whose file is gone plays from the internet instead of showing an error.",
+  "uk": "Пісня, файл якої зник, грає з інтернету, а не показує помилку.",
+  "ru": "Песня, файл которой пропал, играет из интернета, а не показывает ошибку."
 }
