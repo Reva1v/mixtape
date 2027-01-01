@@ -13,6 +13,7 @@ export const room: typeof en = {
     knock: (name: string) => `${name} хоче увійти до кімнати`,
     name: "Ваше ім’я",
     namePlaceholder: "Його побачать друзі",
+    rename: "Змінити",
     create: "Створити кімнату",
     join: "Увійти в кімнату",
     inviteField: "Запрошення",

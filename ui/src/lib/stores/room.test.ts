@@ -23,6 +23,8 @@ function setup(more: Partial<Omit<RoomDeps, "notify">> = {}) {
     remove: vi.fn(async () => {}),
     rights: vi.fn(async () => {}),
     ask: vi.fn(async () => {}),
+    profileName: () => "",
+    saveName: vi.fn<RoomDeps["saveName"]>(),
     enabled: () => state.on,
     direct: () => false,
     saveEnabled: vi.fn(async (on: boolean) => void (state.on = on)),
@@ -301,6 +303,18 @@ describe("the host's commands", () => {
 });
 
 describe("the name and the notice", () => {
+  it("takes the profile's name, cut to what the core takes, and types nothing", async () => {
+    const { store, deps } = await ready({ profileName: () => `  ${"x".repeat(40)}` });
+    await store.create();
+    expect(deps.open).toHaveBeenCalledWith("x".repeat(NAME_MAX - 2));
+  });
+
+  it("gives a name typed here to the profile", async () => {
+    const { store, deps } = await ready();
+    store.setName("Sasha");
+    expect(deps.saveName).toHaveBeenCalledWith("Sasha");
+  });
+
   it("are remembered on this device", async () => {
     const first = await ready();
     first.store.setName("Sasha");

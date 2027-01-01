@@ -12,6 +12,7 @@ export const room = {
     knock: (name: string) => `${name} wants to join the room`,
     name: "Your name",
     namePlaceholder: "What friends will see",
+    rename: "Change",
     create: "Create a room",
     join: "Join a room",
     inviteField: "Invitation",

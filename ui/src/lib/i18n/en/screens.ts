@@ -3,6 +3,14 @@ import { english } from "../plural";
 
 export const screens = {
   settings: {
+    profile: {
+      title: "Profile",
+      hint: "Friends in a room see this name. Kept on this device only",
+      picture: "Change picture",
+      reset: "As in the account",
+      resetPlain: "Reset",
+      badPicture: "This file could not be read as a picture",
+    },
     account: {
       title: "YouTube Music account",
       connected: "Account connected",

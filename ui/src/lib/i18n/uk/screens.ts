@@ -4,6 +4,14 @@ import { slavic } from "../plural";
 
 export const screens: typeof en = {
   settings: {
+    profile: {
+      title: "Профіль",
+      hint: "Це ім’я бачать друзі в кімнатах. Зберігається лише на цьому пристрої",
+      picture: "Змінити фото",
+      reset: "Як в акаунті",
+      resetPlain: "Скинути",
+      badPicture: "Не вдалося прочитати цей файл як зображення",
+    },
     account: {
       title: "Акаунт YouTube Music",
       connected: "Акаунт підключено",

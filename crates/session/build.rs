@@ -99,6 +99,8 @@ const COMMANDS: &[&str] = &[
     "lastfm_connect",
     "lastfm_confirm",
     "lastfm_disconnect",
+    "profile_get",
+    "profile_set",
     "account_status",
     "account_connect_cookies",
     "account_connect_webview",

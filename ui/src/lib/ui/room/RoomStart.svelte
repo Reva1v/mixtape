@@ -7,6 +7,7 @@
   import { t } from "$lib/i18n";
   import { springCurve, springs } from "$lib/motion";
   import { shortName, type RoomStore } from "$lib/stores/room.svelte";
+  import NameField from "../NameField.svelte";
   import { InviteCheck, looksLikeInvite, roomUi } from "./panel.svelte";
   import IconPaste from "~icons/solar/clipboard-text-linear";
   import IconLoader from "~icons/lucide/loader-circle";
@@ -59,22 +60,7 @@
     "flex h-9 w-full items-center justify-center gap-2 rounded-full px-4 text-[13px] transition disabled:pointer-events-none disabled:opacity-40";
 </script>
 
-<label class="block text-[12px] font-medium text-ink-3" for="{id}-name">{t.room.name}</label>
-<input
-  id="{id}-name"
-  type="text"
-  autocomplete="off"
-  spellcheck="false"
-  data-room-name
-  data-room-autofocus={store.name ? undefined : ""}
-  class="mt-1 h-9 w-full rounded-lg bg-fill-1 px-3 text-[13px] text-ink ring-1 ring-line outline-none placeholder:text-ink-3 focus:ring-white/25"
-  placeholder={t.room.namePlaceholder}
-  value={store.name}
-  oninput={(e) => {
-    store.setName(e.currentTarget.value);
-    if (e.currentTarget.value !== store.name) e.currentTarget.value = store.name;
-  }}
-/>
+<NameField name={store.name} placeholder={t.room.namePlaceholder} onname={(name) => store.setName(name)} autofocus />
 
 {#if store.error}
   <div transition:slide={smooth}>

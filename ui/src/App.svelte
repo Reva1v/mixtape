@@ -7,6 +7,7 @@
   import { layout } from "$lib/stores/layout.svelte";
   import { player } from "$lib/stores/player.svelte";
   import { downloads } from "$lib/stores/downloads.svelte";
+  import { profile } from "$lib/stores/profile.svelte";
   import { audioVersions } from "$lib/stores/audioVersions.svelte";
   import { handleHotkey } from "$lib/stores/hotkeys";
   import { enter, fadeSpring, pressable, springWidth } from "$lib/motion";
@@ -83,6 +84,7 @@
   onMount(() => {
     player.init().catch((e) => console.error("player init failed", e));
     void downloads.init();
+    void profile.load();
     void audioVersions.init();
     void net.init();
     void updates.init();

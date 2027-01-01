@@ -117,6 +117,8 @@
     "mixtape:allow-lastfm-connect",
     "mixtape:allow-lastfm-confirm",
     "mixtape:allow-lastfm-disconnect",
+    "mixtape:allow-profile-get",
+    "mixtape:allow-profile-set",
     "mixtape:allow-account-status",
     "mixtape:allow-account-connect-cookies",
     "mixtape:allow-account-connect-webview",
