@@ -13,7 +13,8 @@ use std::time::Duration;
 use iroh::endpoint::{Connection, RecvStream, SendStream, presets};
 use iroh::{Endpoint, EndpointAddr, PublicKey, RelayMode, RelayUrl, SecretKey, TransportAddr};
 
-const ALPN: &[u8] = b"mixtape/room/0";
+/// The protocol of Mixtape's rooms.
+pub const MIXTAPE_ALPN: &[u8] = b"mixtape/room/0";
 /// The largest frame either side accepts (design.md, section 5).
 pub const MAX_FRAME: usize = 64 * 1024;
 /// What one connection may have on the way to us: a few of the largest frames.
@@ -66,6 +67,14 @@ pub struct Options {
     pub local: Option<SocketAddr>,
     /// Who this endpoint is to the others; a new stranger each time without it.
     pub identity: Option<Identity>,
+    /// The protocol's name; the rooms of two apps never meet. `None`: [`MIXTAPE_ALPN`].
+    pub alpn: Option<Vec<u8>>,
+}
+
+impl Options {
+    fn protocol(&self) -> Vec<u8> {
+        self.alpn.clone().unwrap_or_else(|| MIXTAPE_ALPN.to_vec())
+    }
 }
 
 /// The secret key of an endpoint. Never shown by `Debug`.
@@ -89,7 +98,7 @@ async fn bind(o: &Options) -> Result<Endpoint> {
     let key = o.identity.as_ref().map_or_else(SecretKey::generate, |i| SecretKey::from_bytes(&i.0));
     b = b
         .secret_key(key)
-        .alpns(vec![ALPN.to_vec()])
+        .alpns(vec![o.protocol()])
         // One stream of small messages: nobody makes this side hold more.
         .transport_config(
             iroh::endpoint::QuicTransportConfig::builder()
@@ -207,12 +216,13 @@ impl Knock {
 /// The guest's side.
 pub struct Guest {
     ep: Endpoint,
+    alpn: Vec<u8>,
     changes: Arc<AtomicUsize>,
 }
 
 impl Guest {
     pub async fn open(o: &Options) -> Result<Self> {
-        Ok(Self { ep: bind(o).await?, changes: Arc::default() })
+        Ok(Self { ep: bind(o).await?, alpn: o.protocol(), changes: Arc::default() })
     }
 
     /// `hello` goes with the stream: the host learns of the stream from its first bytes.
@@ -247,7 +257,7 @@ impl Guest {
         tokio::time::timeout(limit, async {
             let conn = self
                 .ep
-                .connect(addr, ALPN)
+                .connect(addr, &self.alpn)
                 .await
                 .map_err(|e| LinkError::Unreachable(e.to_string()))?;
             let (send, recv) = conn
@@ -604,6 +614,23 @@ mod tests {
             .with_ip_addr(*addr.ip_addrs().next().unwrap());
         let r = guest.connect_to(wrong, b"x", Duration::from_secs(3)).await;
         assert!(matches!(r, Err(LinkError::Unreachable(_))));
+    }
+
+    #[tokio::test]
+    async fn the_rooms_of_two_apps_never_meet() {
+        let other = || Options { alpn: Some(b"other/room/0".to_vec()), ..local() };
+        for (host, guest, meet) in [(other(), other(), true), (other(), local(), false), (local(), other(), false)] {
+            let host = Host::open(&host).await.unwrap();
+            let guest = Guest::open(&guest).await.unwrap();
+            let addr = EndpointAddr::new(PublicKey::from_bytes(&host.key()).unwrap())
+                .with_ip_addr(host.local_addr().unwrap());
+            let (_, g) = tokio::join!(
+                tokio::time::timeout(Duration::from_secs(2), host.accept()),
+                guest.connect_to(addr, b"hello", Duration::from_secs(2))
+            );
+            assert_eq!(g.is_ok(), meet);
+            guest.close().await;
+        }
     }
 
     #[tokio::test]

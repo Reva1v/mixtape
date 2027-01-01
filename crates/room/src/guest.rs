@@ -3,7 +3,7 @@
 
 use crate::clock::ClockFilter;
 use crate::deck::{GuestDeck, Note, Playing, Spot};
-use crate::follow::{Correction, Follow};
+use crate::follow::{Correction, Follow, Tuning};
 use crate::host::playable_everywhere;
 use crate::plan::{self, Plan};
 use crate::wire::{
@@ -160,7 +160,26 @@ impl Guest {
         }
     }
 
+    /// Brought back by other rules than those of music; before the first tick.
+    #[must_use]
+    pub fn with_tuning(mut self, tuning: Tuning) -> Self {
+        self.follow = Follow::with(tuning);
+        self
+    }
+
     // ---------- what the interface shows ----------
+
+    /// Where the room is now; `None` before the clock is measured or without a plan.
+    #[must_use]
+    pub fn place(&self, now: u64) -> Option<u64> {
+        Some(self.plan.as_ref()?.position(now.saturating_add_signed(self.offset?)))
+    }
+
+    /// What the room plays, as last heard.
+    #[must_use]
+    pub fn plan(&self) -> Option<&Plan> {
+        self.plan.as_ref()
+    }
 
     #[must_use]
     pub fn hello(&self) -> Message {

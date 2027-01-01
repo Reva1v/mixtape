@@ -581,3 +581,61 @@ fn silence_a_pause_a_seek_and_a_new_load_end_the_nudge() {
     f.start(2_000, &plan(), 0);
     assert_eq!(f.speed(), 1.0);
 }
+
+/// As a video bears it: no change of pitch is listened for, and a jump costs seconds of loading.
+const LOOSE: Tuning = Tuning {
+    nudge_up_to_ms: 3_000,
+    max_nudge: 0.05,
+    nudge_over_ms: 30_000.0,
+    max_jump_delay_ms: 1_500,
+};
+
+#[test]
+fn without_a_word_the_rules_are_those_of_music() {
+    assert_eq!(Tuning::default(), Tuning::MUSIC);
+    assert_eq!(Follow::new().tuning, Tuning::MUSIC);
+    assert_eq!(Follow::with(LOOSE).tuning, LOOSE);
+}
+
+#[test]
+fn looser_rules_take_back_more_by_speed_before_they_jump() {
+    for (diff, jumps) in [(2_900, false), (-2_900, false), (3_100, true), (-3_100, true)] {
+        let mut f = Follow::with(LOOSE);
+        step(&mut f, 10_000, diff);
+        let answer = step(&mut f, 11_000, diff);
+        assert_eq!(answer, if jumps { JumpTo(11_000) } else { Nothing }, "{diff}");
+        if !jumps {
+            let by = if diff > 0 { 0.95 } else { 1.05 };
+            assert!((f.speed() - by).abs() < 1e-4, "{diff}: {}", f.speed());
+        }
+    }
+}
+
+#[test]
+fn a_slow_jump_is_learned_up_to_its_own_limit() {
+    for (tuning, learned) in [(Tuning::MUSIC, 0), (LOOSE, 1_200)] {
+        let mut f = Follow::with(tuning);
+        f.resume(10_000, &plan(), 0);
+        // Asked to play from the right place, heard 1.2 s later than that.
+        step(&mut f, 12_000, -1_200);
+        step(&mut f, 13_000, -1_200);
+        assert_eq!(f.jump_delay_ms(), learned);
+    }
+}
+
+#[test]
+fn a_guest_with_loose_rules_comes_to_rest_without_swinging() {
+    for start in [2_900.0, -2_900.0] {
+        let mut f = Follow::with(LOOSE);
+        let (mut ahead, mut crossed) = (start, 0.0f64);
+        for t in (10_000..310_000u64).step_by(100) {
+            let heard = (t as f64 + ahead).round() as u64;
+            assert_eq!(f.step(t, Some(heard), &plan(), 0), Nothing, "{t}");
+            ahead += 100.0 * (f64::from(f.speed()) - 1.0);
+            crossed = crossed.max(-ahead * f64::signum(start));
+        }
+        assert!(ahead.abs() <= NUDGE_ON_MS as f64, "still {ahead} ms away");
+        assert!(crossed <= NUDGE_ON_MS as f64, "swung {crossed} ms past");
+        assert_eq!(f.speed(), 1.0);
+    }
+}

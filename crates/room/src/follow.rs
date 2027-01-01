@@ -82,8 +82,37 @@ enum Phase {
     },
 }
 
+/// How a guest is brought back. What music bears is little: a change of speed is heard as a change of pitch.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tuning {
+    /// As [`NUDGE_UP_TO_MS`]: further away is a jump.
+    pub nudge_up_to_ms: u64,
+    /// As [`MAX_NUDGE`].
+    pub max_nudge: f32,
+    /// A difference is taken back over this long, when [`max_nudge`](Self::max_nudge) allows it.
+    pub nudge_over_ms: f32,
+    /// As [`MAX_JUMP_DELAY_MS`].
+    pub max_jump_delay_ms: u64,
+}
+
+impl Tuning {
+    pub const MUSIC: Self = Self {
+        nudge_up_to_ms: NUDGE_UP_TO_MS,
+        max_nudge: MAX_NUDGE,
+        nudge_over_ms: NUDGE_OVER_MS,
+        max_jump_delay_ms: MAX_JUMP_DELAY_MS,
+    };
+}
+
+impl Default for Tuning {
+    fn default() -> Self {
+        Self::MUSIC
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Follow {
+    tuning: Tuning,
     plan: Option<Plan>,
     phase: Phase,
     window: VecDeque<i64>,
@@ -101,6 +130,7 @@ pub struct Follow {
 impl Default for Follow {
     fn default() -> Self {
         Self {
+            tuning: Tuning::MUSIC,
             plan: None,
             phase: Phase::Settling {
                 launch: None,
@@ -123,6 +153,12 @@ impl Follow {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// With other rules than those of music.
+    #[must_use]
+    pub fn with(tuning: Tuning) -> Self {
+        Self { tuning, ..Self::default() }
     }
 
     /// The caller is about to load `plan`'s item: returns the position to load it at.
@@ -189,14 +225,14 @@ impl Follow {
                 self.phase = fresh;
                 if plan.playing
                     && !self.unsynced
-                    && left.is_some_and(|d| d.unsigned_abs() > NUDGE_UP_TO_MS)
+                    && left.is_some_and(|d| d.unsigned_abs() > self.tuning.nudge_up_to_ms)
                 {
                     return self.jump(now_ms, expected, Launch::Command);
                 }
             }
             Some(old)
                 if old.playing != plan.playing
-                    || old.position(common).abs_diff(expected) > NUDGE_UP_TO_MS =>
+                    || old.position(common).abs_diff(expected) > self.tuning.nudge_up_to_ms =>
             {
                 // Somebody paused, resumed or moved.
                 self.forget();
@@ -299,7 +335,7 @@ impl Follow {
         self.unsynced
     }
 
-    /// How fast to play now: 1, or up to [`MAX_NUDGE`] away from it.
+    /// How fast to play now: 1, or up to [`Tuning::max_nudge`] away from it.
     #[must_use]
     pub fn speed(&self) -> f32 {
         self.speed
@@ -313,7 +349,7 @@ impl Follow {
             self.speed = 1.0;
             return;
         }
-        let by = (away as f32 / NUDGE_OVER_MS).min(MAX_NUDGE);
+        let by = (away as f32 / self.tuning.nudge_over_ms).min(self.tuning.max_nudge);
         self.speed = if d > 0 { 1.0 - by } else { 1.0 + by };
     }
 
@@ -356,7 +392,7 @@ impl Follow {
         self.window.push_back(d);
         self.difference = Some(d);
         self.nudge(d);
-        if d.unsigned_abs() <= NUDGE_UP_TO_MS {
+        if d.unsigned_abs() <= self.tuning.nudge_up_to_ms {
             self.failed = 0;
             self.unsynced = false;
             return Correction::Nothing;
@@ -393,7 +429,7 @@ impl Follow {
         if self.window.len() < MEDIAN_OF {
             return Correction::Nothing;
         }
-        if median.unsigned_abs() <= NUDGE_UP_TO_MS {
+        if median.unsigned_abs() <= self.tuning.nudge_up_to_ms {
             self.failed = 0;
             self.unsynced = false;
         } else if !self.unsynced && self.may_jump(now_ms) {
@@ -432,7 +468,7 @@ impl Follow {
         let real = allowed
             .saturating_add_signed(d.saturating_neg())
             .min(MAX_START_DELAY_MS);
-        if kind != Launch::Load && real > MAX_JUMP_DELAY_MS {
+        if kind != Launch::Load && real > self.tuning.max_jump_delay_ms {
             return;
         }
         let slot = match kind {

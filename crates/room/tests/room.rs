@@ -1019,6 +1019,26 @@ fn an_older_or_unknown_member_is_told_so() {
 }
 
 #[test]
+fn a_guest_tells_where_the_room_is() {
+    let stranger = Guest::new(0, "a".into(), "0".into(), SECRET);
+    assert_eq!((stranger.place(0), stranger.plan()), (None, None), "no clock and no plan yet");
+    let mut r = Room::pair(3, 20);
+    let m = &r.members[0];
+    let place = m.guest.place(r.now - m.joined_at).unwrap();
+    let host = r.deck.see();
+    assert!(place.abs_diff(host.pos_ms) <= 100, "{place} and the host at {}", host.pos_ms);
+    assert_eq!(m.guest.plan().map(|p| p.item), host.item);
+    // His own pause does not stop the room.
+    let now = r.now - m.joined_at;
+    let m = &mut r.members[0];
+    m.guest.press(now, Press::Pause, &m.deck);
+    r.run(5_000);
+    let m = &r.members[0];
+    let later = m.guest.place(r.now - m.joined_at).unwrap();
+    assert!(later.abs_diff(r.deck.see().pos_ms) <= 100, "{later}");
+}
+
+#[test]
 fn long_foreign_titles_still_fit_into_a_message() {
     let mut r = Room::new(100);
     for (_, t) in &mut r.deck.0.borrow_mut().queue {

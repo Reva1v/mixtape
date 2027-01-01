@@ -4,6 +4,8 @@
 //! Everything received is checked here: size before parsing, ids, ranges, list lengths, texts.
 //! Unknown messages and unknown values are kept as `Unknown`, to be ignored; unknown fields are
 //! dropped.
+//!
+//! Names beginning with `v.` are never used here: another app on this crate sends its own messages so.
 
 use crate::MAX_TIME_MS;
 use crate::plan::Plan;
@@ -616,6 +618,11 @@ mod tests {
     #[test]
     fn unknown_messages_values_and_fields_are_tolerated() {
         assert_eq!(decode(br#"{"t":"reaction"}"#), Ok(Message::Unknown));
+        assert_eq!(
+            decode(br#"{"t":"v.ready","n":1,"item":{"a":[1]}}"#),
+            Ok(Message::Unknown),
+            "another app's own message"
+        );
         assert_eq!(
             decode(br#"{"t":"reaction","x":[1,{"y":2.5}]}"#),
             Ok(Message::Unknown)
