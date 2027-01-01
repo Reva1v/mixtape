@@ -17,6 +17,7 @@ mod fft;
 mod gain;
 mod live;
 mod loudness;
+mod nudge;
 mod output;
 mod pipeline;
 mod resample;
