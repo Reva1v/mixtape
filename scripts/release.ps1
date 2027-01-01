@@ -33,7 +33,7 @@ $tag = "v$version"
 . (Join-Path $PSScriptRoot 'island-check.ps1')
 Assert-IslandChecked $root $version
 $exeName = "$($conf.productName)_$($version)_x64-setup.exe"
-if (-not $env:CARGO_BUILD_JOBS) { $env:CARGO_BUILD_JOBS = '4' }
+if (-not $env:CARGO_BUILD_JOBS) { $env:CARGO_BUILD_JOBS = '8' }
 
 # Never let a key from the caller's shell leak into the build.
 Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY -ErrorAction SilentlyContinue
@@ -48,7 +48,8 @@ if ($null -eq $password) {
 
 Push-Location $root
 try {
-    pnpm tauri build
+    # --timings: target\cargo-timings says where the minutes went.
+    pnpm tauri build -- --timings
     if ($LASTEXITCODE) { throw "build failed" }
 
     $bundle = Join-Path $root 'target\release\bundle\nsis'
