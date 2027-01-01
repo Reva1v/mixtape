@@ -1,7 +1,7 @@
 //! Startup check: library tracks whose file is gone become `broken`; cache entries whose
 //! file is gone are forgotten.
 
-use crate::repo::set_state;
+use crate::repo::{FileLocation, MediaInfo, media_file, set_state};
 use crate::{Db, Result};
 use mixtape_core::{TrackId, TrackState};
 use std::collections::{HashMap, HashSet};
@@ -58,6 +58,36 @@ pub fn check(db: &Db, data_root: &Path) -> Result<IntegrityReport> {
     })
 }
 
+/// Whether the file is surely not there. What cannot be told (a locked folder, a drive not
+/// ready) is not missing.
+pub fn is_gone(full: &Path) -> bool {
+    matches!(full.try_exists(), Ok(false))
+}
+
+/// The audio file of `id`, if it is there. A record whose file is gone is put right as
+/// [`check`] does at the start, so the track can be streamed instead of failing for good.
+pub fn present_file(db: &Db, data_root: &Path, id: &TrackId) -> Result<Option<MediaInfo>> {
+    match db.read(|c| media_file(c, id))? {
+        Some(m) if is_gone(&data_root.join(&m.path)) => {}
+        found => return Ok(found),
+    }
+    let (id, root) = (id.clone(), data_root.to_path_buf());
+    db.write(move |t| {
+        // Looked at again inside the transaction: the file may just have moved into the library.
+        let Some(m) = media_file(t, &id)? else { return Ok(None) };
+        if !is_gone(&root.join(&m.path)) {
+            return Ok(Some(m));
+        }
+        tracing::warn!(%id, path = %m.path, "the audio file is gone");
+        if m.location == FileLocation::Library {
+            set_state(t, &id, TrackState::Broken)?;
+        } else {
+            crate::cache_lru::forget_cached(t, id.as_str())?;
+        }
+        Ok(None)
+    })
+}
+
 /// File names in `dir`; empty when it does not exist, `None` when it cannot be read.
 fn list_files(dir: &Path) -> Option<HashSet<OsString>> {
     match std::fs::read_dir(dir) {
@@ -90,6 +120,38 @@ mod tests {
         // Listing a file fails with something other than "not found".
         assert_eq!(list_files(&file), None);
         assert!(list_files(dir.path()).unwrap().contains(std::ffi::OsStr::new("f")));
+    }
+
+    #[test]
+    fn a_record_without_its_file_is_put_right_when_it_is_asked_for() {
+        let (dir, db) = db();
+        std::fs::write(dir.path().join("ok.webm"), b"x").unwrap();
+        std::fs::write(dir.path().join("plain"), b"x").unwrap();
+        db.write(|t| {
+            for (id, path, location) in [
+                ("ok", "ok.webm", FileLocation::Cache),
+                ("lib", "gone.webm", FileLocation::Library),
+                ("cache", "gone2.webm", FileLocation::Cache),
+            ] {
+                upsert_track(t, &meta(id, id, ("UC1", "X"), None))?;
+                let (track_id, path, container) = (TrackId::from(id), path.into(), "webm".into());
+                put_media_file(t, &MediaFile { track_id, path, container, itag: None, size_bytes: 1, sample_rate: None, location })?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let file = |id: &str| present_file(&db, dir.path(), &TrackId::from(id)).unwrap().map(|m| m.path);
+        let state = |id: &str| db.read(|c| track(c, &TrackId::from(id))).unwrap().unwrap().state;
+        let row = |id: &str| db.read(|c| media_file(c, &TrackId::from(id))).unwrap().is_some();
+        assert_eq!(file("ok"), Some("ok.webm".into()));
+        assert!(row("ok"));
+        assert_eq!(file("none"), None);
+        assert_eq!((file("cache"), row("cache"), state("cache")), (None, false, TrackState::Remote));
+        // The library's track stays the library's, as after the check at the start.
+        assert_eq!((file("lib"), row("lib"), state("lib")), (None, true, TrackState::Broken));
+        // The file is back: it plays again.
+        std::fs::write(dir.path().join("gone.webm"), b"x").unwrap();
+        assert_eq!(file("lib"), Some("gone.webm".into()));
     }
 
     #[test]

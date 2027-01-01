@@ -305,9 +305,11 @@ fn everything_refused_ends_in_one_pass_with_one_toast() {
 
 #[test]
 fn a_marked_track_with_a_file_on_disk_plays_and_is_not_skipped() {
-    let (_dir, player, _events, _streams) = scripted_player(3);
+    let (dir, player, _events, _streams) = scripted_player(3);
     mark_in_db(&player, "t1", UnplayableKind::Removed);
     // Audio arrives (a download): the library clears the mark and the track counts as playable.
+    std::fs::create_dir_all(dir.path().join("music")).unwrap();
+    std::fs::write(dir.path().join("music/a.webm"), b"x").unwrap();
     player
         .db
         .write(|t| {
@@ -498,4 +500,44 @@ fn a_run_round_a_whole_repeating_queue_of_tracks_that_cannot_be_marked_stops() {
     assert_eq!(player.state().status, Status::Idle);
     let opened = streams.opened_ids();
     assert_eq!(opened.iter().filter(|t| *t == "t0").count(), 1, "no second lap: {opened:?}");
+}
+
+// ---------- a record whose file is gone (bug missing-file-not-streamed) ----------
+
+/// A record of a file that is not on the disk.
+fn lost_file(player: &Player, id: &str, location: lib_repo::FileLocation) {
+    let file = lib_repo::MediaFile {
+        track_id: tid(id),
+        path: format!("cache/{id}.webm"),
+        container: "webm".into(),
+        itag: None,
+        size_bytes: 1,
+        sample_rate: None,
+        location,
+    };
+    player.db.write(move |t| lib_repo::put_media_file(t, &file)).unwrap();
+}
+
+#[test]
+fn a_track_whose_file_is_gone_is_streamed() {
+    for location in [lib_repo::FileLocation::Cache, lib_repo::FileLocation::Library] {
+        let (_dir, player, events, streams) = scripted_player(2);
+        lost_file(&player, "t0", location);
+        player.play_tracks(ids(2), 0, QueueContext::None);
+        assert_eq!(streams.opened_ids(), vec!["t0"], "{location:?}");
+        assert_eq!((player.state().status, errors(&events)), (Status::Loading, 0), "{location:?}");
+    }
+}
+
+#[test]
+fn a_successor_whose_file_is_gone_is_streamed_too() {
+    let (_dir, player, events, streams) = scripted_player(3);
+    lost_file(&player, "t1", lib_repo::FileLocation::Library);
+    player.play_tracks(ids(3), 0, QueueContext::None);
+    started(&player, "t0");
+    player.refresh_next();
+    assert!(streams.opened_ids().contains(&"t1".to_owned()), "{:?}", streams.opened_ids());
+    // It is fetched ahead like any track without audio.
+    assert!(streams.prefetched.lock().unwrap().iter().any(|w| w.contains(&"t1".to_owned())));
+    assert_eq!(errors(&events), 0);
 }
