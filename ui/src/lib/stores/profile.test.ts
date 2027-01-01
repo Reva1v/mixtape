@@ -27,6 +27,7 @@ describe("the profile of this device", () => {
     const { store, sent } = setup();
     expect([store.name, store.picture, store.changed]).toEqual(["Account", "cover", false]);
     await store.setName("Owl");
+    expect(store.changed).toBe(true);
     await store.setPicture("data:x");
     expect([store.name, store.picture, store.changed]).toEqual(["Owl", "data:x", true]);
     await store.setName("  ");
