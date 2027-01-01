@@ -56,8 +56,8 @@ if ($null -eq $password) {
 
 Push-Location $root
 try {
-    # --timings: target\cargo-timings says where the minutes went.
-    pnpm tauri build -- --timings
+    # --timings: target\cargo-timings says where the minutes went. Quoted: PowerShell eats a bare --.
+    pnpm tauri build '--' --timings
     if ($LASTEXITCODE) { throw "build failed" }
 
     $bundle = Join-Path $root 'target\release\bundle\nsis'
