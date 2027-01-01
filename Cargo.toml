@@ -55,6 +55,8 @@ strip = true
 # Commands and IPC, nothing of the sound: made in parallel instead of 2 minutes on one core.
 [profile.release.package.mixtape-session]
 codegen-units = 16
+[profile.release.package.mixtape]
+codegen-units = 16
 
 # Listening bench (tools/mixbench): optimised, but quick to build.
 [profile.mixbench]
